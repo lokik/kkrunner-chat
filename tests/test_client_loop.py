@@ -125,48 +125,6 @@ def test_nested_synchronous_client_loop_call_is_rejected():
     run_on_client_loop_sync(work)
 
 
-def test_remote_cleanup_uses_caller_thread(monkeypatch, tmp_path):
-
-    from kkrunner.client.file_access import inspect_remote_files, delete_remote_files
-    from kkrunner.files.manifest import FileEntry, FileManifest, OutputFiles
-    from kkrunner.files.queries import remote_file_cleanup
-    from threading import get_ident
-    from types import SimpleNamespace
-    client = execution_configuration(target="example")
-    from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
-    execution = ExecutionMetadata(client.target, WorkingDirectory(tmp_path), backend=client.backend, backend_id="job")
-    path = tmp_path / "output"
-    path.write_text("result")
-    remote = str(path)
-    record = SimpleNamespace(execution=execution, files=FileManifest(
-        outputs=OutputFiles(declarations=(FileEntry(remote_path=remote),))))
-    caller = get_ident()
-    timeouts = []
-
-    def call(target, operation, argument, **kwargs):
-        assert get_ident() == caller
-        with pytest.raises(RuntimeError, match="no running event loop"):
-            asyncio.get_running_loop()
-        assert operation.function is remote_file_cleanup
-        assert argument == (remote,)
-        assert kwargs["kinds"] == {remote: "file"}
-        timeouts.append(kwargs.pop("rpc_timeout"))
-        return operation.function(argument, **kwargs)
-
-    monkeypatch.setattr(type(client.target), "call", call)
-    monkeypatch.setattr(type(client.target), "call_async",
-                        lambda *a, **k: pytest.fail("Standalone RPC must not enter the loop"))
-    preview, = inspect_remote_files(record, [remote])
-    assert preview["status"] == "ok"
-    expected = {remote: {key: preview[key] for key in (
-        "kind", "mtime_ns", "size", "device", "inode", "contents",
-    )}}
-    deleted, = delete_remote_files(record, expected)
-    assert deleted["status"] == "deleted"
-    assert not path.exists()
-    assert timeouts == [15, 45]
-
-
 def test_only_process_owning_cancellation_uses_shared_loop(monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import get_ident
@@ -226,7 +184,6 @@ def test_only_process_owning_cancellation_uses_shared_loop(monkeypatch):
 
 
 def test_standalone_submission_and_idle_subscription_do_not_start_loop(monkeypatch, tmp_path):
-    from kkrunner.backends import configured_backend
     from kkrunner.support import client_loop
     from kkrunner.execution import RunState
     from tests._helpers import native_run, drive_native, prepare_native_submission

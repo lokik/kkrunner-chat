@@ -73,26 +73,6 @@ def test_remote_cleanup_rejects_symlink_paths_and_mismatched_kinds(tmp_path):
     assert (root / "nested").is_dir()
 
 
-def test_remote_cleanup_uses_ssh_standalone_protocol_without_agent(tmp_path):
-    root = tmp_path / "run"
-    root.mkdir()
-    path = root / "a file 'with spaces'.out"
-    path.write_text("data")
-    ssh = LoopbackSshTransport()
-
-    async def verify():
-        operation = Operation.standalone(remote_file_cleanup)
-        preview = await ssh.call_async(operation, {str(path): "file"})
-        assert preview[0]["status"] == "ok"
-        deleted = await ssh.call_async(
-            operation, {str(path): "file"},
-            expected={str(path): preview[0]},
-        )
-        assert deleted[0]["status"] == "deleted"
-
-    asyncio.run(verify())
-    assert not path.exists()
-
 
 # Cleanup tests attach an in-memory loopback transport; a persisted record
 # intentionally allows only exact reconstructible transport implementations.
@@ -432,8 +412,10 @@ def test_cleanup_uses_concrete_manifest_roles_not_collection_policy(tmp_path):
 
 @pytest.mark.parametrize("lost_reply", [False, True])
 def test_remote_cleanup_timeout_does_not_retry_or_invent_result(tmp_path, monkeypatch, lost_reply):
+    from threading import get_ident
+    caller = get_ident()
     transport = LoopbackSshTransport()
-    path = tmp_path / "result.out"
+    path = tmp_path / "a file 'with spaces'.out"
     path.write_text("result")
     record = SimpleNamespace(
         execution=SimpleNamespace(target=transport),
@@ -443,6 +425,10 @@ def test_remote_cleanup_timeout_does_not_retry_or_invent_result(tmp_path, monkey
     timeouts = []
 
     def call(self, operation, *args, rpc_timeout=None, **kwargs):
+        assert get_ident() == caller
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
+        assert operation.function is remote_file_cleanup
         timeouts.append(rpc_timeout)
         result = original(operation, *args, rpc_timeout=rpc_timeout, **kwargs)
         if lost_reply and rpc_timeout == 45:
@@ -452,7 +438,10 @@ def test_remote_cleanup_timeout_does_not_retry_or_invent_result(tmp_path, monkey
     monkeypatch.setattr(LoopbackSshTransport, "call", call)
     monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
                         lambda: pytest.fail("Cleanup must not start the client loop"))
+    monkeypatch.setattr(LoopbackSshTransport, "call_async",
+                        lambda *a, **k: pytest.fail("Cleanup RPC must stay on the caller thread"))
     preview, = inspect_remote_files(record)
+    assert preview["status"] == "ok"
     if lost_reply:
         with pytest.raises(TimeoutError, match="Reply lost"):
             delete_remote_files(record, {str(path): preview})

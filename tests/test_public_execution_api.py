@@ -193,6 +193,7 @@ def test_untracked_record_metadata_does_not_require_tracking():
 
 def test_run_callbacks_use_caller_thread_except_live_output(tmp_path):
     import threading
+    from kkrunner.client.output import OutputObserverWarning
     seen = []
     caller = threading.current_thread()
 
@@ -206,10 +207,15 @@ def test_run_callbacks_use_caller_thread_except_live_output(tmp_path):
         threads["process"] = threading.current_thread()
         return outcome
 
-    run = configured_run(execution_configuration(), 
-        ExecutionSpec.from_declarations((sys.executable, "-c", "print('caller')"),directory=tmp_path),
-        process_result=process, output_listener=output,
+    def broken(*args):
+        raise ValueError("observer failed")
+
+    run = configured_run(execution_configuration(),
+        ExecutionSpec.from_declarations((sys.executable, "-c", "print('caller')"),
+                                        directory=tmp_path, output_file="out"),
+        process_result=process, output_listener=broken,
     )
+    run.add_output_listener(output)
     accepted = []
     def validate(files):
         threads["validate"] = threading.current_thread()
@@ -219,13 +225,14 @@ def test_run_callbacks_use_caller_thread_except_live_output(tmp_path):
         threads["accepted"] = threading.current_thread()
         accepted.append(current)
 
-    result = run.run(on_submitted=submitted, validate_inputs=validate)
+    with pytest.warns(OutputObserverWarning, match="observer failed"):
+        result = run.run(on_submitted=submitted, validate_inputs=validate)
 
     assert result.return_code == 0
     assert threads["validate"] is caller
     assert threads["accepted"] is caller
     assert threads["complete"] is caller
-    assert "".join(seen) == "caller\n"
+    assert "".join(seen) == (tmp_path / "out").read_text() == "caller\n"
     assert accepted == [run]
     assert run.result == result
     assert threads['output'] is not caller
@@ -631,17 +638,3 @@ def test_direct_run_does_not_touch_files_before_execution(tmp_path, operation):
         assert path.read_text() == "previous output"
 
 
-def test_listener_failure_does_not_change_successful_run(tmp_path):
-    from kkrunner.client.output import OutputObserverWarning
-
-    received = []
-    def broken(*args):
-        raise ValueError("observer failed")
-
-    run = Run.create(ExecutionSpec.from_declarations(
-        (sys.executable, "-c", "print('ok')"), directory=tmp_path, output_file="out"))
-    run.add_output_listener(broken)
-    run.add_output_listener(lambda text, kind: received.append(text))
-    with pytest.warns(OutputObserverWarning, match="observer failed"):
-        assert run.run().return_code == 0
-    assert "".join(received) == (tmp_path / "out").read_text() == "ok\n"
