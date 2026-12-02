@@ -153,7 +153,7 @@ def test_ssh_file_query_reports_transport_io_failure():
         def _command(self, argv, cwd=None):
             return (sys.executable, "-c", "import sys; sys.stderr.write('connection failed'); sys.exit(255)")
 
-    with pytest.raises(ConnectionError, match="Remote Python session did not start"):
+    with pytest.raises(ConnectionError, match="connection failed"):
         query_target_files(Failed("host"), "/root/file.dat")
 
 

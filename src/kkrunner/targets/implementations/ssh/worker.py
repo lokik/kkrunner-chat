@@ -14,9 +14,6 @@ import sys
 
 _output = sys.stdout
 _globals = {{"__name__": "__kkrunner_session__"}}
-_output.write("KKRUNNER_SESSION_1\\n")
-_output.flush()
-
 for _line in sys.stdin.buffer:
     _output.write({_entrypoint}(_line, namespace=_globals) + "\\n")
     _output.flush()
