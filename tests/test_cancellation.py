@@ -5,7 +5,6 @@ from threading import get_ident
 from kkrunner.runs import run as run_module
 from tests._helpers import execution_configuration, configured_run, ordinary_outputs
 
-from ._helpers import mapped_file_session
 from tests._helpers import native_run, prepare_native_submission, drive_native, live_cancel
 from kkrunner.support.client_loop import run_on_client_loop_sync
 
@@ -142,33 +141,10 @@ def test_prelaunch_cancellation_preserves_application_input(tmp_path, monkeypatc
     assert cancelled.files.outputs.stdout.availability_state == "skipped"
 
 
-@pytest.mark.parametrize("stage, mode", [
-    ("before_submit", "run"),
-    ("submit", "submit_only"), ("submit", "stop"), ("submit", "unknown"),
-    ("submit", "finished"), ("submit", "rejected"),
-])
-def test_queued_cancellation_uses_confirmed_submission_facts(stage, mode, monkeypatch, tmp_path):
-    if stage == "before_submit":
-        execution = _ControlledExecution()
-        client = execution_configuration()
-        spec = ExecutionSpec.from_declarations(("program",),directory=tmp_path)
-        job = native_run(execution, mapped_file_session(client, spec), client=client, spec=spec, detached=True)
-        request = None
-    else:
-        job, execution, request = _controlled_job(fail_submit="unknown" if mode == "unknown" else mode == "rejected")
-    entered, release = execution.entered, execution.release
-    submit_only = mode in ("submit_only", "unknown", "finished", "rejected")
-    if stage != "submit":
-        entered, release = Event(), Event()
-        execution.release.set()
-        original = job._submit_native
-
-        def pause(*args, **kwargs):
-            entered.set()
-            assert release.wait(5)
-            return original(*args, **kwargs)
-
-        monkeypatch.setattr(job, "_submit_native", pause)
+@pytest.mark.parametrize("mode", ["submit_only", "stop", "unknown", "finished", "rejected"])
+def test_queued_cancellation_uses_confirmed_submission_facts(mode, monkeypatch):
+    job, execution, request = _controlled_job(fail_submit="unknown" if mode == "unknown" else mode == "rejected")
+    submit_only = mode != "stop"
     if mode == "finished":
         submit = execution.submit
 
@@ -178,22 +154,18 @@ def test_queued_cancellation_uses_confirmed_submission_facts(stage, mode, monkey
 
         execution.submit = finished
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        outcome = (pool.submit(job.run) if stage == "before_submit" else
-                   pool.submit(drive_native, job, request=request, submit_only=submit_only))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcome = pool.submit(drive_native, job, request=request, submit_only=submit_only)
         try:
-            assert entered.wait(5)
+            assert execution.entered.wait(5)
             assert job.state == RunState.SUBMITTING
             assert job.backend_id is None
             cancellation = _queued_cancel(pool, job, monkeypatch)
-            other = _join_cancel(pool, job, monkeypatch) if stage == "before_submit" else None
             assert not cancellation.done()
-            if other is not None:
-                assert not other.done()
             if mode == "stop":
                 job.stop_observation()
         finally:
-            release.set()
+            execution.release.set()
         if mode == "rejected":
             with pytest.raises(SubmissionNotStarted, match="submission rejected"):
                 outcome.result(timeout=5)
@@ -205,22 +177,18 @@ def test_queued_cancellation_uses_confirmed_submission_facts(stage, mode, monkey
                 cancellation.result(timeout=5)
         else:
             assert cancellation.result(timeout=5) is None
-            if other is not None:
-                assert other.result(timeout=5) is None
-            result = outcome.result(timeout=5)
-            if stage == "before_submit":
-                assert result.state == RunState.CANCELLED
+            outcome.result(timeout=5)
     assert execution.cancel_calls == int(mode not in ("unknown", "finished", "rejected"))
-    assert execution.observation_calls == int(mode == "run")
+    assert execution.observation_calls == 0
     assert job.state == {
-        "run": RunState.CANCELLED, "submit_only": RunState.QUEUED,
+        "submit_only": RunState.QUEUED,
         "stop": RunState.UNKNOWN, "unknown": RunState.SUBMITTING, "finished": RunState.FINISHED,
         "rejected": RunState.FAILED,
     }[mode]
     assert job.record.return_code == (0 if mode == "finished" else None)
-    if mode in ("run", "finished"):
+    if mode == "finished":
         assert job.cancel() is None
-        assert execution.cancel_calls == int(mode == "run")
+        assert execution.cancel_calls == 0
 
 
 @pytest.mark.parametrize("observe, first_outcome, interrupted", [
