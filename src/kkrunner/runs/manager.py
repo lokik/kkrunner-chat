@@ -279,9 +279,9 @@ class RunManager:
             return captured_outcome(confirmed) if confirmed.file_state == RunFileState.DONE else result
 
     def reconcile_acknowledgements(self, run):
-        """Retry receipt ACKs for one selected run; return whether its outcome was removed."""
+        """Retry the final receipt ACK for one selected run."""
         record = resolve_record(run, self.store)
-        return run_files.acknowledge_receipts(record)
+        return run_files.acknowledge_receipt(record)
 
     def refresh(self, records=None, *, on_error=None, retrieve_ended=False):
         """Refresh selected records or scan this manager's active history."""

@@ -21,26 +21,19 @@ from kkrunner.runs.conflicts import FileReference, FileReservation, filesystem_n
 from kkrunner.runs.records import _changed_record
 
 
-def receipt_ready_to_acknowledge(run):
-    """Retain receipts while output is pending or a download can be retried."""
-    if not run.state.is_terminal:
+def acknowledge_receipt(record):
+    """Best-effort final ACK once the client no longer needs the native receipt."""
+    if not record.state.is_terminal or record.file_failure_phase == FailurePhase.DOWNLOAD:
         return False
-    if not run.file_state.is_terminal and not (
-        run.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
-        and run.files.outputs.captured_at is not None
+    if not record.file_state.is_terminal and not (
+        record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
+        and record.files.outputs.captured_at is not None
     ):
         return False
-    return run.file_failure_phase != FailurePhase.DOWNLOAD
-
-
-def acknowledge_receipts(record):
-    """Reconcile the final receipt on the calling thread, without a client loop."""
-    if receipt_ready_to_acknowledge(record):
-        try:
-            return backend_execution.acknowledge_native(record.execution)
-        except (OSError, SubprocessError, RuntimeError, ValueError):
-            pass
-    return False
+    try:
+        return backend_execution.acknowledge_native(record.execution)
+    except (OSError, SubprocessError, RuntimeError, ValueError):
+        return False
 
 
 def _historical_files(files, *, include_outputs=True):

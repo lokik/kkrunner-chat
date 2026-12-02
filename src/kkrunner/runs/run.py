@@ -22,9 +22,7 @@ from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunS
 from kkrunner.files.streams import _close_distinct
 from kkrunner.runs.base import SubmissionNotStarted
 from kkrunner.runs import observation as run_observation
-from kkrunner.runs.files import (
-    acknowledge_receipts,
-)
+from kkrunner.runs.files import acknowledge_receipt
 from kkrunner.runs.processing import (
     ProcessingPending, captured_outcome, complete_processing,
     finish_files, skipped_collection_fields,
@@ -297,7 +295,7 @@ class Run:
                 self._release_observation()
                 # Receipt cleanup must not hold file ownership.
                 if receipt is not None:
-                    acknowledge_receipts(receipt)
+                    acknowledge_receipt(receipt)
             except BaseException as exc:
                 if error is None:
                     error = exc
