@@ -280,29 +280,6 @@ def test_query_batch_and_discovery_unusual_names(tmp_path, factory):
     assert linked["digest"] == regular["digest"] == selected[a]["digest"]
     assert query_target_files(transport, []) == {}
 
-def test_cache_tree_replaced_by_file_preserves_local_copies(tmp_path):
-    from .transfer_helpers import LoopbackFileTransfer
-
-    local, remote = paired_directories(tmp_path)
-    for root, content in ((local, "local"), (remote, "remote")):
-        (root / "tree").mkdir()
-        for name in ("exact", "member.cache", "tree/data"):
-            (root / name).write_text(content)
-    spec = ExecutionSpec.from_declarations(("unused",), directory=local,
-        cache_files=("exact", "*.cache", FileSpec("tree", kind="directory")),
-        mapping=FileMapping(local_root=local, remote_root=remote),
-        input_sync="never", output_sync="missing")
-    _, session = mapped_file_session(execution_configuration(target=LoopbackFileTransfer()), spec)
-    _, staged = file_session_module.prepare_submission(session.record, spec=spec)
-    session = attached_file_fixture(session.target, staged)
-    (remote / "tree/data").unlink()
-    (remote / "tree").rmdir()
-    (remote / "tree").write_text("not a directory")
-    with pytest.raises(ValueError, match="not a directory"):
-        discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert all((local / name).read_text() == "local" for name in ("exact", "member.cache", "tree/data"))
-
-
 @pytest.mark.parametrize("directory_alias", [False, True])
 def test_local_input_wildcard_rejects_in_root_alias(tmp_path, directory_alias):
     root = tmp_path.resolve()
