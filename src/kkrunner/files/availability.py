@@ -455,48 +455,12 @@ def discover_result_files(files, *, remote_target=None, require_outputs=True):
     )
 
 
-def snapshot_paths(versions, *, sync, digest_regular_files=True, directories=(), root=None,
-                   observations=None):
-    """Capture versions and synchronize the selected directory namespace."""
-    directories = {name for path in directories for name in (path, os.path.dirname(path))
-                   if root is None or path != root or name == path} if sync else set()
-    observations = observations or {}
-    for path in sorted(versions):
-        version = versions[path]
-        if version is None:
-            before = observations.get(path)
-            version = FileVersion.capture(path, digest=digest_regular_files,
-                                          require_digest=digest_regular_files, before=before)
-            if before is not None and version.fingerprint != before:
-                raise FileVersionCaptureError(f"Observed file changed before capture: {path}")
-            if version.fingerprint is None or not stat.S_ISREG(version.fingerprint.mode):
-                raise FileVersionCaptureError(f"Expected regular file at {path}")
-        elif version.digest is not None:
-            current = FileVersion.capture(path, previous=version, require_digest=True)
-            if current.digest != version.digest:
-                raise FileVersionCaptureError(f"Published output changed before capture: {path}")
-            if sync:
-                sync_file_data(path, current.fingerprint)
-                directories.add(os.path.dirname(path))
-            continue
-        elif digest_regular_files or not version.is_current(path):
-            # A metadata-only receipt must never acquire a new content identity.
-            raise FileVersionCaptureError(f"Published output changed before capture: {path}")
-        if sync:
-            sync_file_data(path, version.fingerprint)
-            directories.add(os.path.dirname(path))
-        versions[path] = version
-    if sync:
-        sync_directories(directories, root=root)
-    return versions
-
-
 def capture_members(entries, *, sync, digest_regular_files=True, root=None, supplied=None, excluded=()):
-    """Capture one concrete membership, using existing receipts or parser observations."""
+    """Capture a concrete batch and synchronize its verified filesystem objects."""
     supplied = supplied or {}
     entries = tuple(entry for entry in entries if entry.local_path is not None
                     and entry.local_path not in excluded)
-    versions, observations, directories = {}, {}, set()
+    versions, directories = {}, set()
     for entry in entries:
         if entry.availability_state != "available":
             continue
@@ -507,32 +471,28 @@ def capture_members(entries, *, sync, digest_regular_files=True, root=None, supp
             if not stat.S_ISDIR(os.lstat(path).st_mode):
                 raise FileVersionCaptureError(f"Expected directory at {path}")
             directories.add(path)
-    for entry in entries:
-        path, version = entry.local_path, entry.version
-        if path not in versions or version is None:
-            continue
-        previous = versions[path]
-        if previous is not None and previous != version:
-            raise FileVersionCaptureError(f"Conflicting captured identity for {path}")
-        versions[path] = previous or version
-    for path, version in supplied.items():
-        if path not in versions:
-            continue
-        previous = versions[path]
-        if previous is not None:
-            same = (previous.digest == version.digest
-                    if previous.digest is not None and version.digest is not None
-                    else previous.fingerprint == version.fingerprint)
-            if not same:
-                raise FileVersionCaptureError(f"Conflicting captured identity for {path}")
-        elif version.digest is not None:
-            versions[path] = version
-        elif version.fingerprint is not None:
-            observations[path] = version.fingerprint
-        else:
-            raise FileVersionCaptureError(f"No observed identity for {path}")
-    return snapshot_paths(versions, sync=sync, digest_regular_files=digest_regular_files,
-                          directories=directories, root=root, observations=observations)
+    # Receipts are scoped to one phase; imports provide only observations.
+    versions.update((entry.local_path, entry.version) for entry in entries
+                    if entry.local_path in versions and entry.version is not None)
+    directories = {name for path in directories for name in (path, os.path.dirname(path))
+                   if root is None or path != root or name == path} if sync else set()
+    for path in sorted(versions):
+        receipt = versions[path]
+        if receipt is not None and digest_regular_files and receipt.digest is None:
+            raise FileVersionCaptureError(f"Published output has no content identity: {path}")
+        current = FileVersion.capture(
+            path, digest=digest_regular_files, require_digest=digest_regular_files,
+            expected=receipt if receipt is not None else supplied.get(path),
+        )
+        if current.fingerprint is None or not stat.S_ISREG(current.fingerprint.mode):
+            raise FileVersionCaptureError(f"Expected regular file at {path}")
+        if sync:
+            sync_file_data(path, current.fingerprint)
+            directories.add(os.path.dirname(path))
+        versions[path] = receipt if receipt is not None else current
+    if sync:
+        sync_directories(directories, root=root)
+    return versions
 
 
 def materialize_local_manifest(files, *, require_outputs=False):
@@ -559,18 +519,17 @@ def capture_local_manifest(files, *, versions=None, excluded=(), require_outputs
     """Capture selected external members, without inventing execution history."""
     if files.outputs.captured_at is not None:
         return files
+    if any(entry.version is not None for entry in chain(files.inputs, files.outputs.entries)):
+        raise FileVersionCaptureError("External capture requires a new manifest without recorded identities")
     files = materialize_local_manifest(files, require_outputs=require_outputs)
     from kkrunner.files.paths import normalized_local_path
     versions = {} if versions is None else {normalized_local_path(path): version for path, version in versions.items()}
     excluded = {normalized_local_path(path) for path in excluded}
-    if any(entry.local_path in excluded and entry.version is not None
-           for entry in chain(files.input_members, files.outputs.members)):
-        raise FileVersionCaptureError("Cannot exclude a captured member")
     evidence = capture_members(chain(files.input_members, files.outputs.members),
                                supplied=versions, excluded=excluded, sync=False)
     inputs = tuple(
-        replace(entry, availability_state="skipped") if entry.local_path in excluded and entry.version is None
-        else replace(entry, version=evidence.get(entry.local_path, entry.version))
+        replace(entry, availability_state="skipped") if entry.local_path in excluded
+        else replace(entry, version=evidence.get(entry.local_path))
         for entry in files.input_members
     )
     updates = {entry.local_path: {"version": evidence[entry.local_path]}
