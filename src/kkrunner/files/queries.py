@@ -163,8 +163,8 @@ def directory_entries(root, *, metadata=True):
     pending = [root]
     while pending:
         current = pending.pop()
-        if current != root and os.path.islink(current):
-            continue
+        if os.path.islink(current):
+            raise ValueError(f"Directory changed during traversal: {current}")
         dirs = []
         with os.scandir(current) as scan:
             for entry in sorted(scan, key=lambda entry: entry.name):
@@ -194,41 +194,39 @@ def _directory_members(paths, *, boundary, real_root, observed, metadata):
             if ".." in path.relative_to(boundary).parts:
                 raise ValueError(f"Directory outside source root: {path}")
 
-    # A containing declaration already supplies the complete observation
-    # of its descendants. Preserve lexical paths: aliases are not merged.
-    trees = {}
-    for path in sorted(set(requested.values()), key=lambda path: (len(path.parts), path)):
-        parent = next((p for p in path.parents if p in trees), None)
-        if parent is not None and ".." not in path.parts:
-            outer = trees[parent]
-            members = [(member, kind) for member, kind in outer
-                       if member.is_relative_to(path)]
-            if members and members[0][1] != "directory":
+    # Route each walked member directly to its declared ancestors.
+    ordered = sorted(set(requested.values()))
+    trees = {path: [] for path in ordered}
+    for index, path in enumerate(ordered):
+        if ".." not in path.parts and any(p in trees for p in path.parents):
+            if trees[path] and trees[path][0][1] != "directory":
                 raise ValueError(f"Declared directory is not a directory: {path}")
-            if not members and any(kind == "file" and member in path.parents
-                                   for member, kind in outer):
+            if not trees[path] and any(observed.get((os.fspath(p), False), (None,))[0] == "file"
+                                       for p in path.parents):
                 raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), os.fspath(path))
-        else:
-            if real_root is not None:
-                path.resolve().relative_to(real_root)
-            try:
-                info = path.lstat()
-            except FileNotFoundError:
-                trees[path] = []
-                continue
-            if not stat.S_ISDIR(info.st_mode):
-                raise ValueError(f"Declared directory is not a directory: {path}")
-            members = [(path, "directory")]
-            observed[os.fspath(path), False] = "directory", info
-            for name, kind, info in directory_entries(path, metadata=metadata):
-                if kind not in ("file", "directory"):
-                    raise ValueError(f"Invalid directory member: {name}")
-                members.append((Path(name), kind))
-                observed[name, False] = kind, info
-        trees[path] = members
-
-    return {value: [(os.fspath(member), kind) for member, kind in trees[path]]
-            for value, path in requested.items()}
+            continue
+        if real_root is not None:
+            path.resolve().relative_to(real_root)
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError(f"Declared directory is not a directory: {path}")
+        name = os.fspath(path)
+        trees[path].append((name, "directory"))
+        observed[name, False] = "directory", info
+        nested = index + 1 < len(ordered) and ordered[index + 1].is_relative_to(path) and ".." not in path.parts
+        for name, kind, info in directory_entries(path, metadata=metadata):
+            if kind not in ("file", "directory"):
+                raise ValueError(f"Invalid directory member: {name}")
+            observed[name, False] = kind, info
+            for owner in ((member := Path(name)), *member.parents) if nested else (path,):
+                if owner in trees:
+                    trees[owner].append((name, kind))
+                if owner == path:
+                    break
+    return {value: trees[path] for value, path in requested.items()}
 
 
 @portable
