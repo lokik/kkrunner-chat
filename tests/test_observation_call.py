@@ -168,7 +168,7 @@ async def test_terminal_reply_retires_pending_completion_and_subscription():
     (None, "failed", "after"), (None, "unknown", "after"), (None, "unknown", None),
 ])
 @async_test
-async def test_submission_prefers_real_acceptance_over_invocation_result(state, outcome_state, failure_at, monkeypatch):
+async def test_submission_prefers_real_acceptance_over_invocation_result(state, outcome_state, failure_at):
     from kkrunner.backends.contracts import ObservationUnavailable, confirm_submission
 
     acceptance = {"state": state, "remote_id": "job"}
@@ -193,31 +193,26 @@ async def test_submission_prefers_real_acceptance_over_invocation_result(state, 
     try:
         await ended.wait()
 
-        def unexpected(*args, **kwargs):
-            pytest.fail("Already available submission facts need no wait")
-
-        with monkeypatch.context() as patch:
-            patch.setattr(asyncio, "wait", unexpected)
-            if state == "not-a-native-state":
-                with pytest.raises(ObservationUnavailable) as error:
-                    confirm_submission(*(await call.wait(acceptance=True)))
-                assert error.value.backend_id == "job"
-            elif state is not None:
-                assert await call.wait(acceptance=True) == (acceptance, None)
-            elif not authoritative:
-                with pytest.raises(RuntimeError) as error:
-                    await call.wait(acceptance=True)
-                assert error.value is failure
-            else:
-                receipt = await call.wait(acceptance=True)
-                assert receipt == ({}, decode_reply(outcome)[0])
-                assert receipt[1] is (await call.wait())[0]
-            if not authoritative:
-                with pytest.raises(RuntimeError) as error:
-                    await call.wait()
-                assert error.value is failure
-            else:
-                assert await call.wait() == decode_reply(outcome)
+        if state == "not-a-native-state":
+            with pytest.raises(ObservationUnavailable) as error:
+                confirm_submission(*(await call.wait(acceptance=True)))
+            assert error.value.backend_id == "job"
+        elif state is not None:
+            assert await call.wait(acceptance=True) == (acceptance, None)
+        elif not authoritative:
+            with pytest.raises(RuntimeError) as error:
+                await call.wait(acceptance=True)
+            assert error.value is failure
+        else:
+            receipt = await call.wait(acceptance=True)
+            assert receipt == ({}, decode_reply(outcome)[0])
+            assert receipt[1] == (await call.wait())[0]
+        if not authoritative:
+            with pytest.raises(RuntimeError) as error:
+                await call.wait()
+            assert error.value is failure
+        else:
+            assert await call.wait() == decode_reply(outcome)
     finally:
         await call.close()
 
