@@ -43,26 +43,15 @@ def test_directory_members_propagates_read_failure(tmp_path, monkeypatch, error_
     nested = tmp_path / "nested"
     nested.mkdir()
     (nested / "data").write_bytes(b"content")
-    scandir = os.scandir
+    target, method, failed_path = (Path, "lstat", tmp_path) if at_root else (os, "scandir", nested)
+    original = getattr(target, method)
 
-    def failing_scandir(path):
-        if os.fspath(path) == str(nested):
-            raise OSError(error_number, "cannot read nested directory", str(nested))
-        return scandir(path)
+    def fail(path, *args, **kwargs):
+        if Path(path) == failed_path:
+            raise OSError(error_number, "cannot inspect directory", str(failed_path))
+        return original(path, *args, **kwargs)
 
-    if at_root:
-        from pathlib import Path
-
-        lstat = Path.lstat
-
-        def failing_lstat(path, *args, **kwargs):
-            if path == tmp_path:
-                raise OSError(error_number, "cannot inspect directory", str(tmp_path))
-            return lstat(path, *args, **kwargs)
-
-        monkeypatch.setattr(Path, "lstat", failing_lstat)
-    else:
-        monkeypatch.setattr(os, "scandir", failing_scandir)
+    monkeypatch.setattr(target, method, fail)
     with pytest.raises(OSError) as error:
         queries.discover_members([(str(tmp_path), "tree")])
     assert error.value.errno == error_number
@@ -111,6 +100,12 @@ def test_overlapping_directory_members_walk_outer_tree_once(tmp_path, inner_firs
     (inner / "alias").symlink_to(outer / "other")
     with pytest.raises(ValueError, match="Invalid directory member"):
         queries.discover_members([(str(outer), "tree")])
+    walk = queries.directory_entries(outer, metadata=False)
+    assert next(walk)[:2] == (str(inner), "directory")
+    moved = inner.rename(tmp_path / "moved")
+    inner.symlink_to(moved, target_is_directory=True)
+    with pytest.raises(ValueError, match="Directory changed during traversal"):
+        list(walk)
 
 
 @pytest.mark.parametrize("change", ("resize", "replace", "disappear"))
@@ -361,6 +356,16 @@ def test_local_input_wildcard_rejects_in_root_alias(tmp_path, directory_alias):
     declaration = FileEntry(local_path=str(actual / "*.dat"), remote_path="/remote/actual/*.dat", kind="pattern")
     assert discovered_paths(declaration, str(actual / "file[1].dat"), map_other=FileMapping(root, "/remote").map_local) == (
         str(actual / "file[1].dat"), "/remote/actual/file[1].dat")
+    if directory_alias:
+        from unittest.mock import patch
+        original = os.lstat
+        def redirect(path, *args, **kwargs):
+            info = original(path, *args, **kwargs)
+            if os.fspath(path) == str(actual / "file[1].dat") and not actual.is_symlink():
+                actual.symlink_to(actual.rename(root / "moved"), target_is_directory=True)
+            return info
+        with patch("os.lstat", side_effect=redirect), pytest.raises(ValueError, match="symbolic-link alias"):
+            queries.discover_members([("actual/*.dat", "pattern")], root=root, reject_file_aliases=True)
 
 
 def test_directory_cleanup_reuses_nonfollowing_member_kinds_over_ssh(tmp_path):
