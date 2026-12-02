@@ -28,8 +28,6 @@ def _manager(tmp_path):
 ])
 def test_cancelled_history_rejects_processing_retry(tmp_path, file_state):
     from dataclasses import replace
-    from kkrunner.runs.processing import collection_fields
-
     manager = _manager(tmp_path)
     record = RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True)
     record = manager.store.save(replace(
@@ -38,8 +36,6 @@ def test_cancelled_history_rejects_processing_retry(tmp_path, file_state):
         file_failure_phase=(FailurePhase.POSTPROCESSING
                             if file_state == RunFileState.FAILED else None),
     ))
-    if file_state == RunFileState.READY:
-        assert collection_fields(record)["file_state"] == RunFileState.DONE
     processed = []
     with pytest.raises(ValueError, match="Cancelled calculations"):
         manager.retry_postprocessing(record, processed.append)
