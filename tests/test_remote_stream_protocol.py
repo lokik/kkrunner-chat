@@ -53,16 +53,6 @@ class _FinishedCommand:
         self.terminated = True
 
 
-async def observe_command(process, on_output):
-    from kkrunner.targets import Target
-
-    class CommandTarget(Target):
-        async def open_call(self, operation, identity, on_output, **options):
-            return open_framed_call(process, on_output, diagnostics=process.diagnostics, **options)
-
-    return await CommandTarget().follow(None, None, on_output)
-
-
 @pytest.mark.parametrize("confirmed, diagnostic", [
     (True, "Warning: transport diagnostic"), (False, ""), (False, "SSH connection lost"),
 ])
@@ -104,27 +94,42 @@ async def test_framed_transport_preserves_output_and_receipt_despite_helper_fail
         await call.close()
 
 
-@pytest.mark.parametrize("payload", [None, b"[]", b'{"output_drained":true}', b'{"state":"invalid"}', b"{invalid"])
+@pytest.mark.parametrize("invalid", [
+    "missing", "partial_header", "partial_payload", b"[]", b'{"output_drained":true}',
+    b'{"state":"invalid"}', b"{invalid", "unexpected_start", "duplicate_start",
+])
 @async_test
-async def test_invocation_requires_valid_terminal_facts(payload):
+async def test_invocation_requires_valid_ordered_native_frames(invalid):
     from kkrunner.remote.stream import _HEADER
 
+    started = {"state": "running", "remote_id": "job"}
+    start_frame = _PROTOCOL.encode("started", started)
     prefix = STREAM_MAGIC + _PROTOCOL.encode("out", b"partial")
-    suffix = b"" if payload is None else _HEADER.pack(b"T", 0, len(payload)) + payload
-    chunks = []
-    with pytest.raises(ObservationUnavailable if payload is None else StreamProtocolError,
-                       match="without terminal frame" if payload is None else "terminal frame|status frame JSON"):
-        await observe_command(_FinishedCommand(prefix + suffix),
-                              lambda data, kind, offset: chunks.append((kind, data)))
-    assert chunks == [("out", b"partial")]
-    if payload is None:
-        header = _HEADER.pack(b"O", 0, 4)
-        for suffix in [*(header[:size] for size in range(1, len(header))), header + b"ab"]:
-            chunks.clear()
-            with pytest.raises(ObservationUnavailable, match="middle of a frame"):
-                await observe_command(_FinishedCommand(prefix + suffix),
-                                      lambda data, kind, offset: chunks.append((kind, data)))
+    header = _HEADER.pack(b"O", 0, 4)
+    if invalid == "partial_header":
+        suffixes = [header[:size] for size in range(1, len(header))]
+    else:
+        suffixes = [header + b"ab" if invalid == "partial_payload" else
+            b"" if invalid == "missing" else start_frame if invalid == "unexpected_start" else
+            start_frame * 2 if invalid == "duplicate_start" else _HEADER.pack(b"T", 0, len(invalid)) + invalid]
+    missing = isinstance(invalid, str) and invalid in ("missing", "partial_header", "partial_payload")
+    start = isinstance(invalid, str) and invalid.endswith("_start")
+    for suffix in suffixes:
+        chunks = []
+        process = _FinishedCommand(prefix + suffix)
+        call = open_framed_call(process, lambda data, kind, offset: chunks.append((kind, data)),
+                               diagnostics=process.diagnostics, submitting=invalid == "duplicate_start")
+        try:
+            if invalid == "duplicate_start":
+                assert await call.wait(acceptance=True) == (started, None)
+            message = ("Unexpected execution-start frame" if start else "without terminal frame" if invalid == "missing"
+                       else "middle of a frame" if missing else "terminal frame|status frame JSON")
+            with pytest.raises(ObservationUnavailable if missing else StreamProtocolError, match=message):
+                await call.wait()
             assert chunks == [("out", b"partial")]
+        finally:
+            await call.close()
+        assert process.diagnostics.closed
 
 
 def test_ssh_supervised_observer_attaches_before_live_only_program_launch(tmp_path, monkeypatch):
@@ -217,22 +222,6 @@ async def test_ssh_observer_eof_closes_helper_without_cancelling_detached_job(tm
             await process.wait()
         if remote_id is not None:
             SupervisedBackend.cancel(remote_id)
-
-
-@pytest.mark.parametrize("accept_start, count", [(False, 1), (True, 2)])
-@async_test
-async def test_framed_start_callback_is_single_use(accept_start, count):
-    started = {"state": "running", "remote_id": "job"}
-
-    process = _FinishedCommand(STREAM_MAGIC + _PROTOCOL.encode("started", started) * count)
-    call = open_framed_call(process, lambda *_: None, diagnostics=process.diagnostics, submitting=accept_start)
-    try:
-        if accept_start:
-            assert await call.wait(acceptance=True) == (started, None)
-        with pytest.raises(StreamProtocolError, match="Unexpected execution-start frame"):
-            await call.wait()
-    finally:
-        await call.close()
 
 
 @pytest.mark.parametrize("already_closed", [False, True])

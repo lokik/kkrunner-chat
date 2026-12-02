@@ -70,38 +70,11 @@ async def test_target_follow_settles_real_call_and_preserves_confirmed_facts(obs
     assert closed == [True]
 
 
-async def emit_terminal(emit, terminal):
-    await emit("terminal", await terminal)
-
-
-@pytest.mark.parametrize("command", ["cancel", "complete"])
+@pytest.mark.parametrize("command, write_fails", [
+    ("cancel", True), ("complete", True), ("follow", False), ("follow", True),
+])
 @async_test
-async def test_failed_control_write_does_not_retire_invocation(command):
-    from kkrunner.client.output import OutputObservers
-
-    loop = asyncio.get_running_loop()
-    terminal = loop.create_future()
-    send = AsyncMock(side_effect=OSError("closed"))
-    call = Call(lambda emit: emit_terminal(emit, terminal), send)
-    try:
-        with pytest.raises(OSError, match="closed"):
-            if command == "cancel":
-                await call.cancel()
-            else:
-                completion = loop.create_future()
-                completion.set_result(None)
-                await asyncio.wait_for(call.wait(
-                    OutputObservers(lambda *_: None), completion=completion), 1)
-        send.assert_awaited_once_with(command.encode())
-        terminal.set_result({"state": "finished"})
-        assert await call.wait() == decode_reply({"state": "finished"})
-    finally:
-        await call.close()
-
-
-@pytest.mark.parametrize("write_fails", [False, True])
-@async_test
-async def test_completion_forwarding_survives_subscription_control_write(write_fails):
+async def test_failed_or_blocked_control_write_preserves_native_invocation(command, write_fails):
     from kkrunner.client.output import OutputObservers
 
     loop = asyncio.get_running_loop()
@@ -109,10 +82,14 @@ async def test_completion_forwarding_survives_subscription_control_write(write_f
     changing, released = asyncio.Event(), asyncio.Event()
     subscription = OutputObservers(lambda *_: None)
     commands = []
+    facts = {"state": "finished"}
 
-    async def send(command):
-        commands.append(command)
-        if command == b"follow":
+    async def invoke(emit):
+        await emit("terminal", await terminal)
+
+    async def send(data):
+        commands.append(data)
+        if data == command.encode():
             changing.set()
             if write_fails:
                 raise OSError("closed")
@@ -121,16 +98,28 @@ async def test_completion_forwarding_survives_subscription_control_write(write_f
             finally:
                 released.set()
         else:
-            terminal.set_result({"state": "finished"})
+            assert data == b"complete"
+            terminal.set_result(facts)
 
-    call = Call(lambda emit: emit_terminal(emit, terminal), send, output=False)
+    call = Call(invoke, send, output=command != "follow")
     try:
-        waiting = asyncio.create_task(call.wait(subscription, completion=completion))
-        await asyncio.wait_for(changing.wait(), 1)
-        completion.set_result({"state": "finished"})
-        assert await asyncio.wait_for(waiting, 1) == decode_reply({"state": "finished"})
-        assert commands == [b"follow", b"complete"]
-        assert write_fails or released.is_set()
+        if command == "follow":
+            waiting = asyncio.create_task(call.wait(subscription, completion=completion))
+            await asyncio.wait_for(changing.wait(), 1)
+            completion.set_result(facts)
+            assert await asyncio.wait_for(waiting, 1) == decode_reply(facts)
+            assert commands == [b"follow", b"complete"]
+            assert write_fails or released.is_set()
+        else:
+            completion.set_result(None)
+            with pytest.raises(OSError, match="closed"):
+                if command == "cancel":
+                    await call.cancel()
+                else:
+                    await asyncio.wait_for(call.wait(subscription, completion=completion), 1)
+            assert commands == [command.encode()]
+            terminal.set_result(facts)
+        assert await call.wait() == decode_reply(facts)
     finally:
         await call.close()
 
