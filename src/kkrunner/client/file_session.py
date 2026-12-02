@@ -87,7 +87,7 @@ def map_submission(target, files, directory, mapping, local_root):
     mapped_path = cache(mapping.map_local)
 
     def mapped(entry):
-        if entry is None or entry.local_path is None:
+        if entry.local_path is None:
             return entry
         path = mapped_path(entry.local_path)
         return entry if path == entry.remote_path else replace(entry, remote_path=path)
