@@ -46,9 +46,9 @@ def _historical_files(files, *, include_outputs=True):
     for entry in files.input_members:
         if entry.version is not None:
             versions.setdefault(entry.local_path, entry.version)
-            paths.setdefault(entry.local_path, (entry.remote_path, False))
+            paths.setdefault(entry.local_path, (entry, False))
     if not captured and not paths:
-        paths.update((entry.local_path, (entry.remote_path, True))
+        paths.update((entry.local_path, (entry, True))
                      for entry in files.inputs if entry.kind == "file" and entry.local_path is not None)
 
     outputs = (entry for entry in files.outputs.entries if entry.local_path is not None)
@@ -63,14 +63,14 @@ def _historical_files(files, *, include_outputs=True):
                 restore_captured and unconfirmed
                 and (version := versions.get(path)) is not None and version.digest is not None)
             if include_outputs and (not captured or entry.version is not None):
-                paths[path] = entry.remote_path, not captured
+                paths[path] = entry, not captured
         elif entry.kind == "directory" and restore_captured and (
                 unconfirmed or entry.availability_state == "available"
                 and directory_state(path) is FileState.MISSING):
             directories[path] = None
 
     requests = []
-    for path, (remote, declared) in paths.items():
+    for path, (entry, declared) in paths.items():
         try:
             info = os.stat(path)
         except OSError as exc:
@@ -78,7 +78,7 @@ def _historical_files(files, *, include_outputs=True):
         else:
             missing = declared and not stat.S_ISREG(info.st_mode)
         if missing or result_paths.get(path):
-            requests.append((path, remote, not missing))
+            requests.append((entry, not missing))
     result_paths.update((entry.local_path, False) for entry in files.outputs.caches if entry.kind == "file")
     result_paths.update(directories)
     return requests, versions, result_paths, directories
@@ -128,7 +128,7 @@ def retrieve_result_files(record, *, reserve):
     except (OSError, SubprocessError) as exc:
         if directories:
             raise
-        transfers, errors = {}, dict.fromkeys((path for path, _, _ in requests), exc)
+        transfers, errors = {}, dict.fromkeys((entry.local_path for entry, _ in requests), exc)
     for path in directories:
         Path(path).relative_to(mapping.local_root)
     updates = {path: {"availability": ("failed", str(error))}

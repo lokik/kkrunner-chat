@@ -114,7 +114,7 @@ def test_fetch_rejects_local_symlink_escape(tmp_path, wildcard, explicit_remote)
     name = "*.dat" if wildcard else "result.dat"
     mapping = FileMapping(local, remote)
     with pytest.raises(ValueError, match="outside mapped root"):
-        plan_result_downloads(mapping, [(local / "alias" / name, str(remote / "alias" / name) if explicit_remote else None, False)])
+        plan_result_downloads(mapping, [(FileEntry(local / "alias" / name, remote / "alias" / name if explicit_remote else None), False)])
     assert (outside / "result.dat").read_text() == "preserved"
     assert list(outside.iterdir()) == [outside / "result.dat"]
 
@@ -122,16 +122,16 @@ def test_fetch_rejects_local_symlink_escape(tmp_path, wildcard, explicit_remote)
     final.symlink_to(outside / "result.dat")
     recorded = str(remote / "result.dat") if explicit_remote else None
     with pytest.raises(ValueError, match="outside mapped root"):
-        plan_result_downloads(mapping, [(final, recorded, False)])
+        plan_result_downloads(mapping, [(FileEntry(final, recorded), False)])
     if explicit_remote:
-        transfers, errors = plan_result_downloads(mapping, [(final, recorded, False)], overwrite=True)
+        transfers, errors = plan_result_downloads(mapping, [(FileEntry(final, recorded), False)], overwrite=True)
         assert not errors and transfers[str(final)][0] == recorded
 
     # The parent entry is outside even when the final symlink points back in.
     (local / "inside").write_text("inside")
     (outside / "back").symlink_to(local / "inside")
     with pytest.raises(ValueError, match="outside mapped root"):
-        plan_result_downloads(mapping, [(local / "alias" / "back", str(remote / "back"), False)])
+        plan_result_downloads(mapping, [(FileEntry(local / "alias" / "back", remote / "back"), False)])
 
 
 def test_historical_batch_preserves_confirmed_versions_and_independent_member_failures(tmp_path, monkeypatch):

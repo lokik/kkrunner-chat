@@ -411,8 +411,8 @@ def test_shared_download_checks_alias_digest_and_partial_receipts(tmp_path, monk
     source.write_text("changed" if case == "changed" else "original")
     (remote / second.name).write_text("independent")
     transfers, errors = plan_result_downloads(
-        FileMapping(local, remote), [(str(first), str(source), False), (str(alias), str(source), False),
-                                     (str(second), str(remote / second.name), False)],
+        FileMapping(local, remote), [(FileEntry(path, target), False) for path, target in
+                                     ((first, source), (alias, source), (second, remote / second.name))],
         {str(alias): version}.get, overwrite=overwrite,
     )
     assert not errors
