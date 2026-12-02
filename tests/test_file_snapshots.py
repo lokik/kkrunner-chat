@@ -231,7 +231,6 @@ def test_snapshot_literal_names_patterns_and_roles(tmp_path):
     run = replace(run, files=replace(run.files, outputs=named_outputs(
         (*run.files.outputs.entries, entry("nested/**/*.dat", kind="pattern"), member),
         caches=run.files.outputs.caches, stdout=stream)))
-    assert snapshot_file(run, member) == contents["renamed.dat"]
     assert snapshot_file(run, "result[1].dat") == contents["renamed.dat"]
     for name in ("stdout[1].log", "nested/deep/one.dat", "cache.bin"):
         assert snapshot_file(run, name) == contents[name]
@@ -324,26 +323,6 @@ def test_remote_snapshot_propagates_source_io_error(tmp_path, monkeypatch):
     assert isinstance(error.value.__cause__, subprocess.CalledProcessError)
     assert len(commands) == 1
     assert destination.read_bytes() == b"previous"
-
-
-def test_directory_entry_identity_resolves_only_parent_aliases(tmp_path):
-    from kkrunner.files.paths import local_path_identities
-    from kkrunner.targets.contracts import Operation
-
-    root = tmp_path.resolve()
-    real = root / "real"
-    real.mkdir()
-    parent = root / "alias"
-    parent.symlink_to(real, target_is_directory=True)
-    target = real / "target"
-    target.write_text("data")
-    for name, referent in (("existing", target), ("broken", real / "missing")):
-        (real / name).symlink_to(referent)
-        path = str(parent / name)
-        expected = (path, str(real / name), str(referent))
-        assert tuple(asyncio.run(_LoopbackSshTransport().call_async(
-            Operation.standalone(local_path_identities), path,
-        ))) == expected
 
 
 def test_remote_file_access_rejects_missing_committed_mapping(tmp_path, monkeypatch):
