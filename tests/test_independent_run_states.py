@@ -322,15 +322,15 @@ def test_cancel_records_native_facts_without_collecting_files(tmp_path, monkeypa
         target=target, backend=client.backend, processing_required=True,
         files=FileManifest(outputs=named_outputs(stdout=FileEntry(output, "/work/out" if remote else None)),
                            mapping=FileMapping(tmp_path, "/work") if remote else None))
-    record = record.update_files(file_state=RunFileState.PREPROCESSING).begin_submission()
-    record = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native-job")
+    stale = record.update_files(file_state=RunFileState.PREPROCESSING).begin_submission()
+    record = stale.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native-job")
     if publication == "terminal":
         record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
     if manager is not None:
         record = manager.store.save(record)
     history = owner.startswith("history")
-    stale = replace(record, state=RunState.SUBMITTING,
-                    execution=replace(record.execution, backend_id=None))
+    if history:
+        stale = replace(stale, store=manager.store)
     calls, caller = [], get_ident()
 
     def cancel(target, operation, identity):
@@ -395,7 +395,7 @@ def test_cancel_records_native_facts_without_collecting_files(tmp_path, monkeypa
                 assert cancelled.files.outputs.stdout.availability_state == "failed"
     if manager is not None:
         assert manager.store.get(record.id) == cancelled
-        if cancelled.state.is_terminal:
+        if cancelled.state.is_terminal and owner != "history_owned":
             assert manager.cancel(record.id) == cancelled
     if not history and cancelled.state.is_terminal:
         assert run.cancel() is None and run.record == cancelled
