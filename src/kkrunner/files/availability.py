@@ -525,8 +525,10 @@ def capture_local_manifest(files, *, versions=None, excluded=(), require_outputs
 def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True):
     """Capture resolved files without discovering declarations again."""
     outputs = result_files.outputs
-    if outputs.captured_at is not None or outputs.first_failed_file is not None:
+    if outputs.captured_at is not None:
         return result_files
+    if failure := outputs.first_failed_file:
+        raise OSError(failure.availability_message or "File collection failed")
     if outputs.declarations is not None:
         raise ValueError("File capture requires materialized output membership")
     versions = capture_members(outputs.members, sync=sync, digest_regular_files=digest_regular_files,

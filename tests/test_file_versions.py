@@ -304,7 +304,8 @@ def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure
     files = FileManifest(outputs=OutputFiles(declarations=None,members=(FileEntry(output, availability_state="available", version=version),), stdout_index=0, caches=caches, cache_baselines=tuple(baselines.items())))
     if failure == "transfer":
         files = files.with_outputs(files.outputs.publish_results({str(tmp_path / "cache.dat"): {"availability": ("failed", "download failed")}}))
-        assert snapshot_result_files(files, sync=False) is files
+        with pytest.raises(OSError, match="download failed"):
+            snapshot_result_files(files, sync=False)
     elif failure == "capture":
         output.write_bytes(b"changed")
         with pytest.raises(FileVersionCaptureError, match="File identity changed"):
