@@ -84,7 +84,7 @@ async def _until(predicate, timeout=5):
 
 def _registered(target):
     with sessions._CHANGED:
-        return sessions._POOLS.get(target)
+        return sessions._POOLS.get(sessions._pool_key(target))
 
 
 @pytest.mark.parametrize("retire", ["expire", "close"])
@@ -96,7 +96,7 @@ def test_idle_or_closed_target_reaps_worker_and_can_reconnect(loopback, retire):
     try:
         pid = target.call(operation)
         with sessions._CHANGED:
-            process = sessions._POOLS[target]._idle[0][1].process
+            process = sessions._POOLS[sessions._pool_key(target)]._idle[0][1].process
         if retire == "close":
             target.close()
         asyncio.run(_until(lambda: process.poll() is not None and all(
@@ -195,7 +195,8 @@ def test_independent_runs_share_target_sessions(monkeypatch):
 
     monkeypatch.setattr(SshTarget, "_command", staticmethod(LoopbackTransport._command))
     target = SshTarget("loopback-client-cache", python_command=(sys.executable,))
-    equivalent = SshTarget("loopback-client-cache", python_command=(sys.executable,))
+    equivalent = SshTarget("loopback-client-cache", python_command=(sys.executable,), compression=None)
+    assert equivalent != target
     first = Run.create("true", target=target, backend="direct")
     second = Run.create("true", target=equivalent, backend="kkrunner")
 
@@ -226,7 +227,7 @@ def test_expiring_pool_does_not_block_new_request(loopback, monkeypatch):
     async def run():
         first_pid = await target.call_async(Operation.standalone(_remote_pid))
         with sessions._CHANGED:
-            old_pool = sessions._POOLS[target]
+            old_pool = sessions._POOLS[sessions._pool_key(target)]
             old_session = old_pool._idle[0][1]
 
         def close(session):
@@ -317,7 +318,7 @@ def test_lost_or_invalid_rpc_reply_retires_worker_without_retry(loopback, monkey
         async def killed_worker():
             first = await loopback.call_async(operation)
             with sessions._CHANGED:
-                _, session = sessions._POOLS[loopback]._idle[0]
+                _, session = sessions._POOLS[sessions._pool_key(loopback)]._idle[0]
             session.process.kill()
             session.process.wait()
             with pytest.raises(ConnectionError):
@@ -457,7 +458,7 @@ def test_expiry_removes_only_due_idle_sessions(loopback, tmp_path):
             assert await asyncio.wait_for(first, 5) == 42
             after = time.monotonic()
             with sessions._CHANGED:
-                pool = sessions._POOLS[target]
+                pool = sessions._POOLS[sessions._pool_key(target)]
                 (old_deadline, oldest), (deadline, newest) = pool._idle
                 assert oldest.process.pid == oldest_pid
                 assert before + timeout <= old_deadline <= deadline <= after + timeout
@@ -498,7 +499,7 @@ def test_failed_expiry_thread_start_does_not_publish_registration(loopback, monk
             with pytest.raises(RuntimeError, match="expiry thread unavailable"):
                 asyncio.run(target.call_async(Operation.standalone(_remote_pid)))
             assert sessions._EXPIRY_THREAD is None
-            assert target not in sessions._POOLS
+            assert sessions._pool_key(target) not in sessions._POOLS
 
     try:
         assert isinstance(asyncio.run(target.call_async(Operation.standalone(_remote_pid))), int)
@@ -629,7 +630,7 @@ def test_queued_rpc_cancellation_does_not_interrupt_active_session(loopback, tmp
 
                         def queued():
                             with sessions._CHANGED:
-                                return len(sessions._POOLS[target]._pending) == 2
+                                return len(sessions._POOLS[sessions._pool_key(target)]._pending) == 2
 
                         try:
                             await _until(queued)

@@ -31,7 +31,7 @@ class LoopbackSshTransport(SshTarget):
     """Execute the actual SSH payload locally, without replacing its protocol."""
 
     def __init__(self):
-        super().__init__("loopback", python_command=(sys.executable,))
+        super().__init__("loopback", python_command=(sys.executable,), pool_size=0)
 
     def _command(self, argv, cwd=None):
         assert cwd is None

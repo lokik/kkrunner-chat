@@ -24,6 +24,11 @@ class Target:
     available = True
     host: str | None
 
+    @property
+    def connection_key(self):
+        """Stable identity of the execution context for shared observations."""
+        return self
+
     @cached_property
     def runtime_cache(self):
         """Per-instance observations, excluded from persistent configuration."""

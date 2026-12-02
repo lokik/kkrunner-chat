@@ -192,7 +192,7 @@ class _DiagnosticProcess:
 
 class _DiagnosticTransport(SshTarget):
     def __init__(self):
-        super().__init__("loopback", python_command=(sys.executable,))
+        super().__init__("loopback", python_command=(sys.executable,), pool_size=0)
 
     def _command(self, argv, cwd=None):
         assert cwd is None

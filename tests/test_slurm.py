@@ -26,7 +26,7 @@ from kkrunner.execution import ExecutionStatus
 from kkrunner.remote.handles import encode_handle
 from kkrunner.backends.implementations.slurm.backend import decode_slurm_handle
 from kkrunner.support.client_loop import run_on_client_loop_sync
-from kkrunner.targets import LocalTarget
+from kkrunner.targets import LocalTarget, SshTarget, Target as BaseTarget
 from tests._helpers import local_execution_request
 
 
@@ -414,7 +414,7 @@ def test_slurm_waiter_rejects_invalid_batch_as_one_observation(monkeypatch, inva
 def test_failed_slurm_poll_task_does_not_stop_shared_loop(monkeypatch):
     monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0)
 
-    class Target:
+    class Target(BaseTarget):
         def __init__(self, fails):
             self.fails = fails
 
@@ -438,7 +438,7 @@ def test_stopped_slurm_poll_worker_releases_waiters(monkeypatch):
     async def scenario():
         entered = asyncio.Event()
 
-        class Target:
+        class Target(BaseTarget):
             async def call_async(self, operation, ids):
                 entered.set()
                 await asyncio.Future()
@@ -581,7 +581,9 @@ def test_explicit_status_wakes_backoff_without_using_cached_facts(monkeypatch):
 
 def test_explicit_slurm_status_joins_inflight_poll_and_cancellation_is_independent(monkeypatch):
     monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0)
-    target = LocalTarget()
+    target = SshTarget('loopback-slurm', compression='auto')
+    equivalent = SshTarget('loopback-slurm', compression=None, pool_size=0)
+    assert target != equivalent
     identity = handle()
     entered, release = threading.Event(), threading.Event()
     calls = []
@@ -592,10 +594,10 @@ def test_explicit_slurm_status_joins_inflight_poll_and_cancellation_is_independe
         assert await asyncio.to_thread(release.wait, 5)
         return [status_reply(RunState.FINISHED, 0) for _ in ids]
 
-    monkeypatch.setattr(LocalTarget, "call_async", call)
+    monkeypatch.setattr(SshTarget, "call_async", call)
 
     async def all_registered():
-        while len(waits._groups[target].pending) != 3:
+        while len(waits._groups[target.connection_key].pending) != 3:
             await asyncio.sleep(0.001)
 
     async def exercise():
@@ -603,13 +605,13 @@ def test_explicit_slurm_status_joins_inflight_poll_and_cancellation_is_independe
         requests = []
         try:
             assert await asyncio.to_thread(entered.wait, 2)
-            requests = [asyncio.create_task(waits.status_slurm(target, [identity])) for _ in range(2)]
+            requests = [asyncio.create_task(waits.status_slurm(equivalent, [identity])) for _ in range(2)]
             await all_registered()
             with pytest.raises(ValueError, match="Invalid remote execution id"):
                 await waits.status_slurm(target, ["corrupt-handle"])
             with pytest.raises(ValueError, match="Invalid remote execution id"):
                 await asyncio.wait_for(waits.follow_slurm(target, "corrupt-handle", lambda *_: None), 1)
-            assert len(waits._groups[target].pending) == 3
+            assert len(waits._groups[target.connection_key].pending) == 3
             requests[0].cancel()
             with pytest.raises(asyncio.CancelledError):
                 await requests[0]
@@ -625,7 +627,7 @@ def test_explicit_slurm_status_joins_inflight_poll_and_cancellation_is_independe
 
     run_on_client_loop_sync(asyncio.wait_for, exercise(), 5)
     assert calls == [[identity]]
-    assert target not in waits._groups
+    assert target.connection_key not in waits._groups
 
 
 @pytest.mark.parametrize("inflight", [False, True])
@@ -757,7 +759,7 @@ def test_queued_batch_backoff_survives_completed_waiter(monkeypatch, other):
 
 @pytest.mark.parametrize("failure", ["before_exit", "after_exit", "cancelled"])
 def test_slurm_native_wait_is_independent_of_reader_failure(failure):
-    class Target:
+    class Target(BaseTarget):
         async def call_async(self, operation, ids):
             return [status_reply(RunState.FAILED, 7) for _ in ids]
 

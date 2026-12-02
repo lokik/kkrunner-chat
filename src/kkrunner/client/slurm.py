@@ -124,7 +124,7 @@ class _Waiters:
             if stopped:
                 raise
         finally:
-            del _groups[self.target]
+            del _groups[self.target.connection_key]
             self.pending.clear()
 
 
@@ -138,7 +138,8 @@ def _observe_slurm(target, identities, unknown, recent_output=None):
         decode_slurm_handle(identity)
     loop = asyncio.get_running_loop()
     futures = [loop.create_future() for _ in identities]
-    group = _groups.get(target)
+    key = target.connection_key
+    group = _groups.get(key)
     if group is None:
         group = _Waiters(target)
         coroutine = group._run()
@@ -147,7 +148,7 @@ def _observe_slurm(target, identities, unknown, recent_output=None):
         except BaseException:
             coroutine.close()
             raise
-        _groups[target] = group
+        _groups[key] = group
     # None denotes a single observation; an integer counts consecutive
     # unknown results for a completion waiter.
     group.pending.update((future, (identity, unknown, recent_output))

@@ -210,6 +210,10 @@ _CHANGED = threading.Condition()
 _EXPIRY_THREAD = None
 
 
+def _pool_key(transport):
+    return transport.connection_key, transport.pool_size, transport.pool_idle_seconds
+
+
 def _register_pooled(transport):
     """Acquire a pool and register its cancellable request atomically."""
     global _EXPIRY_THREAD
@@ -220,9 +224,10 @@ def _register_pooled(transport):
             )
             thread.start()
             _EXPIRY_THREAD = thread
-        pool = _POOLS.get(transport)
+        key = _pool_key(transport)
+        pool = _POOLS.get(key)
         if pool is None:
-            pool = _POOLS[transport] = SshSessionPool(transport)
+            pool = _POOLS[key] = SshSessionPool(transport)
         token = object()
         pool._pending[token] = None
     return pool, token
@@ -267,7 +272,7 @@ def _expire_idle():
                 return
             now = time.monotonic()
             deadline = None
-            for target, pool in tuple(_POOLS.items()):
+            for key, pool in tuple(_POOLS.items()):
                 while pool._idle and pool._idle[0][0] <= now:
                     _, session = pool._idle.popleft()
                     expired.append(session)
@@ -275,7 +280,7 @@ def _expire_idle():
                     expires = pool._idle[0][0]
                     deadline = expires if deadline is None else min(deadline, expires)
                 if not (pool._idle or pool._pending or pool._active):
-                    del _POOLS[target]
+                    del _POOLS[key]
             if not expired:
                 if _POOLS:
                     _CHANGED.wait(None if deadline is None else max(0, deadline - time.monotonic()))
@@ -291,7 +296,7 @@ def _dispose(sessions):
 
 def close_pool(transport):
     with _CHANGED:
-        pool = _POOLS.pop(transport, None)
+        pool = _POOLS.pop(_pool_key(transport), None)
         if pool is None:
             return
         idle = pool._detach()

@@ -64,7 +64,7 @@ class SshTarget(Target):
         return open_framed_call(process, on_output, output=output, submitting=submitting, decode=decode)
 
     def call(self, operation: Operation, *args, rpc_timeout=None, **kwargs):
-        if self.pool_size and type(self) is SshTarget:
+        if self.pool_size:
             from .sessions import call_pooled
             return call_pooled(self, operation, *args, rpc_timeout=rpc_timeout, **kwargs)
         payload = operation_payload(args, kwargs).encode("utf-8")
@@ -78,10 +78,9 @@ class SshTarget(Target):
         return operation_result(result.stdout)
 
     async def call_async(self, operation: Operation, *args, **kwargs):
-        if self.pool_size and type(self) is SshTarget:
+        if self.pool_size:
             from .sessions import call_pooled_async
             return await call_pooled_async(self, operation, *args, **kwargs)
-        # Custom transport subclasses and pool_size=0 retain one-shot SSH.
         payload = operation_payload(args, kwargs).encode("utf-8")
         command = operation_command(operation, python=self.python_command)
         with _transport_errors("operation"):
@@ -134,8 +133,12 @@ class SshTarget(Target):
                 or not 1 <= self.pool_idle_seconds <= 86400):
             raise ValueError("SSH pool_idle_seconds must be between 1 and 86400")
 
+    @property
+    def connection_key(self):
+        return type(self), self.host, self.ssh, self.options, self.python_command
+
     def close(self):
-        """Close sessions for this SSH configuration, including other clients' sessions."""
+        """Close the shared sessions for this connection and pool policy."""
         from .sessions import close_pool
         close_pool(self)
         super().close()

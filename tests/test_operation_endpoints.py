@@ -18,7 +18,7 @@ class LoopbackSshTransport(SshTarget):
 
     def __init__(self, *, isolated=False):
         python = (sys.executable, "-I", "-S") if isolated else (sys.executable,)
-        super().__init__("loopback", python_command=python)
+        super().__init__("loopback", python_command=python, pool_size=0)
 
     def _command(self, argv, cwd=None):
         assert cwd is None

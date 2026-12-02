@@ -91,7 +91,7 @@ class _LoopbackSshTransport(SshTarget):
     """Exercise the real SSH transfer implementation without an SSH server."""
 
     def __init__(self, *, compression="auto"):
-        super().__init__("local-test", compression=compression, python_command=(sys.executable,))
+        super().__init__("local-test", compression=compression, python_command=(sys.executable,), pool_size=0)
 
     def _command(self, argv, cwd=None):
         assert cwd is None
@@ -268,7 +268,7 @@ def test_ssh_file_query_reports_transport_io_failure():
             return (sys.executable, "-c", "import sys; sys.stderr.write('connection failed'); sys.exit(255)")
 
     with pytest.raises(OSError, match="exit status 255.*connection failed") as error:
-        query_target_files(Failed("host"), "/root/file.dat")
+        query_target_files(Failed("host", pool_size=0), "/root/file.dat")
     assert isinstance(error.value.__cause__, subprocess.CalledProcessError)
 
 
