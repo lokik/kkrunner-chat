@@ -16,7 +16,7 @@ from kkrunner.runs.conflicts import (
 )
 from kkrunner.runs import files as run_files, observation as run_observation
 from kkrunner.runs.processing import (
-    ProcessingPending, captured_outcome, complete_processing,
+    ProcessingPending, complete_processing,
 )
 from kkrunner.runs.records import CorruptRunRecord, RunRecord, _now
 from kkrunner.runs.stores import claim_file_ownership, resolve_record, store_for, try_file_ownership
@@ -227,21 +227,22 @@ class RunManager:
         """Finish confirmed output collection, including an explicit download retry.
 
         Only the filesystem target is required for collection. Native execution
-        is never restarted or observed; postprocessing is a separate operation.
+        is never restarted or observed. A captured snapshot is final for
+        collection; restoration and postprocessing are separate operations.
         """
         with ExitStack() as ownership:
             current, _ = ownership.enter_context(try_file_ownership(run, self.store, required=True))
             if not current.file_completion_pending:
-                if current.file_state in (RunFileState.READY, RunFileState.DONE, RunFileState.POSTPROCESSED):
+                if current.file_state == RunFileState.DONE or current.files.outputs.captured_at is not None:
                     return current
                 if current.file_state != RunFileState.FAILED:
-                    if not current.state.is_terminal or not current.execution.target.available:
-                        raise ValueError("File collection requires a confirmed exit and an available target")
+                    if not current.state.is_terminal:
+                        raise ValueError("File collection requires a confirmed exit")
                     raise ValueError("Backend output has not been confirmed ready for collection")
                 current = self._reactivate_file_reservation(current, RunFileState.COLLECTING)
             current = run_observation.finish_observed_files(current, ownership, retrieve_ended=True)
-            if current.file_state.is_finalizing and not current.execution.target.available:
-                raise ValueError("File collection requires a confirmed exit and an available target")
+            if current.file_state.is_finalizing:
+                raise ValueError("File collection requires an available target")
             return current
 
     def retry_postprocessing(self, run, process_result):
@@ -257,12 +258,12 @@ class RunManager:
                 claimed = record.update_files(file_state=RunFileState.POSTPROCESSING)
             else:
                 claimed = self._reactivate_file_reservation(record, RunFileState.POSTPROCESSING)
-            confirmed, result, error = complete_processing(claimed, process_result)
+            _, result, error = complete_processing(claimed, process_result)
             # Purely local processing; receipt cleanup, if still needed,
             # belongs to explicit acknowledgement reconciliation.
             if error is not None:
                 raise error
-            return captured_outcome(confirmed) if confirmed.file_state == RunFileState.DONE else result
+            return result
 
     def reconcile_acknowledgements(self, run):
         """Retry the final receipt ACK for one selected run."""
