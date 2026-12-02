@@ -29,10 +29,9 @@ def test_result_plan_classifies_missing_declarations(tmp_path, remote, kind):
                                  remote_to_local=mapping, require_outputs=False)
     assert result.declarations is None
     assert result.first_failed_file is None
-    member = ordinary_outputs(result)[0]
-    assert member.local_path == str(local / "first-one.dat")
+    member = next(entry for entry in ordinary_outputs(result) if entry.local_path == str(local / "first-one.dat"))
     assert member.availability_state == ("pending" if remote else "available")
-    assert [entry.kind for entry in ordinary_outputs(result)[1:]] == (["directory"] if kind == "tree" else [])
+    assert [entry.kind for entry in ordinary_outputs(result) if entry is not member] == (["directory"] if kind == "tree" else [])
 
 
 @pytest.mark.parametrize("remote, conflict", [(False, "kind"), (True, "kind"), (True, "source")])

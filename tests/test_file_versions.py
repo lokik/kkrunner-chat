@@ -319,6 +319,13 @@ def test_final_capture_synchronizes_materialized_directory_members(tmp_path, mon
             snapshot_result_files(files, sync=True)
     else:
         assert not synced
+        empty.rmdir()
+        with pytest.raises(OSError):
+            snapshot_result_files(files, sync=False)
+        empty.mkdir()
+        member.unlink()
+        with pytest.raises(OSError):
+            snapshot_result_files(files, sync=False)
 
 
 def test_staging_keeps_original_input_versions_after_collection(tmp_path):
