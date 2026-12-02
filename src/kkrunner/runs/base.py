@@ -139,14 +139,12 @@ class ExecutionSpec:
                 validate_command(argv)
                 object.__setattr__(self, name, argv)
 
-    def require_named_files(self, files, *, allow_live_streams=False,
-                            message="A named file or path is required"):
+    def require_named_files(self, *, message="A named file or path is required"):
         """Require names for live streams that cannot cross the native boundary."""
-        if not allow_live_streams:
-            for value, entry in ((self.stdin, files.stdin), (self.stdout, files.outputs.stdout),
-                                 (self.stderr, files.outputs.stderr)):
-                if value is not None and (entry is None or entry.local_path is None):
-                    raise ValueError(message)
+        for value, entry in ((self.stdin, self.files.stdin), (self.stdout, self.files.outputs.stdout),
+                             (self.stderr, self.files.outputs.stderr)):
+            if value is not None and (entry is None or entry.local_path is None):
+                raise ValueError(message)
 
     def to_request(self, record, *, selected):
         """Project the prepared namespace to the target operation's wire values.

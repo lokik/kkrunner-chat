@@ -280,7 +280,8 @@ def prepare_submission(record, *, spec, sync=True, digest_inputs=True):
         if not endpoint.is_local and (directory.remote is None or manifest.mapping is None):
             raise ValueError("Submission requires a committed file mapping")
         if endpoint.is_local:
-            spec.require_named_files(manifest, allow_live_streams=execution.backend.implementation.accepts_local_io)
+            if not execution.backend.implementation.accepts_local_io:
+                spec.require_named_files()
         elif (manifest.outputs.stdout is not None and manifest.outputs.stderr is not None
                 and manifest.outputs.stdout.local_path == manifest.outputs.stderr.local_path):
             raise ValueError("Remote stdout and stderr must have distinct output files")

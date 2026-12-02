@@ -181,7 +181,7 @@ def local_execution_request(spec):
 
     directory = WorkingDirectory(spec.directory)
     files = spec.files
-    spec.require_named_files(files)
+    spec.require_named_files()
     plan, _ = materialize_inputs(files)
     return project_request(spec, directory, files, selected=plan)
 
