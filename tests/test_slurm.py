@@ -84,32 +84,30 @@ def test_slurm_script_propagates_application_exit_code(monkeypatch, tmp_path):
 def test_batch_status_uses_one_queue_and_one_accounting_query(monkeypatch):
     calls = []
     def output(argv):
-        calls.append(argv)
+        calls.append(argv[0])
         if argv[0] == "squeue":
-            return f"1|{name('1')}|RUNNING\n2|{name('2')}|PENDING\n"
+            return (f" 1 | {name('1')} | RUNNING \n2|{name('2')}|PENDING\n"
+                    f"1|{name('1')}|COMPLETED|extra\n1_1|{name('1')}|FAILED\n1|other-job|FAILED\n")
         if argv[0] == "scontrol":
             return ""
-        assert argv[0] == "sacct"
-        assert argv[argv.index("-j") + 1] == "3,4,5"
-        return (f"3|{name('3')}|COMPLETED|0:0|2026-10-13T08:00:00\n"
+        assert argv == ("sacct", "-M", "test", "--local", "-X", "--duplicates", "-n", "-P",
+                        "-j", "3,4,5,6,7,8", "--format=JobIDRaw,JobName%64,State%32,ExitCode,Submit")
+        return (f" 3 | {name('3')} | COMPLETED |0:0|2026-10-13T08:00:00\n"
                 f"4|{name('4')}|FAILED|7:0|2026-10-13T08:00:00\n"
-                f"5|{name('5')}|CANCELLED by 1000|0:15|2026-10-13T08:00:00\n")
+                f"5|{name('5')}|CANCELLED by 1000|0:15|2026-10-13T08:00:00\n"
+                f"6|{name('6')}|COMPLETED||2026-10-13T08:00:00\n"
+                f"7|{name('7')}|COMPLETED|invalid|2026-10-13T08:00:00\n"
+                f"8|{name('8')}|COMPLETED|0:9|2026-10-13T08:00:00\n"
+                f"3|{name('3')}|FAILED|7:0|2026-10-14T08:00:00|extra\n"
+                f"3_1|{name('3')}|FAILED|7:0|2026-10-14T08:00:00\n"
+                "3|other-job|FAILED|7:0|2026-10-14T08:00:00\n")
     monkeypatch.setattr(slurm, "_scheduler_output", output)
-    replies = SlurmBackend.status([handle(str(i)) for i in [3, 1, 2, 4, 5, 1]])
-    assert [r["state"] for r in replies] == ["finished", "running", "queued", "failed", "cancelled", "running"]
-    assert [r["return_code"] for r in replies] == [0, None, None, 7, -15, None]
-    assert [args[0] for args in calls] == ["squeue", "scontrol", "sacct"]
-
-
-@pytest.mark.parametrize("exit_code, state, code", [
-    ("", "finished", None), ("0:0", "finished", 0), ("7:0", "failed", 7),
-    ("0:9", "failed", -9), ("invalid", "finished", None),
-])
-def test_slurm_exit_code_is_never_invented(monkeypatch, exit_code, state, code):
-    monkeypatch.setattr(slurm, "_scheduler_output", lambda argv:
-                        f"123|{name()}|COMPLETED|{exit_code}|2026-10-13T08:00:00\n" if argv[0] == "sacct" else "")
-    facts = SlurmBackend.status([handle()])[0]
-    assert (facts["state"], facts["return_code"]) == (state, code)
+    replies = SlurmBackend.status([handle(str(i), cluster="test") for i in [3, 1, 2, 4, 5, 6, 7, 8, 1]])
+    assert [(r["state"], r["return_code"]) for r in replies] == [
+        ("finished", 0), ("running", None), ("queued", None), ("failed", 7), ("cancelled", -15),
+        ("finished", None), ("finished", None), ("failed", -9), ("running", None),
+    ]
+    assert calls == ["squeue", "scontrol", "sacct"]
 
 
 def test_queue_outage_is_not_a_terminal_job_or_per_job_fallback(monkeypatch):
@@ -122,29 +120,42 @@ def test_queue_outage_is_not_a_terminal_job_or_per_job_fallback(monkeypatch):
     assert calls == ["squeue"]
 
 
-@pytest.mark.parametrize("recycled", [False, True])
-def test_cancel_acceptance_preserves_observed_native_identity_and_state(monkeypatch, recycled):
+@pytest.mark.parametrize("cancel_error, state, raises", [
+    (False, "running", False), (False, "unknown", False),
+    (True, "running", True), (True, "finished", False), (True, "unknown", True),
+])
+def test_cancel_acceptance_preserves_observed_native_identity_and_state(monkeypatch, cancel_error, state, raises):
     calls = []
-    marker = "other-job" if recycled else name()
+    failure = subprocess.CalledProcessError(1, ["scancel"])
+    marker = "other-job" if state == "unknown" else name()
 
     def output(argv):
-        calls.append(argv)
+        calls.append(argv[0])
+        assert argv[1:3] == ("-M", "test")
         if argv[0] == "scancel":
-            assert argv == ("scancel", "--ctld", "--job-name=" + name(), "123")
+            assert argv[3:] == ("--ctld", "--job-name=" + name(), "123")
+            if cancel_error:
+                raise failure
             return ""
         if argv[0] == "squeue":
-            return f"123|{marker}|RUNNING\n"
-        assert recycled
+            return "" if state == "finished" else f"123|{marker}|RUNNING\n"
         if argv[0] == "scontrol":
-            return "JobId=123 JobName=other-job JobState=RUNNING ExitCode=0:0"
-        assert argv[0] == "sacct"
+            return (f"JobId=123 JobName={marker} JobState=COMPLETED ExitCode=0:0"
+                    if state == "finished" else "JobId=123 JobName=other-job JobState=RUNNING ExitCode=0:0")
+        assert argv[0] == "sacct" and state == "unknown"
         return "123|other-job|COMPLETED|0:0|2026-10-13T08:00:00\n"
 
     monkeypatch.setattr(slurm, "_scheduler_output", output)
-    expected = "unknown" if recycled else "running"
-    assert SlurmBackend.status([handle()])[0]["state"] == expected
-    assert SlurmBackend.cancel(handle())["state"] == expected
-    assert sum(argv[0] == "scancel" for argv in calls) == 1
+    identity = handle(cluster="test")
+    if raises:
+        with pytest.raises(subprocess.CalledProcessError) as caught:
+            SlurmBackend.cancel(identity)
+        assert caught.value is failure
+    else:
+        facts = SlurmBackend.cancel(identity)
+        assert (facts["state"], facts["return_code"]) == (state, 0 if state == "finished" else None)
+    assert calls == ["scancel", "squeue"] + ([] if state == "running" else
+                    ["scontrol"] if state == "finished" else ["scontrol", "sacct"])
 
 
 def test_controller_fallback_is_batched_and_precedes_stale_accounting(monkeypatch):
@@ -236,36 +247,6 @@ def test_refresh_reuses_live_slurm_recovery_status(tmp_path, monkeypatch, queue_
     assert calls == commands
 
 
-@pytest.mark.parametrize("accounting", [False, True])
-def test_status_matches_padded_native_identity_and_rejects_malformed_rows(monkeypatch, accounting):
-    marker = name()
-    calls = []
-
-    def output(argv):
-        calls.append(argv[0])
-        if argv[0] == "squeue":
-            if accounting:
-                return ""
-            return (f" 123 | {marker} | RUNNING \n"
-                    f"123|{marker}|COMPLETED|extra\n"
-                    f"123_1|{marker}|FAILED\n"
-                    "123|other-job|FAILED\n")
-        if argv[0] == "scontrol":
-            return ""
-        assert argv[0] == "sacct"
-        return (f" 123 | {marker} | COMPLETED |0:0|2026-10-13T08:00:00\n"
-                f"123|{marker}|FAILED|7:0|2026-10-14T08:00:00|extra\n"
-                f"123_1|{marker}|FAILED|7:0|2026-10-14T08:00:00\n"
-                "123|other-job|FAILED|7:0|2026-10-14T08:00:00\n")
-
-    monkeypatch.setattr(slurm, "_scheduler_output", output)
-    facts = SlurmBackend.status([handle()])[0]
-    assert (facts["state"], facts["return_code"]) == (
-        ("finished", 0) if accounting else ("running", None)
-    )
-    assert calls == (["squeue", "scontrol", "sacct"] if accounting else ["squeue"])
-
-
 def test_cancelled_slurm_waiter_does_not_cancel_other_waiter(monkeypatch):
     target = LocalTarget()
     entered, release = threading.Event(), threading.Event()
@@ -323,62 +304,6 @@ def test_queue_status_and_recovery_share_conflict_policy(monkeypatch, states, ex
     else:
         assert recovered == status
     assert calls == ["squeue", "squeue"]
-
-
-def test_accounting_status_and_recovery_share_native_query_contract(monkeypatch):
-    marker = name()
-    queries = []
-    submitted = "2026-10-13T08:00:00"
-
-    def output(argv):
-        if argv[0] in ("squeue", "scontrol"):
-            return ""
-        queries.append(argv)
-        if "-j" in argv:
-            return f"123|{marker}|COMPLETED|0:0|{submitted}\n"
-        return f"123|{marker}\n"
-
-    monkeypatch.setattr(slurm, "_scheduler_output", output)
-    assert SlurmBackend.status([handle(cluster="test")])[0]["return_code"] == 0
-    assert slurm.recover("run-123", submitted_at=submitted, cluster="test") == (("123", marker), None)
-    common = ("sacct", "-M", "test", "--local", "-X", "--duplicates", "-n", "-P")
-    assert queries == [
-        (*common, "-j", "123", "--format=JobIDRaw,JobName%64,State%32,ExitCode,Submit"),
-        (*common, "--starttime=" + submitted, "--format=JobIDRaw,JobName%64"),
-    ]
-
-
-@pytest.mark.parametrize("cancel_error, state, raises", [
-    (False, RunState.RUNNING, False),
-    (True, RunState.RUNNING, True),
-    (True, RunState.FINISHED, False),
-    (True, RunState.UNKNOWN, True),
-])
-def test_cancel_reuses_validated_identity_and_native_status(monkeypatch, cancel_error, state, raises):
-    identity = handle(cluster="test")
-    queries = []
-    native_reply = status_reply(state)
-    failure = subprocess.CalledProcessError(1, ["scancel"])
-
-    def output(argv):
-        assert argv == ("scancel", "-M", "test", "--ctld", "--job-name=" + name(), "123")
-        if cancel_error:
-            raise failure
-        return ""
-
-    def statuses(ids, cluster):
-        queries.append((ids, cluster))
-        return {("123", name()): native_reply}
-
-    monkeypatch.setattr(slurm, "_scheduler_output", output)
-    monkeypatch.setattr(slurm, "statuses", statuses)
-    if raises:
-        with pytest.raises(subprocess.CalledProcessError) as caught:
-            SlurmBackend.cancel(identity)
-        assert caught.value is failure
-    else:
-        assert SlurmBackend.cancel(identity) is native_reply
-    assert queries == [({("123", name())}, "test")]
 
 
 @pytest.mark.parametrize("invalid", ["cardinality", "state", "missing", "not_dict"])
@@ -724,8 +649,7 @@ def test_slurm_submission_certainty_changes_at_sbatch_boundary(monkeypatch, tmp_
         assert "Invalid sbatch" in str(caught.value)
 
 
-@pytest.mark.parametrize("other", [False, True])
-def test_queued_batch_backoff_survives_completed_waiter(monkeypatch, other):
+def test_queued_batch_backoff_survives_completed_waiter(monkeypatch):
     calls = []
     interval = 0.03
     monkeypatch.setattr(waits, "_POLL_INTERVAL", interval)
@@ -744,13 +668,11 @@ def test_queued_batch_backoff_survives_completed_waiter(monkeypatch, other):
     async def run():
         target = LocalTarget()
         first = waits.follow_slurm(target, queued, lambda *_: None)
-        if other:
-            return await asyncio.gather(first, waits.follow_slurm(target, completed, lambda *_: None))
-        return [await first]
+        return await asyncio.gather(first, waits.follow_slurm(target, completed, lambda *_: None))
 
     facts = run_on_client_loop_sync(asyncio.wait_for, run(), 3)
     assert all(status.state == RunState.FINISHED for status, _ in facts)
-    assert [ids for ids, _ in calls] == [{queued, completed} if other else {queued}] + [{queued}] * 5
+    assert [ids for ids, _ in calls] == [{queued, completed}] + [{queued}] * 5
     for (_, earlier), (_, later), multiple in zip(calls, calls[1:], [1, 2, 4, 5, 1]):
         assert later - earlier >= multiple * interval
 
@@ -887,8 +809,8 @@ def test_slurm_recovery_checks_identity_and_remains_retryable(monkeypatch, sourc
             suffix = "|PENDING"
         else:
             assert argv[0] == "sacct"
-            assert "--duplicates" in argv and "--format=JobIDRaw,JobName%64" in argv
-            assert f"--starttime={starttime}" in argv
+            assert argv == ("sacct", "-M", "test", "--local", "-X", "--duplicates", "-n", "-P",
+                            f"--starttime={starttime}", "--format=JobIDRaw,JobName%64")
             if scenario == "error":
                 raise subprocess.CalledProcessError(1, argv)
             suffix = ""
