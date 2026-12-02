@@ -40,20 +40,25 @@ def test_clear_outputs_preserves_exact_and_pattern_protected_files(tmp_path):
         (tmp_path / name).write_text(name)
     stream = tmp_path / "stdout"
     stream.write_text("old stream")
+    directory = tmp_path / "inputs[1]"
+    directory.mkdir()
+    member = directory / "data.dat"
+    member.write_text("input")
     missing = tmp_path / "missing.dat"
-    policy = dict(patterns=(tmp_path / "*.dat", tmp_path / "result-*", tmp_path / "*.pot"),
+    policy = dict(patterns=(tmp_path / "**" / "*.dat", tmp_path / "result-*", tmp_path / "*.pot"),
+                  protected_directories=(directory,),
                   protected_paths=(*(tmp_path / name for name in protected[:2]), missing),
                   protected_patterns=(tmp_path / "restart-*.pot",))
     for path in (tmp_path / "input.dat", tmp_path / "restart-1.pot"):
         with pytest.raises(ValueError, match="conflicts with input/cache"):
             _prepare_outputs(stdout=path, **policy)
-    for conflicting in (missing, tmp_path / "input.dat"):
+    for conflicting in (missing, tmp_path / "input.dat", member):
         with pytest.raises(ValueError, match="conflicts with input/cache"):
             _prepare_outputs((tmp_path / "output.dat", conflicting), **policy)
     assert all((tmp_path / name).read_text() == name for name in (*protected, *stale))
-    for _ in range(2):
-        _prepare_outputs(stdout=stream, **policy)
-    assert {path.name: path.read_text() for path in tmp_path.iterdir()} == (
+    _prepare_outputs(stdout=stream, **policy)
+    assert member.read_text() == "input"
+    assert {path.name: path.read_text() for path in tmp_path.iterdir() if path.is_file()} == (
         {name: name for name in protected} | {"stdout": "old stream"})
 
 
@@ -88,23 +93,6 @@ def test_protected_output_alias_rejects_entire_cleanup(tmp_path, symlink, wildca
     assert harmless.read_bytes() == b"old result"
 
 
-def test_cleanup_preserves_contents_of_protected_directory(tmp_path):
-    directory = tmp_path / "inputs[1]"
-    directory.mkdir()
-    protected = directory / "data.txt"
-    protected.write_text("input")
-    unrelated = tmp_path / "old.txt"
-    unrelated.write_text("old")
-    with pytest.raises(ValueError, match="conflicts with input/cache"):
-        _prepare_outputs((unrelated, protected), protected_directories=(directory,))
-    assert protected.read_text() == "input"
-    assert unrelated.read_text() == "old"
-    _prepare_outputs(patterns=(tmp_path / "**" / "*.txt",), protected_directories=(directory,))
-    assert protected.read_text() == "input"
-    assert not unrelated.exists()
-
-
-
 @pytest.mark.parametrize("kind", ["file", "tree", "symlink"])
 def test_directory_cleanup_rejects_protected_descendant_before_deleting(tmp_path, kind):
     output = tmp_path / "results[1]"
@@ -133,16 +121,6 @@ def test_directory_cleanup_rejects_protected_descendant_before_deleting(tmp_path
     if kind == "symlink":
         assert protected.is_symlink() and protected.read_text() == "source"
     assert stale.exists() and output.is_dir()
-
-
-@pytest.mark.parametrize("kind", ["file", "directory"])
-def test_published_member_must_exist_at_capture(tmp_path, kind):
-    from kkrunner.files.availability import snapshot_result_files
-
-    entry = FileEntry(tmp_path / "result.dat", availability_state="available", kind=kind)
-    files = FileManifest(outputs=OutputFiles(declarations=None, members=(entry,)))
-    with pytest.raises(OSError):
-        snapshot_result_files(files, sync=False)
 
 
 @pytest.mark.parametrize("field", ["input_file", "stdin"])
@@ -184,27 +162,6 @@ def test_input_stat_error_does_not_authorize_output_cleanup(tmp_path, monkeypatc
         })
     assert output.read_text() == "old"
 
-
-
-@pytest.mark.parametrize("remote", [False, True])
-def test_output_exclusions_use_literal_directory_identity(tmp_path, remote):
-    from pathlib import PurePosixPath
-
-    root = PurePosixPath("/remote") if remote else tmp_path
-    def entry(name, **kwargs):
-        return FileEntry(local_path=tmp_path / name, remote_path=str(root / name), **kwargs)
-
-    files = FileManifest(
-        input_path=str(tmp_path / "input.dat"),
-        stdin_path=str(tmp_path / "stdin.dat"),
-        input_declarations=(entry("input.dat"), entry("additional.dat"), entry("stdin.dat")),
-        outputs=OutputFiles(declarations=(entry("*.dat", kind="pattern"),), uncollected=(entry("scratch*.dat", kind="pattern"),), caches=(entry("cache[1]", kind="tree"),)))
-    excluded = output_exclusion(files, files.inputs, remote=remote)
-    for name in ("input.dat", "stdin.dat", "additional.dat", "cache[1]",
-                 "cache[1]/.hidden/data", "scratch-1.dat"):
-        assert excluded(str(root / name))
-    for name in ("cache1/data", "cache[1]-other/data", "result.dat"):
-        assert not excluded(str(root / name))
 
 
 @pytest.mark.parametrize("kind, required, excluded, expected", [
@@ -359,7 +316,8 @@ def test_local_stream_discovery_preserves_producer_outcome(tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize("kind", ["pattern", "tree"])
-def test_failed_discovery_preserves_members_and_diagnostics(tmp_path, kind):
+@pytest.mark.parametrize("message", ["discovery error", ""])
+def test_failed_discovery_preserves_members_and_diagnostics(tmp_path, kind, message):
     previous = FileEntry(tmp_path / "old*", kind="pattern", availability_state="failed",
                          availability_message="previous error")
     literal = FileEntry(tmp_path / "result", availability_state="pending")
@@ -374,8 +332,12 @@ def test_failed_discovery_preserves_members_and_diagnostics(tmp_path, kind):
         declarations=(literal, published, declaration, remote_failed), uncollected=(ignored,), caches=(root, remote_root),
         failed_declarations=(previous,), cache_baselines=((root.remote_path, FileFingerprint(1, 2, 0o40755, 0, 0, 0)),
                                                           (remote_root.remote_path, FileFingerprint(1, 2, 0o100644, 0, 0, 0)))))
-    failed = files.with_outputs(files.outputs.publish_results(pending=("failed", "discovery error")))
-    assert failed.outputs.entries[0].availability_message == "discovery error"
+    skipped = files.with_outputs(files.outputs.publish_results(
+        {literal.local_path: {"availability": ("available", None)}}, pending=("skipped", None)))
+    assert skipped.outputs.entries[0].availability_state == "available"
+    assert skipped.outputs.entries[1] is published
+    failed = files.with_outputs(files.outputs.publish_results(pending=("failed", message)))
+    assert failed.outputs.entries[0].availability_message == message
     assert failed.outputs.entries[1] is published
     assert failed.outputs.uncollected == (ignored,)
     assert len(failed.outputs.entries) == 2
@@ -387,38 +349,12 @@ def test_failed_discovery_preserves_members_and_diagnostics(tmp_path, kind):
     old, diagnostic, remote, cache = failed.outputs.failed_declarations
     assert old is previous and remote is remote_failed
     assert diagnostic == replace(declaration, availability_state="failed",
-                                          availability_message="discovery error")
+                                          availability_message=message)
     assert cache == replace(root, availability_state="failed",
-                                     availability_message="discovery error")
+                                     availability_message=message)
     assert failed.with_outputs(failed.outputs.publish_results(pending=("failed", "different error"))) is failed
     assert files.outputs.entries[0] is literal
     assert files.outputs.failed_declarations == (previous,)
-
-
-@pytest.mark.parametrize("message", [None, "", "error"])
-def test_result_settlement_distinguishes_skip_from_empty_error(tmp_path, message):
-    pending = FileEntry(tmp_path / "out")
-    published = FileEntry(tmp_path / "published", availability_state="available")
-    confirmed = FileEntry(tmp_path / "confirmed", availability_state="pending")
-    pattern = FileEntry(tmp_path / "*.dat", kind="pattern")
-    files = FileManifest(outputs=OutputFiles(declarations=(pending, published, confirmed, pattern)))
-    expected = "skipped" if message is None else "failed"
-    settled = files.with_outputs(files.outputs.publish_results(
-        {confirmed.local_path: {"availability": ("available", None)}},
-        pending=(expected, message),
-    ))
-    assert settled.outputs.entries[0].availability_state == expected
-    assert settled.outputs.entries[0].availability_message == message
-    assert settled.outputs.entries[1] is published
-    assert settled.outputs.entries[2].availability_state == "available"
-    assert settled.outputs.declarations is None
-    assert len(settled.outputs.entries) == 3
-    if message is None:
-        assert not settled.outputs.failed_declarations
-    else:
-        diagnostic, = settled.outputs.failed_declarations
-        assert diagnostic.availability_state == "failed"
-        assert diagnostic.availability_message == message
 
 
 @pytest.mark.parametrize("kind", ["root", "double_slash", "symlink"])

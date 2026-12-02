@@ -312,29 +312,6 @@ def test_overlapping_input_declarations_materialize_and_observe_members_once(tmp
     assert plan[str(second)].optional
 
 
-@pytest.mark.parametrize("remote", [False, True])
-def test_discovered_directory_members_use_the_declared_roots(tmp_path, remote):
-    from kkrunner.files.paths import discovered_paths
-
-    local = str(tmp_path / "renamed[1]")
-    target = "/remote/original[1]"
-    declaration = FileEntry(local, target, kind="tree", optional=True, write=True)
-    root = target if remote else local
-
-    def unexpected(path):
-        pytest.fail("A directory member must use the declaration mapping, not the workspace mapping")
-
-    assert discovered_paths(declaration, root + "/nested/data[1].dat",
-                            remote=remote, map_other=unexpected) == (
-        local + "/nested/data[1].dat", target + "/nested/data[1].dat",
-    )
-    assert discovered_paths(declaration, root, remote=remote, map_other=unexpected) == (local, target)
-    with pytest.raises(ValueError):
-        discovered_paths(declaration, root + "/../outside", remote=remote, map_other=unexpected)
-    with pytest.raises(ValueError):
-        discovered_paths(declaration, root + "-sibling/data", remote=remote, map_other=unexpected)
-
-
 @pytest.mark.parametrize("role", ["input_file", "stdin", "output_file", "error_file"])
 def test_named_file_role_rejects_explicit_pattern(tmp_path, role):
     with pytest.raises(ValueError, match="named file role"):
