@@ -698,18 +698,18 @@ class Run:
                 queried = self.record
                 if retired is not None and queried.execution.backend_id is not None:
                     reply = retired
-                    known = not queried.native_observation_pending and queried.return_code is not None
                 elif monitor and reply is None and isinstance(failure, Exception) and queried.native_status_queryable:
                     try:
                         reply = backend_execution.recover_observation(queried.execution, failure, observe_status=call is None)
                     except Exception:
                         pass
-                    lost = reply is not None and reply[1] is not None
+                    lost = True
             if reply is not None:
                 status, delivery = reply
                 if not known:
-                    publish = self._record_native if status.state.is_terminal or delivery is None else partial(
-                        self._commit_record, RunRecord.observation_lost)
+                    publish = self._record_native if status.state.is_terminal else partial(
+                        self._commit_record, RunRecord.observation_lost,
+                        message=None if failure is None else str(failure))
                     interrupted = self._record_received(publish, status, before=queried, interrupted=interrupted)
                 if monitor and delivery is not None:
                     try:
@@ -726,9 +726,9 @@ class Run:
                             raise
                 if delivery and delivery.get("output_error") is not None:
                     _logger.warning("Output delivery failed: %s", delivery["output_error"])
+            stopped = failure is None or isinstance(failure, asyncio.CancelledError) and self._observation_stopped.is_set()
             if monitor and delivery is None:
-                stopped = failure is None or isinstance(failure, asyncio.CancelledError) and self._observation_stopped.is_set()
-                if not self.state.is_terminal:
+                if reply is None and not self.state.is_terminal:
                     self._commit_record(RunRecord.observation_lost, message="Observation detached" if stopped else str(failure),
                                         before=before)
                 if isinstance(failure, ObservationUnavailable) and failure.output_error:
@@ -737,8 +737,7 @@ class Run:
                     _logger.warning("Output observation interrupted: %s", failure)
             if monitor and interrupted is not None:
                 raise interrupted from failure
-            if monitor and failure is not None and not isinstance(failure, Exception) and not (
-                    isinstance(failure, asyncio.CancelledError) and self._observation_stopped.is_set()):
+            if monitor and not stopped and not isinstance(failure, Exception):
                 raise failure
         finally:
             if self._native_scope == "open":

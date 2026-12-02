@@ -5,6 +5,7 @@ Tests do not require SSH, PSI/J, Slurm, or a background server.
 
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
+from unittest.mock import Mock
 from kkrunner import Run
 from kkrunner.files import FileManifest
 from kkrunner.runs.model import WorkingDirectory
@@ -279,9 +280,6 @@ def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when, det
                      files=files, backend_id="opaque", detached=detached,
                      initial_status=(ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True)
                                      if terminal else ExecutionStatus(RunState.RUNNING)))
-    if terminal:
-        monkeypatch.setattr(job, "_observation_lost", lambda *args, **kwargs:
-                            pytest.fail("Confirmed terminal state needs no loss publication"))
     if when == "before_start":
         job.stop_observation()
         monkeypatch.setattr("kkrunner.runs.run.wait_on_client_loop",
@@ -308,13 +306,15 @@ def test_observation_failure_preserves_deferred_caller_interrupt(error_type, ter
 
     execution = _BackendExecution()
     execution.native_status = (ExecutionStatus(RunState.FINISHED, return_code=0)
-                               if terminal else ExecutionStatus(RunState.RUNNING))
+                               if terminal else ExecutionStatus(RunState.RUNNING, file_error="publisher disconnected"))
     initial = (ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True) if terminal else
                ExecutionStatus(RunState.RUNNING, file_error="publisher disconnected")) if not deferred else ExecutionStatus(RunState.RUNNING)
     job = _fake_run(monkeypatch, execution, backend_id="existing", detached=True, initial_status=initial)
     error = error_type("native observation failed")
     interruption = KeyboardInterrupt("caller interrupted")
     original_wait = run_module.wait_on_client_loop
+    commit = Mock(wraps=job._commit_record)
+    monkeypatch.setattr(job, "_commit_record", commit)
 
     async def follow(*args, **kwargs):
         if terminal and deferred:
@@ -343,6 +343,9 @@ def test_observation_failure_preserves_deferred_caller_interrupt(error_type, ter
     assert job.record.return_code == (0 if terminal else None)
     if not terminal and deferred:
         assert job.record.message == str(error)
+        assert commit.call_count == 1
+        if error_type is OSError:
+            assert job.record.file_message == "publisher disconnected"
     assert job._native_scope is None
 
 
@@ -485,8 +488,6 @@ def test_failed_follow_observes_native_publication_once(initial, monkeypatch, ca
 
     monkeypatch.setattr(execution, "_observe", follow)
     monkeypatch.setattr(execution, "status", status)
-    monkeypatch.setattr(job, "_observation_lost", lambda *args, **kwargs:
-                        pytest.fail("Recovered terminal state needs no loss publication"))
     result = drive_native(job)
     assert queried == ["existing"]
     assert result.state is RunState.FINISHED
@@ -697,7 +698,6 @@ def test_native_receipt_is_committed_before_optional_replay(failure, caplog, mon
 ])
 def test_run_publishes_exit_received_during_owned_call_retirement(observation_failure, confirmed, monkeypatch, caplog):
     from kkrunner.backends.contracts import ObservationUnavailable
-    from unittest.mock import Mock
 
     entered = Event()
     retired = []
