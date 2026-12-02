@@ -21,15 +21,19 @@ def _state_root():
     return Path(os.environ.get("XDG_STATE_HOME", "~/.local/state")).expanduser() / "kkrunner"
 
 
+def valid_receipt_id(receipt_id):
+    return isinstance(receipt_id, str) and _RECEIPT.fullmatch(receipt_id) is not None
+
+
 def _path(receipt_id):
-    if not isinstance(receipt_id, str) or not _RECEIPT.fullmatch(receipt_id):
+    if not valid_receipt_id(receipt_id):
         raise ValueError("Invalid remote receipt ID")
     return _state_root() / "remote-outcomes" / (receipt_id + ".json")
 
 
 def receipt_id_for_submission(key):
     """Use a stable receipt ID for a unique submission key."""
-    if not isinstance(key, str) or not key or key in (".", "..") or any(char in key for char in ("/", "\\", "\x00")):
+    if not isinstance(key, str) or not key or "\x00" in key:
         raise ValueError("Invalid submission key")
     return hashlib.sha256(key.encode("utf8")).hexdigest()[:32]
 
@@ -49,18 +53,10 @@ def _validate_state(result):
         raise ValueError("Invalid supervisor state fields")
 
 
-def _validate_receipt(receipt):
-    if (not isinstance(receipt, dict) or receipt.keys() != {"remote_id", "status"}
-            or not isinstance(receipt["remote_id"], str) or not receipt["remote_id"]):
-        raise ValueError("Invalid supervisor state receipt")
-    _validate_state(receipt["status"])
-
-
 def publish_state(receipt_id, facts, remote_id):
-    """The worker alone replaces its complete identity and status receipt."""
-    receipt = {"remote_id": remote_id, "status": facts}
-    _validate_receipt(receipt)
-    durable_write_json(_path(receipt_id), receipt, separators=(",", ":"))
+    """Persist the worker's own native facts without decoding them again."""
+    durable_write_json(_path(receipt_id), {"remote_id": remote_id, "status": facts},
+                       separators=(",", ":"))
 
 
 def read_receipt(receipt_id):
@@ -68,7 +64,10 @@ def read_receipt(receipt_id):
         receipt = json.loads(_path(receipt_id).read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
-    _validate_receipt(receipt)
+    if (not isinstance(receipt, dict) or receipt.keys() != {"remote_id", "status"}
+            or not isinstance(receipt["remote_id"], str) or not receipt["remote_id"]):
+        raise ValueError("Invalid supervisor state receipt")
+    _validate_state(receipt["status"])
     return receipt
 
 

@@ -113,19 +113,14 @@ def test_state_rejects_noncanonical_facts(changes):
             facts.pop(name)
         else:
             facts[name] = value
-    with pytest.raises(ValueError):
-        remote_mailbox.publish_state(uuid4().hex, facts, "job")
     remote_mailbox._path(key).write_text(json.dumps({"remote_id": "job", "status": facts}))
     with pytest.raises(ValueError, match="Invalid supervisor state"):
         remote_mailbox.read_receipt(key)
 
 
-def test_rejects_invalid_id_and_unpublishable_state(tmp_path):
+def test_rejects_invalid_receipt_id(tmp_path):
     with pytest.raises(ValueError, match="receipt ID"):
         remote_mailbox.read_receipt("../outside")
-    with pytest.raises(ValueError, match="supervisor state"):
-        remote_mailbox.publish_state(uuid4().hex, status_reply(RunState.UNKNOWN), "job")
-    assert list(tmp_path.rglob("*.json")) == []
 
 
 @pytest.mark.parametrize("override", (True, False), ids=("explicit", "xdg"))
@@ -202,11 +197,25 @@ def test_acknowledge_confirmed_exit_after_worker_died_before_publication(tmp_pat
 
 @pytest.mark.parametrize("identity", ["", None, True, {"remote_id": "job"}])
 def test_receipt_requires_identity(tmp_path, identity):
+    import json
+
+    key = uuid4().hex
+    path = remote_mailbox._path(key)
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"remote_id": identity, "status": status_reply(RunState.QUEUED)}))
     with pytest.raises(ValueError, match="Invalid supervisor state"):
-        remote_mailbox.publish_state(uuid4().hex, status_reply(RunState.QUEUED), identity)
-    assert list(tmp_path.rglob("*.json")) == []
+        remote_mailbox.read_receipt(key)
 
 
-def test_rejects_invalid_submission_key():
+@pytest.mark.parametrize("key", [".", "..", "../run", r"run\key"])
+def test_submission_key_is_not_a_path(tmp_path, key):
+    receipt_id = remote_mailbox.receipt_id_for_submission(key)
+    handle = _handle(tmp_path, receipt_id)
+    remote_mailbox.publish_state(receipt_id, status_reply(RunState.QUEUED), handle)
+    assert SupervisedBackend.recover(key, {}) == {"remote_id": handle}
+
+
+@pytest.mark.parametrize("key", ["", None, "run\x00key"])
+def test_rejects_invalid_submission_key(key):
     with pytest.raises(ValueError, match="Invalid submission key"):
-        remote_mailbox.receipt_id_for_submission("../invalid")
+        remote_mailbox.receipt_id_for_submission(key)

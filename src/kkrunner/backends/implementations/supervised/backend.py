@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import socket
 import subprocess
 import sys
@@ -46,8 +45,7 @@ def decode_supervised_handle(value):
         data["identity"] = ProcessIdentity.from_dict(data.get("identity"))
     except ValueError as exc:
         raise ValueError("Invalid remote execution id") from exc
-    if not (isinstance(data.get("receipt_id"), str)
-            and re.fullmatch(r"[0-9a-f]{32}", data["receipt_id"])
+    if not (mailbox.valid_receipt_id(data.get("receipt_id"))
             and isinstance(data.get("socket_path"), str) and data["socket_path"]):
         raise ValueError("Invalid remote execution id")
     return data
