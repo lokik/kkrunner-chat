@@ -348,8 +348,11 @@ def materialize_inputs(manifest, *, remote_target=None, separate=False, observat
                              if not separate or entry.kind == "pattern" or (
                                  entry.kind == "tree" and policy != FileSyncPolicy.NEVER))
         observe_members(local, root=local_root, reject_file_aliases=not is_local)
-    remote = dict.fromkeys((entry.remote_path, entry.kind) for _, entry in declarations
-                           if separate and entry.kind == "tree")
+    # With no input transfer, cache-only trees can be selected at baseline capture.
+    remote = dict.fromkeys((entry.remote_path, entry.kind) for role, entry in declarations
+                           if separate and entry.kind == "tree" and (
+                               role == "input" or policy != FileSyncPolicy.NEVER
+                               or manifest.output_sync == FileSyncPolicy.NEVER))
     observe_members(remote, target=remote_target, root=remote_root)
 
     map_other = None if is_local else cache(partial(

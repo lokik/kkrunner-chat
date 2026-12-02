@@ -17,7 +17,7 @@ from kkrunner.client.file_access import (
 )
 from kkrunner.files import transport as file_transport
 from kkrunner.files.manifest import FileSyncPolicy
-from kkrunner.files.availability import materialize_inputs, observe_members
+from kkrunner.files.availability import materialize_inputs, observe_members, select_members
 from kkrunner.files.queries import ensure_directories, observe_file_contents
 from kkrunner.files.fingerprints import FileFingerprint
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
@@ -157,41 +157,10 @@ def _stage_regular_inputs(endpoint, manifest, plan, digests):
                        if digest is not None)
 
 
-def _observe_staged_files(endpoint, manifest, observation_paths, digests):
-    """Observe input identities and cache baseline in one target request."""
-    digest = dict.fromkeys(path for path in observation_paths
-                           if path in digests and digests[path] is None)
-    outputs = manifest.outputs
-    if outputs.caches and manifest.output_sync != FileSyncPolicy.NEVER:
-        caches = [(entry.remote_path, entry.kind) for entry in outputs.caches]
-        inputs = [(path, "file") for path in observation_paths]
-        requests = dict.fromkeys((*caches, *inputs))
-        observations = observe_members(requests, target=endpoint,
-                                       root=manifest.mapping.remote_root, digest=digest)
-        baselines = tuple((path, observations[path]["fingerprint"]) for path in dict.fromkeys(
-            path for request in caches for path, _ in requests[request]))
-        outputs = replace(outputs, cache_baselines=baselines)
-    elif observation_paths:
-        observations = file_transport.query_target_files(
-            endpoint, observation_paths,
-            digest=True if len(digest) == len(observation_paths) else digest or False,
-        )
-    else:
-        return outputs, set()
-    present = set()
-    for path in observation_paths:
-        item = observations.get(path)
-        if item is not None and item["status"] == "ok" and stat.S_ISREG(item["fingerprint"].mode):
-            present.add(path)
-            if "digest" in item:
-                digests[path] = item["digest"]
-    return outputs, present
-
-
 def _stage_inputs(endpoint, manifest, plan, input_targets, *, sync, digest_inputs=True):
     """Stage concrete paths and capture the resulting input identities."""
+    outputs = manifest.outputs
     if not file_transport.requires_file_transfer(endpoint, shared_filesystem=manifest.shared_filesystem):
-        outputs = manifest.outputs
         from kkrunner.files.availability import capture_members
 
         versions = capture_members(
@@ -228,13 +197,34 @@ def _stage_inputs(endpoint, manifest, plan, input_targets, *, sync, digest_input
             if target in input_targets and entry.kind == "file"
             and (verify or target in digests and digests[target] is None)
         ]
-        outputs, present = _observe_staged_files(
-            endpoint, manifest, observation_paths, digests,
-        )
-        if verify:
-            for target in observation_paths:
-                if target not in present:
-                    del plan[target]
+        digest = dict.fromkeys(path for path in observation_paths
+                               if path in digests and digests[path] is None)
+        if outputs.caches and manifest.output_sync != FileSyncPolicy.NEVER:
+            requests = dict.fromkeys((entry.remote_path, entry.kind) for entry in outputs.caches)
+            cache_requests = tuple(requests)
+            requests.update(dict.fromkeys((path, "file") for path in observation_paths))
+            observations = observe_members(requests, target=endpoint, root=manifest.mapping.remote_root, digest=digest)
+            outputs = replace(outputs, cache_baselines=tuple(
+                (path, observations[path]["fingerprint"]) for path in dict.fromkeys(
+                    path for request in cache_requests for path, _ in requests[request])))
+            if verify:
+                for entry in outputs.caches:
+                    if entry.kind == "tree":
+                        for _ in select_members(plan, entry, requests[entry.remote_path, entry.kind],
+                                                required=False, remote=True, by_target=True,
+                                                map_other=manifest.mapping.map_remote, availability="pending"):
+                            pass
+        else:
+            observations = file_transport.query_target_files(
+                endpoint, observation_paths, digest=True if len(digest) == len(observation_paths) else digest or False,
+            ) if observation_paths else {}
+        for path in observation_paths:
+            item = observations.get(path)
+            if item is not None and item["status"] == "ok" and stat.S_ISREG(item["fingerprint"].mode):
+                if "digest" in item:
+                    digests[path] = item["digest"]
+            elif verify:
+                del plan[path]
         selected = (
             (entry, FileVersion(fingerprint=None, digest=digests[target])
              if entry.kind == "file" and digests.get(target) is not None else None)
