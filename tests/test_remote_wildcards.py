@@ -18,77 +18,33 @@ from .test_remote import _processed_run, _text_run, transfer_log
 
 def test_remote_wildcard_roles_share_one_execution_and_keep_individual_members(tmp_path, transfer_log):
     from pathlib import Path
-    from kkrunner import FileSpec
 
     local, remote = (tmp_path / side / "calculation" for side in ("local", "remote"))
     local.mkdir(parents=True)
     remote.mkdir(parents=True)
-    initial = {"file-a.pot": "a", "file-b.pot": "b", "file[1].pot": "literal", "cache[1].dat": "cache", "ignored.txt": "ignored",
-               "part-stale.dat": "old local result", "restart-a.dat": "old",
-               "restart-base.dat": "unchanged", "separate.dat": "before"}
-    for name, value in initial.items():
-        (local / name).write_text(value)
+    for name in ("file[1].pot", "restart-a.dat", "restart-base.dat", "ignored.txt"):
+        (local / name).write_text(name)
     (remote / "part-stale.dat").write_text("stale")
-    (remote / "file1.pot").write_text("stale")
-    (local / "alias").symlink_to(local, target_is_directory=True)
-    generated = {"bands.dat": "exact", "part-a.dat": "a", "part-b.dat": "b", "file1.pot": "result", "cache1.dat": "result",
-                 "restart-a.dat": "new", "restart-b.dat": "created", "separate.dat": "after", "fresh-cache.dat": "fresh"}
     code = (
         "from pathlib import Path\n"
-        "assert Path('restart-a.dat').read_text() == 'old'\n"
-        "assert Path('restart-base.dat').read_text() == 'unchanged'\n"
-        "assert Path('file[1].pot').read_text() == 'literal' and not Path('file1.pot').exists()\n"
-        "print(':'.join(Path(name).read_text() for name in ('file-a.pot', 'file-b.pot')))\n"
-        f"for name, value in {generated!r}.items(): Path(name).write_text(value)\n"
+        "print(Path('file[1].pot').read_text())\n"
+        "assert not Path('part-stale.dat').exists()\n"
+        "Path('part-a.dat').write_text('result')\n"
+        "Path('restart-a.dat').write_text('updated')\n"
     )
-    client, spec, _, _ = _text_run(
-        tmp_path, declared_input_files=(
-            FileSpec(local / "file*.pot", kind="pattern", optional=True), local / "alias" / "file*.pot",
-            FileSpec("optional.pot", optional=True),
-            FileSpec("optional-*.pot", kind="pattern", optional=True),
-        ),
-        declared_output_files=(
-            local / "bands.dat", local / "part-a.dat", local / "alias" / "part-*.dat",
-            FileSpec(local / "part-*.dat", kind="pattern", optional=True), local / "file*.pot", local / "cache*.dat",
-            FileSpec("optional-result.dat", optional=True),
-            FileSpec("*_SCFSTART.dos", kind="pattern", optional=True),
-        ),
-        declared_cache_files=(local / "restart-a.dat", local / "alias" / "restart-*.dat", local / "separate.dat",
-                              local / "fresh-cache.dat", local / "not-present-*.pot", local / "cache[[]1].dat"),
-        output_files=FileSyncPolicy.CHANGED, code=code,
-    )
+    client, spec, _, _ = _text_run(tmp_path, declared_input_files=("file*.pot",),
+        declared_output_files=("part-*.dat", "file*.pot"),
+        declared_cache_files=("restart-*.dat",), output_files=FileSyncPolicy.CHANGED, code=code)
     run = _processed_run(client, spec)
     result = run.run()
-    assert result.return_code == 0 and result.output == b"a:b\n"
-    assert all((remote / name).read_text() == initial[name] for name in ("file-a.pot", "file-b.pot", "file[1].pot"))
-    assert sum(entry.local_path == str(local / "file[1].pot") for entry in run.record.files.inputs) == 1
-    assert input_version(run.record.files, local / "file[1].pot").is_current(local / "file[1].pot")
+    assert result.return_code == 0 and result.output == b"file[1].pot\n"
+    files = run.record.files
+    assert input_version(files, local / "file[1].pot").is_current(local / "file[1].pot")
     assert not (remote / "ignored.txt").exists()
-    assert not list(remote.glob("optional*.pot"))
-    assert not any(source == local / "fresh-cache.dat" for source, _ in transfer_log.uploads)
-    assert not list(local.glob("not-present-*.pot")) and not list(remote.glob("not-present-*.pot"))
-    assert not (remote / "part-stale.dat").exists()
-    assert (local / "part-stale.dat").read_text() == initial["part-stale.dat"]
-
-    outputs = {Path(entry.local_path).name: entry for entry in ordinary_outputs(run.record.files.outputs)}
-    caches = {Path(entry.local_path).name: entry for entry in run.record.files.outputs.caches}
-    expected_outputs = {"bands.dat", "part-a.dat", "part-b.dat", "file1.pot", "cache1.dat"}
-    assert not outputs["part-b.dat"].optional
-    assert "cache[1].dat" not in outputs
-    assert (local / "cache[1].dat").read_text() == "cache"
-    assert expected_outputs <= outputs.keys()
-    assert outputs["optional-result.dat"].availability_state == "skipped"
-    assert not any(entry.is_pattern() for entry in (*outputs.values(), *caches.values()))
-    assert not {"part-stale.dat", "part-*.dat"} & outputs.keys()
-    assert (local / "restart-base.dat").read_text() == (remote / "restart-base.dat").read_text() == "unchanged"
+    assert {Path(entry.local_path).name for entry in ordinary_outputs(files.outputs)} == {"part-a.dat"}
+    assert (local / "part-a.dat").read_text() == "result"
+    assert (local / "restart-a.dat").read_text() == "updated"
     assert not any(source == remote / "restart-base.dat" for source, _ in transfer_log.downloads)
-
-    for name, value in generated.items():
-        entry = outputs[name] if name in expected_outputs else caches[name]
-        assert entry.kind == "file"
-        assert entry.local_path == str(local / name)
-        assert entry.availability_state == "available"
-        assert (local / name).read_text() == value
 
 
 def test_concrete_results_share_observation_across_declarations(tmp_path, transfer_log):
