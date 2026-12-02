@@ -35,21 +35,6 @@ class NativeStatus:
         self.message = message
 
 
-class NativeJobSpec:
-    def __init__(self, **values):
-        self.__dict__.update(values)
-
-
-class NativeJobAttributes:
-    def __init__(self, **values):
-        self.__dict__.update(values)
-
-
-class NativeResources:
-    def __init__(self, **values):
-        self.__dict__.update(values)
-
-
 class NativeJob:
     def __init__(self, spec=None):
         self.spec = spec
@@ -70,8 +55,8 @@ class NativeJob:
 
 
 PSIJ = SimpleNamespace(
-    Job=NativeJob, JobSpec=NativeJobSpec,
-    JobAttributes=NativeJobAttributes, ResourceSpecV1=NativeResources,
+    Job=NativeJob, JobSpec=SimpleNamespace,
+    JobAttributes=SimpleNamespace, ResourceSpecV1=SimpleNamespace,
 )
 
 
@@ -114,35 +99,6 @@ def handle(native_id="123", executor_name="slurm", url=None):
         "native_id": native_id,
         "executor_name": executor_name, "url": url,
     })
-
-
-@pytest.mark.parametrize(
-    "native, code, expected",
-    [
-        ("COMPLETED", 7, RunState.FAILED),
-        ("COMPLETED", 0, RunState.FINISHED),
-        ("COMPLETED", None, RunState.FINISHED),
-        ("FAILED", 0, RunState.FAILED),
-        ("CANCELED", 1, RunState.CANCELLED),
-        ("NEW", None, RunState.UNKNOWN),
-        ("FUTURE_STATE", 7, RunState.UNKNOWN),
-        ("ACTIVE", None, RunState.RUNNING),
-        (None, None, RunState.UNKNOWN),
-    ],
-)
-def test_native_status_normalization(native, code, expected):
-    native_status = None if native is None else NativeStatus(native, code, "native message")
-    assert psij_status(native_status) == status_reply(
-        expected, return_code=code,
-        failure_phase=FailurePhase.EXECUTION if expected == RunState.FAILED else None,
-        error=None if native is None else "native message",
-    )
-
-
-@pytest.mark.parametrize("code", [True, 1.5, "7"])
-def test_native_status_rejects_non_integer_exit_code(code):
-    with pytest.raises(TypeError, match="return_code must be an integer"):
-        psij_status(NativeStatus("COMPLETED", code))
 
 
 @pytest.mark.parametrize("scenario", ["disabled", "enabled", "failure"])
@@ -402,10 +358,19 @@ def test_psij_operations_share_validated_native_attachment(monkeypatch, operatio
 
 
 @pytest.mark.parametrize("initial, code, message, expected, diagnostic", [
-    ("NEW", None, None, RunState.UNKNOWN, None),
+    ("NEW", None, "native message", RunState.UNKNOWN, None),
+    ("FUTURE_STATE", 7, "native message", RunState.UNKNOWN, None),
+    (None, None, None, RunState.UNKNOWN, None),
+    ("ACTIVE", None, "native message", RunState.RUNNING, None),
     ("QUEUED", None, None, RunState.QUEUED, None),
+    ("COMPLETED", 7, "native message", RunState.FAILED, None),
+    ("COMPLETED", 0, "native message", RunState.FINISHED, None),
+    ("COMPLETED", None, "native message", RunState.FINISHED, None),
+    ("FAILED", 0, "native message", RunState.FAILED, None),
+    ("CANCELED", 1, "native message", RunState.CANCELLED, None),
     ("FAILED", 7, "native failure", RunState.FAILED, None),
-    ("FAILED", "7", "native failure", RunState.UNKNOWN, "return_code must be an integer"),
+    *(("FAILED", value, "native failure", RunState.UNKNOWN, "return_code must be an integer")
+      for value in (True, 1.5, "7")),
     ("FAILED", 7, object(), RunState.UNKNOWN, "message must be a string"),
 ])
 def test_submit_preserves_native_identity_and_initial_status(monkeypatch, tmp_path, initial, code, message, expected, diagnostic):
@@ -422,7 +387,7 @@ def test_submit_preserves_native_identity_and_initial_status(monkeypatch, tmp_pa
             assert not stale.exists()
             assert cache.read_bytes() == b"restart"
             super().submit(job)
-            job.update(initial, code, message)
+            job.status = None if initial is None else NativeStatus(initial, code, message)
 
     executor = Executor()
     monkeypatch.setattr(operations, "_create_executor", lambda options: (PSIJ, executor))
