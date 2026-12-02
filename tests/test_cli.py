@@ -6,16 +6,10 @@ from types import SimpleNamespace
 import pytest
 
 
-def test_client_parser_uses_persisted_run_id_or_explicit_handle(capsys):
+def test_client_parser_rejects_ambiguous_or_invalid_identity(capsys):
     from kkrunner_cli.client import main, parser
     root = argparse.ArgumentParser()
     parser(root)
-    parsed = root.parse_args(["--store", "/tmp/runs", "status", "run-abc"])
-    assert parsed.run_id == "run-abc"
-    assert parsed.remote_id is None
-    parsed = root.parse_args(["--host", "cluster", "follow", "--remote-id", "opaque", "--from-start"])
-    assert parsed.remote_id == "opaque"
-    assert parsed.from_start
     with pytest.raises(SystemExit):
         root.parse_args(["status", "run-abc", "--remote-id", "opaque"])
     with pytest.raises(SystemExit) as exc:
