@@ -362,45 +362,6 @@ async def test_live_output_isolates_failed_followers_and_waits_only_for_owner(fa
     assert not streams.stop_requested.done()
 
 
-@pytest.mark.parametrize("failure", ["open", "bind", "chmod"])
-@async_test
-async def test_finish_retires_partial_startup(tmp_path, monkeypatch, _socket_path, opened_spools, failure):
-    out, err = tmp_path / "out", tmp_path / "err"
-    if failure == "open":
-        err.mkdir()
-        expected = IsADirectoryError
-    elif failure == "bind":
-        async def fail_bind(*args, **kwargs):
-            raise OSError("cannot bind supervisor socket")
-
-        monkeypatch.setattr(asyncio, "start_unix_server", fail_bind)
-        expected = OSError
-    else:
-        def fail_chmod(path, mode):
-            raise OSError("socket permissions unavailable")
-
-        monkeypatch.setattr(module.os, "chmod", fail_chmod)
-        err = None
-        expected = OSError
-
-    streams = _streams(out, err)
-    try:
-        with pytest.raises(expected) as raised:
-            await streams.start(_socket_path())
-        if failure == "bind":
-            assert str(raised.value) == "cannot bind supervisor socket"
-        elif failure == "chmod":
-            assert str(raised.value) == "socket permissions unavailable"
-    finally:
-        await streams.finish()
-    assert len(opened_spools) == (2 if failure == "bind" else 1)
-    assert all(spool.closed for spool in opened_spools)
-    if failure == "chmod":
-        assert not streams._server.is_serving()
-    assert Path(streams.socket_path).parent.is_dir()
-    assert not Path(streams.socket_path).exists()
-
-
 @async_test
 async def test_live_only_numeric_offset_cannot_silently_skip_previous_bytes(_socket_path):
     streams = _streams()

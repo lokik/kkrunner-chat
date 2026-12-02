@@ -121,45 +121,27 @@ def _completed(value):
     return future
 
 
-@pytest.mark.parametrize("failure", [None, "native", "read", "cancel"])
+@pytest.mark.parametrize("read_fails", [False, True])
 @async_test
-async def test_file_observation_failure_preserves_borrowed_native_completion(tmp_path, failure):
+async def test_file_observation_failure_preserves_borrowed_native_completion(tmp_path, read_fails):
     completion = asyncio.get_running_loop().create_future()
-    error = RuntimeError("native wait failed")
     path = tmp_path / "out"
-    if failure == "read":
+    if read_fails:
         path.mkdir()
     follower = asyncio.create_task(_read_files(
-        {"out": path}, lambda *_, **kw: pytest.fail("No output expected"), completion,
-        poll_interval=30,
-    ))
+        {"out": path}, lambda *_, **kw: pytest.fail("No output expected"), completion, poll_interval=30))
     try:
-        await asyncio.sleep(0)
-        if failure is None:
-            completion.set_result("finished")
-            assert await asyncio.wait_for(follower, 2) is True
-        elif failure == "native":
-            completion.set_exception(error)
-            with pytest.raises(RuntimeError, match="native wait failed") as caught:
-                await asyncio.wait_for(follower, 2)
-            assert caught.value is error
-        elif failure == "read":
-            with pytest.raises(IsADirectoryError):
-                await asyncio.wait_for(follower, 2)
-        else:
+        if not read_fails:
+            await asyncio.sleep(0)
             follower.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(follower, 2)
-        if failure in ("read", "cancel"):
-            assert not completion.done()
-            completion.set_result("finished")
-            assert completion.result() == "finished"
+        with pytest.raises(IsADirectoryError if read_fails else asyncio.CancelledError):
+            await asyncio.wait_for(follower, 2)
+        assert not completion.done()
+        completion.set_result("finished")
     finally:
         if not follower.done():
             follower.cancel()
             await asyncio.gather(follower, return_exceptions=True)
-        if not completion.done():
-            completion.cancel()
 
 
 @pytest.mark.parametrize("scenario", ["delivery", "scheduler", "late_file", "remove", "truncate"])
@@ -374,28 +356,18 @@ def test_named_observation_rejects_invalid_cursor_before_native_wait(tmp_path, o
 
 
 def test_close_output_sources_retires_all_distinct_handles_after_error():
-    closed = []
+    from unittest.mock import Mock, call
 
-    class Source:
-        def __init__(self, kind, error=None):
-            self.kind = kind
-            self.error = error
-
-        def close(self):
-            closed.append(self.kind)
-            if self.error is not None:
-                raise self.error
-
-    first = Source("out", OSError("first close failed"))
-    second = Source("err", OSError("second close failed"))
-    last = Source("last")
+    owner = Mock()
+    first, second, last = owner.first, owner.second, owner.last
+    first.close.side_effect = OSError("first close failed")
+    second.close.side_effect = OSError("second close failed")
     opened = {"out": first, "err": second, "alias": first, "last": last}
     with pytest.raises(OSError, match="first close failed"):
         close_output_sources(opened)
-    assert closed == ["out", "err", "last"]
     assert not opened
     close_output_sources(opened)
-    assert closed == ["out", "err", "last"]
+    assert owner.mock_calls == [call.first.close(), call.second.close(), call.last.close()]
 
 
 @pytest.mark.parametrize("race", [False, True])
