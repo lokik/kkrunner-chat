@@ -387,58 +387,86 @@ def test_observer_task_retires_before_synchronous_recovery(monkeypatch):
     assert job._native_scope is None
 
 
-@pytest.mark.parametrize("delivered", [0, 2, 6])
-@pytest.mark.parametrize("initially_enabled", [False, True])
-def test_subscription_replays_only_missing_terminal_output(tmp_path, delivered, initially_enabled):
-    import asyncio
-    from kkrunner.backends import PsijBackend
-    from tests._helpers import native_call_run
+@pytest.mark.parametrize("submitting, delivered, drained, subscription", [
+    (True, 0, None, "initial"),
+    (True, 2, False, "initial"),
+    (True, 6, True, "initial"),
+    (True, 0, False, "none"),
+    (False, 0, None, "initial"),
+    (False, 2, False, "initial"),
+    (False, 6, True, "initial"),
+    (False, 0, False, "late"),
+    (False, 0, False, "none"),
+])
+def test_named_output_replay_after_native_completion(tmp_path, submitting, delivered, drained, subscription):
+    from dataclasses import replace
+    from kkrunner import Run
     from kkrunner.targets import LocalTarget
+    from kkrunner.targets.calls import Call
 
     path = tmp_path / "out"
-    path.write_bytes(b"saved\n")
-    calls = []
-    seen = []
+    data = b"saved\n"
+    calls, seen = [], []
 
     def listener(text, kind):
-        seen.append((kind, text))
+        assert kind == "out"
+        seen.append(text)
 
     class Target(LocalTarget):
-        async def follow(self, operation, identity, on_output, *, subscription=None, **options):
-            if operation.backend is not None:
-                calls.append("native wait")
-                assert subscription.enabled is initially_enabled
-                if not subscription.enabled:
-                    subscription.add(listener)
-                assert options["stdout_offset"] == 0
+        async def open_call(self, operation, argument, on_output, *,
+                            submitting=True, output=True, decode=None, **options):
+            if operation.backend is None:
+                calls.append("replay")
+                assert argument is True
+                assert options["stdout_offset"] == delivered
+                return await super().open_call(operation, argument, on_output,
+                    submitting=submitting, output=output, decode=decode, **options)
+            calls.append("submit" if submitting else "follow")
+
+            async def invoke(emit):
+                if submitting:
+                    path.write_bytes(data)
+                    await emit("started", {"state": "running", "remote_id": "saved"})
+                else:
+                    assert argument == "saved"
+                if subscription == "late":
+                    run.add_output_listener(listener)
                 if delivered:
-                    on_output(b"saved\n"[:delivered], "out")
-                return decode_reply({"state": "finished", "return_code": 0, "output_drained": delivered == 6})
-            calls.append("file replay")
-            assert identity is True
-            assert options["stdout_offset"] == delivered
-            return await super().follow(
-                operation, identity, on_output, subscription=subscription, **options,
-            )
+                    assert output
+                    await emit("out", data[:delivered], offset=0)
+                facts = {"state": "finished", "return_code": 0}
+                if drained is not None:
+                    facts["output_drained"] = drained
+                await emit("terminal", facts)
 
-    async def exercise():
-        binding = native_call_run(BackendConfig("psij"), Target(), backend_id="test", detached=True)
-        for _ in range(2):
-            options = dict(stdout_offset=0, stderr_offset=None,
-                           stdout_path=str(path), stderr_path=None)
-            seen.clear()
-            if initially_enabled:
-                binding.add_output_listener(listener)
-            await asyncio.to_thread(binding._monitor_native, follow_options=options)
-            binding.remove_output_listener(listener)
-            assert binding.record.return_code == 0
-            assert "".join(data for kind, data in seen if kind == "out") == "saved\n"
-            assert options["stdout_offset"] == 6
-            assert options["stderr_offset"] is None
-            assert not hasattr(binding, "_follow_options")
-        assert calls == (["native wait"] if delivered == 6 else ["native wait", "file replay"]) * 2
+            async def send(command):
+                assert command == b"follow" and subscription == "late"
 
-    asyncio.run(exercise())
+            return Call(invoke, send, on_output=on_output, output=output,
+                        submitting=submitting, decode=decode)
+
+        def call(self, operation, *args, **kwargs):
+            assert operation.backend is None, "Confirmed receipt needs no native query"
+            return super().call(operation, *args, **kwargs)
+
+    spec = ExecutionSpec.from_declarations(("unused",), directory=tmp_path, output_file=path)
+    run = Run.create(spec, target=Target(), backend=BackendConfig("direct"), detached=False)
+    if not submitting:
+        path.write_bytes(data)
+        record = run.record
+        run = Run(record=replace(record, state=RunState.RUNNING,
+            file_state=RunFileState.WAITING, execution=record.execution.submitted("saved")))
+    if subscription == "initial":
+        run.add_output_listener(listener)
+
+    result = run.run() if submitting else run.wait()
+    assert result.return_code == 0
+    assert run.state == RunState.FINISHED and run.file_state == RunFileState.DONE
+    assert run.backend_id == "saved"
+    assert path.read_bytes() == data
+    replay = subscription != "none" and drained is not True
+    assert calls == ["submit" if submitting else "follow"] + (["replay"] if replay else [])
+    assert "".join(seen) == (data.decode() if subscription != "none" else "")
 
 
 @pytest.mark.parametrize("reply", [None, {"state": "unknown"}, {"state": "finished", "return_code": None}])
@@ -808,48 +836,6 @@ def test_direct_independent_follow_uses_subscription_and_saved_offset(detached):
         assert options["stdout_offset"] == 5
 
     asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("drained", [None, False, True])
-@pytest.mark.parametrize("requested", [False, True])
-def test_completed_live_call_replays_only_unconfirmed_requested_named_output(tmp_path, drained, requested):
-    import asyncio
-    from kkrunner.backends import configured_backend
-    from tests._helpers import native_call_run
-    from kkrunner.targets import LocalTarget
-
-    path = tmp_path / "out"
-    path.write_bytes(b"saved")
-    calls = []
-
-    class Call:
-        async def wait(self, subscription):
-            facts = {"state": "finished", "return_code": 0}
-            if drained is not None:
-                facts["output_drained"] = drained
-            return decode_reply(facts)
-
-    class Target(LocalTarget):
-        async def follow(self, operation, identity, on_output, **options):
-            calls.append(operation)
-            return await super().follow(operation, identity, on_output, **options)
-
-    async def exercise():
-        binding = native_call_run(configured_backend("kkrunner"), Target(), backend_id="saved", detached=False)
-        binding._call = Call()
-        seen = []
-        if requested:
-            binding.add_output_listener(lambda text, kind: seen.append(text))
-        await asyncio.to_thread(
-            binding._monitor_native, follow_options=dict(stdout_path=str(path), stderr_path=None,
-                                                               stdout_offset=0, stderr_offset=None),
-        )
-        assert binding.record.return_code == 0
-        replay = requested and drained is not True
-        assert len(calls) == int(replay)
-        assert "".join(seen) == ("saved" if replay else "")
-
-    asyncio.run(exercise())
 
 
 @pytest.mark.parametrize("failure", ["io", "stop", "interrupt", "pending", "late_listener"])
