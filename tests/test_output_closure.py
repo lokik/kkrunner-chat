@@ -33,30 +33,40 @@ class _TrackedOutput:
         pass
 
 
-def _managed_job():
-    client = execution_configuration(SupervisedBackend)
-    return native_run(client=client, backend_id="job-1", initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
+@pytest.mark.parametrize("late", [False, True])
+def test_delivery_and_binding_cleanup_failures_do_not_replace_native_result(caplog, late):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from kkrunner.targets.calls import Call
+    from kkrunner.support.client_loop import run_on_client_loop_sync
 
+    job = native_run(client=execution_configuration(SupervisedBackend), backend_id="job-1",
+                     initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
 
-def test_delivery_and_binding_cleanup_failures_do_not_replace_native_result(monkeypatch, caplog):
-    job = _managed_job()
-    status = ExecutionStatus(RunState.FINISHED, return_code=0)
+    async def open_call():
+        ready = asyncio.Event()
+        if not late:
+            ready.set()
 
-    async def finished(*args, **kwargs):
-        return status, OSError("delivery interrupted"), None
+        async def invoke(emit):
+            await ready.wait()
+            await emit("terminal", {"state": "finished", "return_code": 0, "output_error": "delivery interrupted"})
 
-    def close_binding():
-        return OSError("close interrupted"), None
+        async def retire(task):
+            ready.set()
+            await task
+            raise OSError("close interrupted")
 
-    monkeypatch.setattr(job, "_observe_native", finished)
-    monkeypatch.setattr(job, "_close_call", close_binding)
+        call = Call(invoke, AsyncMock(), retire=retire, submitting=False)
+        if late:
+            call.wait = AsyncMock(side_effect=OSError("observation interrupted"))
+        return call
+
+    job._call = run_on_client_loop_sync(open_call)
     result = drive_native(job)
-    assert result is job.record
-    assert result.state is RunState.FINISHED
-    assert result.return_code == 0
-    assert result.failure_phase is None
-    assert "Output delivery failed: delivery interrupted" in caplog.messages
-    assert "Backend observation cleanup failed: close interrupted" in caplog.messages
+    assert (result.state, result.return_code, result.failure_phase) == (RunState.FINISHED, 0, None)
+    assert caplog.messages.count("Output delivery failed: delivery interrupted") == 1
+    assert "Transport failed after response: close interrupted" in caplog.messages
 
 
 @pytest.mark.parametrize("symlink, denied", [(False, False), (True, False), (False, True)])
@@ -184,10 +194,10 @@ def test_run_releases_acquired_output_handles_once_even_on_failure(tmp_path, bac
         return "job-1", ExecutionStatus(RunState.RUNNING), None
 
     async def observe(*args, **kwargs):
-        return ExecutionStatus(RunState.FINISHED, return_code=0), None, None
+        return ExecutionStatus(RunState.FINISHED, return_code=0), {}
 
     monkeypatch.setattr(run, "_submit_native", submit)
-    monkeypatch.setattr(run, "_observe_native", observe)
+    monkeypatch.setattr("kkrunner.client.backend_execution.follow_native", observe)
     if mode == "staging_error":
         def fail(spec):
             raise OSError("flush failed")
@@ -200,8 +210,8 @@ def test_run_releases_acquired_output_handles_once_even_on_failure(tmp_path, bac
         with pytest.raises(OSError, match="cannot close output"):
             run.run()
         assert run.state is RunState.FINISHED
-        assert run.record.observed_status().return_code == 0
-        assert run.record.observed_status().failure_phase is None
+        assert run.record.return_code == 0
+        assert run.record.failure_phase is None
         assert run.file_state is RunFileState.FAILED
         assert run.record.file_failure_phase is FailurePhase.DISCOVERY
         assert manager.store.get(run.id) == run.record

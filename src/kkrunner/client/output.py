@@ -126,3 +126,17 @@ def output_receiver(on_output, follow_options):
         if position is not None:
             follow_options[key] = position + len(data)
     return receive
+
+
+async def follow_output(target, complete, receive, **options):
+    """Observe named output independently of the native outcome."""
+    from kkrunner.backends.contracts import ObservationUnavailable, decode_delivery
+    from kkrunner.support.growing_file_tail import observe_named_files
+    from kkrunner.targets.contracts import Operation
+
+    try:
+        return (await target.follow(Operation.standalone(observe_named_files), complete,
+                                    receive, decode=decode_delivery, **options))[1]
+    except Exception as exc:
+        error = exc.output_error if isinstance(exc, ObservationUnavailable) else None
+        return {"output_error": error or str(exc) or type(exc).__name__}

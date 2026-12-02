@@ -622,10 +622,13 @@ class Run:
         )
         self._call = None
         record = self.record
-        if (facts is not None and record.execution.backend_id is not None
-                and (record.native_observation_pending or record.return_code is None)):
-            publication_interrupt = self._record_received(self._record_native, facts[0], before=record)
-            interrupted = interrupted or publication_interrupt
+        if facts is not None:
+            status, delivery = facts
+            if record.execution.backend_id is not None and (record.native_observation_pending or record.return_code is None):
+                publication_interrupt = self._record_received(self._record_native, status, before=record)
+                interrupted = interrupted or publication_interrupt
+            if delivery.get("output_error") is not None:
+                _logger.warning("Output delivery failed: %s", delivery["output_error"])
         return error, interrupted
 
     def _cancel_native(self, record):
@@ -750,13 +753,14 @@ class Run:
                 state=status.state, failure_phase=status.failure_phase,
                 output_pending=False if known else status.output_pending,
                 subscription=self._output_observers, follow_options=follow_options,
-                lost=isinstance(failure, ObservationUnavailable), replay=interrupted is None,
+                loss=failure, replay=interrupted is None,
                 wait=partial(run_on_client_loop_sync, observe),
             )
         except asyncio.CancelledError:
             if stop is None or not stop.is_set():
                 raise
-        if delivery.get("output_error") is not None:
+        # A confirmed owned receipt survives until _close_call, including replay diagnostics.
+        if (self._call is None or not status.state.is_terminal) and delivery.get("output_error") is not None:
             _logger.warning("Output delivery failed: %s", delivery["output_error"])
         if interrupted is not None:
             raise interrupted
@@ -812,7 +816,9 @@ class Run:
                 if not self.state.is_terminal:
                     self._commit_record(RunRecord.observation_lost,
                                         message="Observation detached" if stopped else str(failure), before=before)
-                elif isinstance(failure, Exception):
+                if isinstance(failure, ObservationUnavailable) and failure.output_error is not None:
+                    _logger.warning("Output delivery failed: %s", failure.output_error)
+                elif self.state.is_terminal and isinstance(failure, Exception):
                     _logger.warning("Output observation interrupted: %s", failure)
                 if observation_interrupt is not None:
                     raise observation_interrupt from failure

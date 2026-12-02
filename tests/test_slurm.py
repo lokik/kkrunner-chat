@@ -628,24 +628,29 @@ def test_queued_batch_backoff_survives_completed_waiter(monkeypatch):
         assert later - earlier >= multiple * interval
 
 
-@pytest.mark.parametrize("failure", ["before_exit", "cancelled"])
-def test_slurm_native_wait_is_independent_of_reader_failure(failure):
+@pytest.mark.parametrize("failure, expected", [
+    (OSError("cannot observe output"), "cannot observe output"),
+    (asyncio.CancelledError(), "Output observation interrupted"),
+    ("receiver", "receiver failed"),
+])
+def test_slurm_native_wait_is_independent_of_reader_failure(failure, expected):
+    from kkrunner.backends.contracts import ObservationUnavailable
     class Target:
         async def call_async(self, operation, ids):
             return [status_reply(RunState.FAILED, 7) for _ in ids]
 
         async def follow(self, operation, identity, on_output, *, subscription, completion, **options):
-            if failure != "before_exit":
+            if failure == "receiver":
+                loss = ObservationUnavailable("reader disconnected")
+                loss.output_error = expected
+                raise loss
+            if isinstance(failure, asyncio.CancelledError):
                 await asyncio.wait((completion,))
-            if failure == "cancelled":
-                raise asyncio.CancelledError()
-            raise OSError("cannot observe output")
+            raise failure
 
     status, delivery = asyncio.run(waits.follow_slurm(Target(), handle(), lambda *_: None, stdout_path="out"))
-    error = delivery["output_error"]
     assert status == ExecutionStatus(RunState.FAILED, 7)
-    if failure != "cancelled":
-        assert error == "cannot observe output"
+    assert delivery["output_error"] == expected
 
 
 @pytest.mark.parametrize("remote, output", [(False, False), (True, True), (False, None)])

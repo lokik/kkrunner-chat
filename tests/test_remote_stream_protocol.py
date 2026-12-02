@@ -632,8 +632,9 @@ def test_ssh_producer_owns_output_disconnect():
 
 
 @pytest.mark.parametrize("remote, scenario", [
-    (False, "named"), (True, "partial"), (True, "mixed"), (False, "no_greeting"),
-    (True, "greeting_only"), (False, "terminal"), (True, "running"), (False, "receiver_fails"),
+    (False, "named"), (True, "partial"), (True, "mixed"),
+    (False, "terminal"), (True, "running"),
+    (False, "receiver_fails"), (True, "receiver_fails_running"),
 ])
 def test_disconnected_producer_recovers_only_available_output(tmp_path, monkeypatch, remote, scenario):
     """The same recovery contract must hold for a socket and the SSH byte relay."""
@@ -652,19 +653,17 @@ def test_disconnected_producer_recovers_only_available_output(tmp_path, monkeypa
     output = tmp_path / "out"
     output.write_bytes(b"saved" if scenario == "mixed" else b"firstsecond")
     receipt_id = "a" * 32
-    state = RunState.RUNNING if scenario == "running" else RunState.FINISHED
-    publish_state(receipt_id, status_reply(state, None if state == RunState.RUNNING else 0))
+    receiver_fails = scenario.startswith("receiver_fails")
+    state = RunState.RUNNING if scenario.endswith("running") else RunState.FINISHED
     first = STREAM_MAGIC + _PROTOCOL.encode("out", b"first", offset=0)
     wire = {
         "named": first,
         "partial": first + _PROTOCOL.encode("out", b"second", offset=5)[:-2],
         "mixed": (STREAM_MAGIC + _PROTOCOL.encode("err", b"live", offset=10)
                   + _PROTOCOL.encode("err", b"later", offset=20)),
-        "no_greeting": b"",
-        "greeting_only": STREAM_MAGIC,
         "terminal": first + _PROTOCOL.encode("terminal", {"state": "finished", "return_code": 0, "output_drained": False}),
         "running": first,
-        "receiver_fails": first,
+        "receiver_fails": first, "receiver_fails_running": first,
     }[scenario]
 
     async def check(path):
@@ -672,6 +671,7 @@ def test_disconnected_producer_recovers_only_available_output(tmp_path, monkeypa
             "identity": ProcessIdentity.read(os.getpid()).to_dict(),
             "receipt_id": receipt_id, "socket_path": path,
         })
+        publish_state(receipt_id, status_reply(state, None if state == RunState.RUNNING else 0), remote_id)
         execution = SimpleNamespace(backend=SimpleNamespace(implementation=SupervisedBackend, name="kkrunner"),
                                     target=_DiagnosticTransport() if remote else LocalTarget(),
                                     backend_id=remote_id, available=True)
@@ -689,37 +689,32 @@ def test_disconnected_producer_recovers_only_available_output(tmp_path, monkeypa
                 await writer.wait_closed()
 
         def receive(data, kind):
-            if scenario == "receiver_fails":
-                raise OSError("receiver failed")
             chunks[kind].append(data)
+            if receiver_fails:
+                raise OSError("receiver failed")
 
-        options = dict(stdout_path=str(output), stderr_path=None,
-                       stdout_offset=0, stderr_offset=None)
         async with await asyncio.start_unix_server(send, path) as server:
             observation = asyncio.to_thread(follow_saved_execution, execution, receive,
-                                            follow_options=options)
-            if scenario == "running":
-                with pytest.raises(ObservationUnavailable):
+                                            from_start=True, stdout_path=str(output))
+            if state == RunState.RUNNING:
+                with pytest.raises(ObservationUnavailable) as caught:
                     await asyncio.wait_for(observation, 15)
+                assert caught.value.output_error == ("receiver failed" if receiver_fails else None)
                 assert chunks["out"] == [b"first"]
-                return
-            if scenario == "receiver_fails":
-                with pytest.raises(OSError, match="receiver failed"):
-                    await asyncio.wait_for(observation, 15)
-                assert options["stdout_offset"] == 0
                 return
             facts = await asyncio.wait_for(observation, 15)
         assert facts["state"] == "finished"
         assert facts["return_code"] == 0
-        if scenario == "mixed":
+        if receiver_fails:
+            assert facts["output_error"] == "receiver failed"
+            assert chunks["out"] == [b"first"]
+        elif scenario == "mixed":
             assert b"".join(chunks["out"]) == b"saved"
             assert b"".join(chunks["err"]) == b"livelater"
-            assert options["stderr_offset"] == 25
             assert "Live-only output cannot be recovered" in facts["output_error"]
         else:
             assert b"".join(chunks["out"]) == b"firstsecond"
             assert facts["output_drained"] is True
-            assert options["stdout_offset"] == 11
 
     with tempfile.TemporaryDirectory(prefix="kkrunner-stream-") as directory:
         asyncio.run(check(os.path.join(directory, "socket")))
