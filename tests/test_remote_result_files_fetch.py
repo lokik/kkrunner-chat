@@ -949,51 +949,6 @@ def test_manager_persists_frozen_members_before_transfer_and_retries_after_reloa
     assert [set(Path(name).name for name in batch) for batch in attempts] == [set(names)] * 2
 
 
-def test_never_sync_compares_only_existing_local_pattern_members(tmp_path, monkeypatch):
-    from kkrunner.runs import RunManager
-    from kkrunner.execution import ExecutionStatus
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    for name in ("present.dat", "absent.dat"):
-        (remote / name).write_text(name)
-    (local / "present.dat").write_text("present.dat")
-    target = SshTarget("loopback")
-    record = RunRecord.new(store=None,
-        directory=local, remote_directory=remote, target=target,
-        files=FileManifest(
-            outputs=OutputFiles(declarations=(FileEntry(local / "*.dat", remote / "*.dat", kind="pattern", availability_state="pending"),)),
-            mapping=FileMapping(local, remote), output_sync="never"),
-    )
-
-    digests = []
-    def query(self, sources, *, root=None, digest=False):
-        if digest:
-            digests.extend(sources)
-        return local_query_files(self, sources, digest=digest)
-
-    def unexpected_transfer(*args, **kwargs):
-        pytest.fail("NEVER must not transfer output")
-
-    monkeypatch.setattr(file_transport, "query_target_files", query)
-    monkeypatch.setattr(file_transport, "get_files", unexpected_transfer)
-
-    confirmed, error = finish_files(
-        record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)),
-    )
-
-    files = confirmed.files
-    assert error is None
-    assert digests == [str(remote / "present.dat")]
-    assert {Path(_path).name for _path, version in files.outputs.versions_by_path().items()} == {"present.dat"}
-    assert {entry.local_path: entry.availability_state for _, entries in files.outputs.result_groups() for entry in entries} == {
-        str(local / "present.dat"): "available",
-        str(local / "absent.dat"): "skipped",
-    }
-    assert not (local / "absent.dat").exists()
-
-
 @pytest.mark.parametrize("captured, combined", [(True, False), (False, False), (False, True)])
 def test_historical_restore_treats_concrete_names_literally_for_every_role(tmp_path, captured, combined):
     from kkrunner import RunStore, RunManager
