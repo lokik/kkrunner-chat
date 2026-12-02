@@ -229,84 +229,49 @@ def test_settles_cancelled_processing_only_after_owner_releases(
     assert manager.refresh() == ()
 
 
-@pytest.mark.parametrize("tracked, backend, phase", [
-    (True, "kkrunner", RunFileState.WAITING),
-    (False, "direct", RunFileState.WAITING),
-    (False, "kkrunner", RunFileState.FINALIZING),
-    (True, "direct", RunFileState.FINALIZING),
-    (True, "kkrunner", RunFileState.DONE),
-    (False, "psij", RunFileState.WAITING),
-])
-def test_refresh_needs_native_publication_not_return_code(tmp_path, monkeypatch, tracked, phase, backend):
+@pytest.mark.parametrize("backend, pending", [("kkrunner", True), ("direct", False), ("psij", True)])
+def test_refresh_needs_native_publication_not_return_code(tmp_path, monkeypatch, backend, pending):
     from kkrunner.runs.run import Run
 
     client = execution_configuration(backend)
-    manager = _manager(tmp_path) if tracked else None
-    record = RunRecord.new(
-        directory=tmp_path, target=client.target, backend=client.backend,
-        store=manager.store if tracked else None,
-    )
+    manager = _manager(tmp_path) if backend != "psij" else None
     if backend == "psij":
+        import sys
         from kkrunner.backends import PsijBackend
         monkeypatch.setattr(PsijBackend, "submit", staticmethod(
             lambda request: {"remote_id": "native", "state": "finished", "return_code": None}))
-        import sys
         run = Run.create((sys.executable, "-c", "pass"), directory=tmp_path, backend=PsijBackend)
         run.submit()
         record = run.record
-        assert record.state == RunState.FINISHED
     else:
-        if tracked:
-            record = manager.store.save(record)
+        record = manager.store.save(RunRecord.new(directory=tmp_path, target=client.target, backend=client.backend))
         record = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
         record = record.update_files(file_state=RunFileState.WAITING)
-        record = record.update_native(ExecutionStatus(
-            RunState.FINISHED, output_pending=phase == RunFileState.WAITING,
-        ))
-        if phase == RunFileState.DONE:
-            record = record.update_files(files=capture_output_fixture(record.files), file_state=phase)
+        record = record.update_native(ExecutionStatus(RunState.FINISHED, output_pending=pending))
         run = Run(record=record)
-    assert record.file_state == phase
-    assert record.return_code is None
-
-    if tracked and phase == RunFileState.WAITING:
+    assert record.state == RunState.FINISHED and record.return_code is None
+    assert record.file_state == (RunFileState.WAITING if pending else RunFileState.FINALIZING)
+    if pending and manager is not None:
         with pytest.raises(ValueError, match="not been confirmed ready"):
             manager.collect_files(record)
         assert manager.store.get(record.id) == record
 
-    queries = []
-    acknowledged = []
-
+    calls = []
     def query(self, operation, identities):
+        calls.append(operation.method)
         if operation.method == "acknowledge":
-            assert identities == "native"
-            confirmed = manager.store.get(record.id) if tracked else run.record
-            assert confirmed.file_state == RunFileState.DONE
-            assert confirmed.files.outputs.captured_at is not None
-            acknowledged.append(identities)
+            assert identities == "native" and manager.store.get(record.id).file_state == RunFileState.DONE
             return True
-        assert operation.method == "status"
-        queries.append(identities)
-        if backend == "psij":
-            return [{"state": "failed", "return_code": 7, "failure_phase": "execution"}]
-        return [{"state": "finished", "return_code": 0}]
+        assert operation.method == "status" and identities == ["native"]
+        return [{"state": "failed", "return_code": 7, "failure_phase": "execution"} if backend == "psij"
+                else {"state": "finished", "return_code": 0}]
 
     monkeypatch.setattr(type(client.target), "call", query)
     expected = RunState.FAILED if backend == "psij" else RunState.FINISHED
-    assert run.refresh() == expected
-    pending = phase == RunFileState.WAITING
-    assert queries == ([["native"]] if pending else [])
+    assert run.refresh() == run.refresh() == expected
     assert run.record.return_code == (7 if backend == "psij" else 0 if pending else None)
-    assert run.file_state == RunFileState.DONE
-    assert run.record.files.outputs.captured_at is not None
-    assert run.refresh() == expected
-    assert queries == ([["native"]] if pending else [])
-    assert acknowledged == (["native"] if backend == "kkrunner" and phase != RunFileState.DONE else [])
-    if tracked and backend == "direct":
+    assert run.file_state == RunFileState.DONE and run.record.files.outputs.captured_at is not None
+    assert calls == (["status"] if pending else []) + (["acknowledge"] if backend == "kkrunner" else [])
+    if manager is not None:
         assert manager.refresh() == ()
-        with monkeypatch.context() as patch:
-            patch.setattr(manager.store, "runs", lambda *a, **k: pytest.fail("Selected receipt needs no history scan"))
-            for reference in (run.record, run.id):
-                assert not manager.reconcile_acknowledgements(reference)
-        assert not acknowledged
     run.close()

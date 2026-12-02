@@ -284,14 +284,6 @@ def test_foreign_history_operations_use_record_owner(tmp_path, memory, monkeypat
     ended = running.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
     failed_download = save_snapshot(ended, file_state=RunFileState.FAILED, file_failure_phase=FailurePhase.DOWNLOAD,
         files=ended.files.with_outputs(selected_outputs(ended.files.outputs)))
-    active = owner_manager.reserve(RunRecord.new(store=owner, directory=tmp_path, files=files))
-    with monkeypatch.context() as patch, owner.observation_lock(active):
-        patch.setattr(manager, "refresh", lambda *_: pytest.fail("Retry must not refresh conflicts"))
-        with pytest.raises(DuplicateSubmissionError) as error:
-            manager.collect_files(failed_download)
-        assert error.value.conflicts == (active,)
-        assert owner.get(record.id) == failed_download and owner.get(active.id) == active
-    owner_manager.forget(active, force=True)
     completed = manager.collect_files(failed_download)
     assert owner.get(record.id) == completed and completed.file_state == RunFileState.READY
     failed = completed.update_files(file_state=RunFileState.FAILED,

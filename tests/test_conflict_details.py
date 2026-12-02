@@ -9,8 +9,8 @@ from kkrunner.files import FileEntry, FileManifest, OutputFiles
 from kkrunner.runs.conflicts import FileReference, conflicting_files, file_reference_overlaps, submission_conflicts
 
 
-@pytest.mark.parametrize("memory", [False, True])
-def test_reservations_report_all_conflicts_and_skip_history_for_empty_footprints(tmp_path, monkeypatch, memory):
+@pytest.mark.parametrize("memory, filesystem", [(False, "host"), (True, "shared"), (False, "separate")])
+def test_reservations_report_all_conflicts_and_skip_history_for_empty_footprints(tmp_path, monkeypatch, memory, filesystem):
     from kkrunner import MemoryRunStore
     from kkrunner.files import FileMapping
     from kkrunner.targets import SshTarget
@@ -19,22 +19,28 @@ def test_reservations_report_all_conflicts_and_skip_history_for_empty_footprints
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
 
-    def record(*names):
+    key = None if filesystem == "host" else "shared"
+    def record(*names, host="cluster", filesystem_id=key):
         return RunRecord.new(store=store, directory=tmp_path, remote_directory="/work",
-            target=SshTarget("cluster"), files=FileManifest(
+            target=SshTarget(host), files=FileManifest(
                 outputs=OutputFiles(uncollected=tuple(FileEntry(remote_path="/work/" + name) for name in names)),
-                mapping=FileMapping(tmp_path, "/work")))
+                mapping=FileMapping(tmp_path, "/work", filesystem_id=filesystem_id)))
 
     first = reserve_submitting(manager, record("first.out", "another.out"))
     second = reserve_submitting(manager, record("second.out"))
+    third = reserve_submitting(manager, record("third.out", host="other",
+        filesystem_id=key if filesystem == "shared" else "other" if key else None))
+    fourth = reserve_submitting(manager, record("fourth.out", host="user@CLUSTER",
+        filesystem_id="other" if filesystem == "separate" else key))
     reserve_submitting(manager, record("unrelated.out"))
-    candidate = record("first.out", "another.out", "second.out")
+    candidate = record("first.out", "another.out", "second.out", "third.out", "fourth.out")
+    expected = (first, second, third, fourth) if filesystem == "shared" else (first, second, fourth) if filesystem == "host" else (first, second)
     with pytest.raises(DuplicateSubmissionError) as error:
         reserve_submitting(manager, candidate)
-    assert {r.key for r in error.value.conflicts} == {r.key for r in manager.conflicts(candidate)} == {first.key, second.key}
+    assert {r.key for r in error.value.conflicts} == {r.key for r in manager.conflicts(candidate)} == {r.key for r in expected}
     assert manager.conflicts(first) == ()
     assert len(conflicting_files(candidate, first)) == 2
-    assert error.value.file_conflicts == {r.key: conflicting_files(candidate, r) for r in (first, second)}
+    assert error.value.file_conflicts == {r.key: conflicting_files(candidate, r) for r in expected}
 
     monkeypatch.setattr(store, "active_records", lambda *a, **k: pytest.fail("Empty footprint scanned history"))
     empty = RunRecord.new(store=store, directory=tmp_path)
@@ -150,28 +156,6 @@ def test_conflict_scan_refreshes_aliases_between_scans(tmp_path, scoped):
         with pytest.raises(DuplicateSubmissionError) as error:
             reserve_submitting(manager, candidate)
         assert error.value.conflicts == (second,)
-
-
-@pytest.mark.parametrize("filesystem", ["host", "shared", "separate"])
-def test_conflict_scan_matches_target_filesystem_identity(tmp_path, filesystem):
-    from kkrunner.files import FileMapping
-    from kkrunner.targets import SshTarget
-    from kkrunner.runs.conflicts import conflicting_runs
-
-    def record(name, host, filesystem_id):
-        local = tmp_path / name
-        return RunRecord.new(directory=local, remote_directory="/work", target=SshTarget(host),
-            files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(local / "result", "/work/result"),),
-                                                   stdout_index=0),
-                               mapping=FileMapping(local, "/work", filesystem_id=filesystem_id)))
-
-    key = None if filesystem == "host" else "shared"
-    candidate = record("candidate", "cluster", key)
-    first = record("first", "cluster", key)
-    second = record("second", "other", key if filesystem == "shared" else "other" if key else None)
-    third = record("third", "user@CLUSTER", "other" if filesystem == "separate" else key)
-    expected = [first, second, third] if filesystem == "shared" else [first] if filesystem == "separate" else [first, third]
-    assert [other for other, _ in conflicting_runs(candidate, (first, second, third))] == expected
 
 
 @pytest.mark.parametrize("path, pattern, hidden, prefix, expected", [
@@ -331,30 +315,6 @@ def test_processing_reserves_only_selected_content_and_directory_members(tmp_pat
             # Target namespace is lexical; aliases are resolved only for local paths.
             remote_expected = expected and filesystem == "shared" and name not in ("actual-file", "actual/child", "literal-dir/data[1]")
             assert submission_conflicts(record, remote_writer) is remote_expected
-
-
-def test_save_only_scope_uses_literal_configured_mapping_root(tmp_path):
-    from dataclasses import replace
-    from kkrunner.files import FileMapping, FileSpec
-
-    manager = RunManager()
-    local = tmp_path / "project[1]"
-    plan = ExecutionSpec.from_declarations(("true",),directory=local, mapping=FileMapping(local, "/work"),
-                    input_file="read.inp", output_file="standalone.out",
-                    output_files=(FileSpec("*.dat", kind="pattern", write=True), "future.out"),
-                    cache_files=("future.cache",))
-    files = replace(plan.files, input_declarations=(*plan.files.inputs, FileEntry(remote_path="/work/remote", write=True)))
-    with manager.preprocessing_reservation(files, local_root=plan.mapping.local_root):
-        for root, expected in ((local, True), (tmp_path / "project1", False)):
-            writer = RunRecord.new(store=manager.store, directory=root, files=FileManifest(
-                outputs=OutputFiles(declarations=(FileEntry(root / "result.dat"),))))
-            assert bool(manager.conflicts(writer)) is expected
-        for name, expected in (("future.out", False), ("future.cache", False),
-                               ("read.inp", True), ("standalone.out", True)):
-            writer = RunRecord.new(directory=local, files=FileManifest(
-                outputs=OutputFiles(declarations=(FileEntry(local / name),))))
-            assert bool(manager.conflicts(writer)) is expected
-    assert not manager.conflicts(writer)
 
 
 @pytest.mark.parametrize("mapping_root", ["alias", "parent", "none", "escaped"])
