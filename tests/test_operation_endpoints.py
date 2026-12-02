@@ -3,6 +3,7 @@
 
 from kkrunner.backends.contracts import ObservationUnavailable, confirm_submission, decode_delivery, decode_reply
 import asyncio
+from tests._helpers import async_test
 
 import pytest
 
@@ -58,46 +59,44 @@ async def inspect_invocation(argument, *, emit, control, output, stdout_offset=N
     (LoopbackSshTransport, "invalid_acceptance", True), (LocalTarget, "observe", None),
     (LoopbackSshTransport, "observe", True), (LocalTarget, "observe", False),
 ], indirect=["portable_endpoint"])
-def test_invocation_modes_preserve_arguments_and_output(portable_endpoint, mode, output):
+@async_test
+async def test_invocation_modes_preserve_arguments_and_output(portable_endpoint, mode, output):
     from kkrunner.client.output import OutputObservers
 
-    async def verify():
-        submitting = mode != "observe"
-        argument = {"argv": ["program"]} if submitting else "identity"
-        if mode == "invalid_acceptance":
-            argument["invalid"] = True
-        received = []
-        operation = Operation.standalone(inspect_invocation)
+    submitting = mode != "observe"
+    argument = {"argv": ["program"]} if submitting else "identity"
+    if mode == "invalid_acceptance":
+        argument["invalid"] = True
+    received = []
+    operation = Operation.standalone(inspect_invocation)
 
-        def receive(data, kind, offset):
-            received.append((kind, data))
+    def receive(data, kind, offset):
+        received.append((kind, data))
 
-        if submitting:
-            call = await portable_endpoint.open_call(operation, argument, receive,
-                                                     output=output)
-            try:
-                acceptance = await call.wait(acceptance=True)
-                if mode == "invalid_acceptance":
-                    with pytest.raises(ObservationUnavailable) as error:
-                        confirm_submission(*acceptance)
-                    assert error.value.backend_id == "test"
-                else:
-                    identity, status = confirm_submission(*acceptance)
-                    assert identity == "test" and status.state.value == "running"
-                facts = await call.wait()
-            finally:
-                await call.close()
-        else:
-            subscription = None if output is None else OutputObservers((lambda *_: None) if output else None)
-            facts = await portable_endpoint.follow(operation, argument, receive,
-                                                   subscription=subscription, stdout_offset=7)
-        assert facts == decode_reply({
-            "state": "finished", "return_code": 0 if submitting else None,
-            "output_drained": True if output is None else output,
-        })
-        assert received == ([] if output is False else [("out", b"saved output"), ("err", b"diagnostic")])
-
-    asyncio.run(verify())
+    if submitting:
+        call = await portable_endpoint.open_call(operation, argument, receive,
+                                                 output=output)
+        try:
+            acceptance = await call.wait(acceptance=True)
+            if mode == "invalid_acceptance":
+                with pytest.raises(ObservationUnavailable) as error:
+                    confirm_submission(*acceptance)
+                assert error.value.backend_id == "test"
+            else:
+                identity, status = confirm_submission(*acceptance)
+                assert identity == "test" and status.state.value == "running"
+            facts = await call.wait()
+        finally:
+            await call.close()
+    else:
+        subscription = None if output is None else OutputObservers((lambda *_: None) if output else None)
+        facts = await portable_endpoint.follow(operation, argument, receive,
+                                               subscription=subscription, stdout_offset=7)
+    assert facts == decode_reply({
+        "state": "finished", "return_code": 0 if submitting else None,
+        "output_drained": True if output is None else output,
+    })
+    assert received == ([] if output is False else [("out", b"saved output"), ("err", b"diagnostic")])
 
 
 @portable
@@ -117,46 +116,44 @@ async def portable_controlled_start(request, *, emit, control, output=True):
     (LocalTarget, False, True), (LoopbackSshTransport, True, True),
     (LocalTarget, False, False), (LoopbackSshTransport, False, False),
 ], indirect=["portable_endpoint"])
-def test_subscription_roundtrip_survives_waiter_cancellation(portable_endpoint, cancel_waiter, submitting):
+@async_test
+async def test_subscription_roundtrip_survives_waiter_cancellation(portable_endpoint, cancel_waiter, submitting):
     from kkrunner.client.output import OutputObservers
 
-    async def verify():
-        subscription = OutputObservers()
-        listener = lambda *_: None
-        received = bytearray()
+    subscription = OutputObservers()
+    listener = lambda *_: None
+    received = bytearray()
 
-        def output(data, kind, offset):
-            assert kind == "out"
-            received.extend(data)
-            if received == b"following":
-                subscription.remove(listener)
+    def output(data, kind, offset):
+        assert kind == "out"
+        received.extend(data)
+        if received == b"following":
+            subscription.remove(listener)
 
-        call = await portable_endpoint.open_call(
-            Operation.standalone(portable_controlled_start), {"id": "test"} if submitting else "saved",
-            output, output=False, submitting=submitting,
-        )
-        try:
-            if submitting:
-                assert await asyncio.wait_for(call.wait(acceptance=True), 5) == ({
-                    "remote_id": "test", "state": "running",
-                }, None)
-            else:
-                with pytest.raises(RuntimeError, match="no submission"):
-                    await call.wait(acceptance=True)
+    call = await portable_endpoint.open_call(
+        Operation.standalone(portable_controlled_start), {"id": "test"} if submitting else "saved",
+        output, output=False, submitting=submitting,
+    )
+    try:
+        if submitting:
+            assert await asyncio.wait_for(call.wait(acceptance=True), 5) == ({
+                "remote_id": "test", "state": "running",
+            }, None)
+        else:
+            with pytest.raises(RuntimeError, match="no submission"):
+                await call.wait(acceptance=True)
+        waiter = asyncio.create_task(call.wait(subscription))
+        await asyncio.sleep(0)
+        if cancel_waiter:
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiter
             waiter = asyncio.create_task(call.wait(subscription))
-            await asyncio.sleep(0)
-            if cancel_waiter:
-                waiter.cancel()
-                with pytest.raises(asyncio.CancelledError):
-                    await waiter
-                waiter = asyncio.create_task(call.wait(subscription))
-            subscription.add(listener)
-            assert await asyncio.wait_for(waiter, 5) == decode_reply({"state": "finished", "return_code": 0})
-            assert received == b"following"
-        finally:
-            await call.close()
-
-    asyncio.run(verify())
+        subscription.add(listener)
+        assert await asyncio.wait_for(waiter, 5) == decode_reply({"state": "finished", "return_code": 0})
+        assert received == b"following"
+    finally:
+        await call.close()
 
 
 def test_reject_nonportable_operation_before_submission():
@@ -169,20 +166,21 @@ def test_reject_nonportable_operation_before_submission():
 
 
 @pytest.mark.parametrize("endpoint_type", [LocalTarget, LoopbackSshTransport])
-def test_installed_backend_operation_receives_only_explicit_json_arguments(endpoint_type):
+@async_test
+async def test_installed_backend_operation_receives_only_explicit_json_arguments(endpoint_type):
     endpoint = endpoint_type()
-    async def verify():
-        from kkrunner.backends import PsijBackend
-        operation = Operation.for_backend(PsijBackend, "status")
-        # Installed backend receives the explicit identity batch, not client
-        # configuration or Python objects. Invalid identity fails before PSI/J.
-        assert await endpoint.call_async(operation, []) == []
-        with pytest.raises(ValueError, match="Invalid remote execution id"):
-            await endpoint.call_async(operation, ["!"])
-    asyncio.run(verify())
+
+    from kkrunner.backends import PsijBackend
+    operation = Operation.for_backend(PsijBackend, "status")
+    # Installed backend receives the explicit identity batch, not client
+    # configuration or Python objects. Invalid identity fails before PSI/J.
+    assert await endpoint.call_async(operation, []) == []
+    with pytest.raises(ValueError, match="Invalid remote execution id"):
+        await endpoint.call_async(operation, ["!"])
 
 
-def test_local_live_invocation_preserves_native_message_objects():
+@async_test
+async def test_local_live_invocation_preserves_native_message_objects():
     accepted = {"state": "running", "remote_id": "test"}
     result = {"state": "finished", "return_code": 0}
     native_argument, data = object(), b"output"
@@ -193,22 +191,19 @@ def test_local_live_invocation_preserves_native_message_objects():
         await emit("out", data)
         await emit("terminal", result)
 
-    async def check():
-        received = []
-        call = await LocalTarget().open_call(
-            Operation.standalone(produce), native_argument,
-            lambda chunk, kind, offset: received.append(chunk),
-        )
-        try:
-            assert await call.wait(acceptance=True) == (accepted, None)
-            reply = await call.wait()
-            from kkrunner.execution import ExecutionStatus, RunState
-            assert reply == (ExecutionStatus(RunState.FINISHED, 0), {})
-            assert received[0] is data
-        finally:
-            await call.close()
-
-    asyncio.run(check())
+    received = []
+    call = await LocalTarget().open_call(
+        Operation.standalone(produce), native_argument,
+        lambda chunk, kind, offset: received.append(chunk),
+    )
+    try:
+        assert await call.wait(acceptance=True) == (accepted, None)
+        reply = await call.wait()
+        from kkrunner.execution import ExecutionStatus, RunState
+        assert reply == (ExecutionStatus(RunState.FINISHED, 0), {})
+        assert received[0] is data
+    finally:
+        await call.close()
 
 
 @portable

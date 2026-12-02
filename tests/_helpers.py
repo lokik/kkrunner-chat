@@ -1,6 +1,15 @@
 """Client setup shared by integration tests."""
 
 import asyncio
+from functools import wraps
+
+
+def async_test(test):
+    """Run an asynchronous scenario in its own event loop, with normal pytest fixtures."""
+    @wraps(test)
+    def run(*args, **kwargs):
+        return asyncio.run(test(*args, **kwargs))
+    return run
 
 
 def execution_configuration(backend=None, *, target=None, backend_options=None):
