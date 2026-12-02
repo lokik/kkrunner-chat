@@ -150,7 +150,7 @@ def test_execution_tracking_is_independent_of_backend_and_detachment(tmp_path, m
     assert RunRecord.from_dict(run.record.to_dict()).detached is detached
     assert bool(run.record.execution.submission_key) == bool(manager)
     assert run.backend_id is None and run.record.store is None
-    assert (run.manager is manager) if manager else run.manager is None or run.manager is False
+    assert run.manager is (manager if manager else None)
     if manager:
         assert not manager.store.runs()
     result = run.run()
