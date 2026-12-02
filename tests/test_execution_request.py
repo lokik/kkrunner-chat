@@ -442,7 +442,7 @@ def test_shared_named_input_roles_survive_materialization(tmp_path, present, nam
     if present:
         source.write_text("input")
     spec = ExecutionSpec.from_declarations(("unused",),
-        directory=tmp_path, input_file=FileSpec(source, write=True) if named else None, stdin=source if named else None,
+        directory=tmp_path, input_file=FileSpec(source, write=True) if named else None, stdin=FileSpec(source, optional=True) if named else None,
         input_files=(source if named else FileSpec(source, optional=True),),
     )
     _, session = mapped_file_session(execution_configuration(target=LocalTarget()), spec)
@@ -453,7 +453,7 @@ def test_shared_named_input_roles_survive_materialization(tmp_path, present, nam
     if present:
         member, = files.inputs
         assert files.input is files.stdin is member
-        assert member.write and not member.is_pattern()
+        assert member.write and not member.optional and not member.is_pattern()
         assert files.input.version is not None
     else:
         assert not files.inputs

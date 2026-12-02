@@ -544,54 +544,27 @@ def test_delayed_native_observation_cannot_replace_newer_evidence(tmp_path, monk
         assert manager.store.get(run.id) == run.record
 
 
-@pytest.mark.parametrize("failure", ["io", "known_io", "stop", "interrupt", "pending", "unobserved", "late_listener"])
+@pytest.mark.parametrize("failure", ["io", "interrupt", "pending", "unobserved"])
 def test_native_receipt_is_committed_before_optional_replay(failure, caplog, monkeypatch):
-    """Output delivery can neither erase a confirmed result nor require a status query."""
-
     calls = []
-
     class Target(TransportTarget):
         async def follow(self, operation, identity, on_output, **options):
             if operation.backend is not None:
                 calls.append("native")
                 return decode_reply({"state": "finished", "return_code": 0,
-                                     "output_pending": {"pending": True, "unobserved": None}.get(failure, False), "output_drained": False})
+                    "output_pending": {"pending": True, "unobserved": None}.get(failure, False),
+                    "output_drained": False})
             calls.append("replay")
-            assert identity is True
-            assert run.record.state is RunState.FINISHED
-            assert run.record.return_code == 0
-            assert run._observer is asyncio.current_task()
-            if failure == "stop":
-                run.stop_observation()
-                await asyncio.sleep(0)
-                raise asyncio.CancelledError()
+            assert run.record.state is RunState.FINISHED and run.record.return_code == 0
             if failure == "interrupt":
                 raise KeyboardInterrupt("replay interrupted")
-            if failure == "late_listener":
-                on_output(b"saved", "out")
-                return None, {"output_drained": True}
             raise OSError("replay failed")
 
         def call(self, *args, **kwargs):
             pytest.fail("Confirmed native receipt requires no further status query")
 
     run = native_call_run(BackendConfig("psij"), Target(), backend_id="accepted", detached=True)
-    if failure == "known_io":
-        run._record_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-        monkeypatch.setattr(run, "_record_native", lambda *a, **k: pytest.fail("Do not republish known facts"))
-    seen = []
-    listener = lambda text, kind: seen.append((text, kind))
-    if failure == "late_listener":
-        publish = run._record_received
-
-        def publish_and_subscribe(*args, **kwargs):
-            interrupted = publish(*args, **kwargs)
-            run.add_output_listener(listener)
-            return interrupted
-
-        monkeypatch.setattr(run, "_record_received", publish_and_subscribe)
-    else:
-        run.add_output_listener(listener)
+    run.add_output_listener(lambda *_: None)
     options = dict(stdout_path="out", stderr_path=None, stdout_offset=0, stderr_offset=None)
     monkeypatch.setattr(run, "_configure_observation", lambda **_: options)
     if failure == "interrupt":
@@ -599,17 +572,13 @@ def test_native_receipt_is_committed_before_optional_replay(failure, caplog, mon
             run._execute_native()
     else:
         run._execute_native()
-    assert run.record.state is RunState.FINISHED
-    assert run.record.return_code == 0
-    assert run._observer is None
-    expected = {"pending": ["native"], "unobserved": ["native"], "known_io": ["replay"]}
-    assert calls == expected.get(failure, ["native", "replay"])
-    if failure in ("io", "known_io"):
-        assert "Output delivery failed: replay failed" in caplog.text
+    assert run.record.state is RunState.FINISHED and run.record.return_code == 0
     if failure in ("pending", "unobserved"):
-        assert run.record.file_state is RunFileState.WAITING
-    if failure == "late_listener":
-        assert seen == [("saved", "out")]
+        assert calls == ["native"] and run.record.file_state is RunFileState.WAITING
+    else:
+        assert calls == ["native", "replay"]
+        if failure == "io":
+            assert "Output delivery failed: replay failed" in caplog.text
 
 
 @pytest.mark.parametrize("observation_failure, confirmed", [

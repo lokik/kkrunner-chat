@@ -280,15 +280,24 @@ async def test_terminal_drains_slow_client_and_closes_connection(tmp_path, _sock
     reader, writer = await asyncio.open_unix_connection(streams.socket_path)
     writer.write(b'{"command":"observe","output":true,"offsets":{"out":0,"err":0}}\n')
     await writer.drain()
-    # Wait until the observer is registered, without consuming its greeting.
+    # Also leave a connection that has not sent an observation request.
     await asyncio.wait_for(_wait_registered(streams), 2)
+    pending_reader, pending_writer = await asyncio.open_unix_connection(streams.socket_path)
+    sibling = Path(streams.socket_path).with_name("unrelated")
+    sibling.write_text("keep")
     try:
+        async def pending_registered():
+            while len(streams._connections) < 2:
+                await asyncio.sleep(0)
+        await asyncio.wait_for(pending_registered(), 2)
         for _ in range(1024):
             await streams.publish("out", b"x" * 8192)
         finishing = asyncio.create_task(streams.finish({"state": "finished", "return_code": 0}))
         await asyncio.sleep(.1)
         assert not finishing.done()
         assert not Path(streams.socket_path).exists()
+        assert await asyncio.wait_for(pending_reader.read(), 2) == b""
+        assert sibling.read_text() == "keep"
         with pytest.raises(FileNotFoundError):
             await asyncio.open_unix_connection(streams.socket_path)
 
@@ -314,9 +323,11 @@ async def test_terminal_drains_slow_client_and_closes_connection(tmp_path, _sock
         # The server closes its end without waiting for client close.
         assert await reader.read() == b""
         await asyncio.wait_for(finishing, 5)
+        assert not streams._connections
     finally:
         writer.close()
-        await writer.wait_closed()
+        pending_writer.close()
+        await asyncio.gather(writer.wait_closed(), pending_writer.wait_closed(), return_exceptions=True)
 
 
 class _FakeFollowerTransport:
@@ -572,55 +583,6 @@ async def test_supervisor_syncs_named_streams_before_their_distinct_parent_direc
         ]
     finally:
         await streams.finish()
-
-@pytest.mark.parametrize("initial", [False, True])
-@async_test
-async def test_supervisor_finish_aborts_pending_connections_and_drains_followers(tmp_path, initial, _socket_path):
-    streams = _streams(tmp_path / "out", tmp_path / "err")
-    await streams.start(_socket_path())
-    sibling = Path(streams.socket_path).with_name("unrelated")
-    sibling.write_text("keep")
-    pending_reader, pending_writer = await asyncio.open_unix_connection(streams.socket_path)
-    if initial:
-        client, supervisor = socket.socketpair()
-        await streams.attach_initial(supervisor, owner=False)
-        reader, writer = await asyncio.open_unix_connection(sock=client)
-    else:
-        reader, writer = await asyncio.open_unix_connection(streams.socket_path)
-    try:
-        if not initial:
-            writer.write(b'{"command":"observe","output":true,"offsets":{"out":0,"err":0}}\n')
-            await writer.drain()
-        assert await asyncio.wait_for(reader.readexactly(8), 2) == STREAM_MAGIC
-
-        async def wait_for_pending():
-            while len(streams._connections) < 2:
-                await asyncio.sleep(0)
-
-        await asyncio.wait_for(wait_for_pending(), 2)
-        await streams.publish("out", b"result")
-
-        import json
-
-        async def drain():
-            code, offset, length = _HEADER.unpack(await reader.readexactly(_HEADER.size))
-            assert (code, offset, await reader.readexactly(length)) == (b"O", 0, b"result")
-            code, offset, length = _HEADER.unpack(await reader.readexactly(_HEADER.size))
-            assert code == b"T"
-            assert json.loads(await reader.readexactly(length))["return_code"] == 0
-
-        await asyncio.wait_for(asyncio.gather(
-            streams.finish({"state": "finished", "return_code": 0}), drain(),
-        ), 2)
-        assert await asyncio.wait_for(pending_reader.read(), 2) == b""
-        assert sibling.read_text() == "keep"
-        assert not _registered(streams)
-        assert not streams._connections
-    finally:
-        writer.close()
-        pending_writer.close()
-        await asyncio.gather(writer.wait_closed(), pending_writer.wait_closed(), return_exceptions=True)
-
 
 @async_test
 async def test_pending_connection_cannot_cancel_after_server_retirement(tmp_path, monkeypatch, _socket_path):

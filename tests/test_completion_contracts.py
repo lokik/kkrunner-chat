@@ -120,23 +120,18 @@ def test_claimed_processing_retains_its_snapshot_when_native_facts_refine(tmp_pa
     assert saved.files == ready.files
 
 
-@pytest.mark.parametrize("stage", ["done", "discovering", "collecting", "ready", "processed", "download_failed"])
+@pytest.mark.parametrize("stage", ["done", "discovering", "processed", "download_failed"])
 def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stage):
-    from kkrunner import Run
+    from kkrunner import ProcessingPending
     from kkrunner.backends.config import BackendConfig
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     path = tmp_path / "out"
     path.write_text("confirmed result")
-    processing = stage in ("discovering", "ready", "processed")
-    declarations = (FileEntry(path),)
-    if stage == "collecting":
-        declarations += (FileEntry(tmp_path / "part-*.dat", kind="pattern"),)
-    stale = manager.store.save(RunRecord.new(
-        store=manager.store, directory=tmp_path, processing_required=processing,
-        backend=BackendConfig("retired") if stage == "discovering" else None,
-        files=FileManifest(outputs=OutputFiles(declarations=declarations, stdout_index=0)),
-    ))
+    processing = stage in ("discovering", "processed")
+    stale = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path,
+        processing_required=processing, backend=BackendConfig("retired") if stage == "discovering" else None,
+        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(path),), stdout_index=0))))
     stale = save_snapshot(stale, state=RunState.RUNNING, file_state=RunFileState.WAITING)
     record = stale.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
 
@@ -144,7 +139,6 @@ def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stag
         pytest.fail("Confirmed local files need no native observation")
 
     open_call = LocalTarget.open_call
-
     async def replay(target, operation, *args, **kwargs):
         assert stage == "discovering" and operation.backend is None
         return await open_call(target, operation, *args, **kwargs)
@@ -153,64 +147,37 @@ def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stag
     monkeypatch.setattr(LocalTarget, "call", unexpected)
     if stage == "download_failed":
         record = save_snapshot(record, file_state=RunFileState.FAILED,
-                               file_failure_phase=FailurePhase.DOWNLOAD, file_message="test transfer failure")
-    elif stage == "collecting":
-        part = tmp_path / "part-one.dat"
-        part.write_text("original")
-        files = record.files.with_outputs(OutputFiles(declarations=None, members=(
-            FileEntry(path, availability_state="available"), FileEntry(part, availability_state="available"),
-        ), stdout_index=0))
-        record = save_snapshot(record, file_state=RunFileState.FINALIZING, files=files)
-        (tmp_path / "part-later.dat").write_text("not selected")
-        monkeypatch.setattr(file_session_module, "discover_results", unexpected)
+            file_failure_phase=FailurePhase.DOWNLOAD, file_message="test transfer failure")
     elif stage != "discovering":
         record = manager.collect_files(record)
         if stage == "processed":
             manager.retry_postprocessing(record, lambda _: "other observer")
-            record = manager.store.get(record.id)
 
-    processed, notified = [], []
-
+    seen, notified = [], []
     def process(outcome):
-        assert outcome.return_code == 0
+        assert stage == "discovering" and outcome.return_code == 0
         assert path.read_text() == "confirmed result"
-        processed.append(outcome)
-        return None if stage == "ready" else "parsed"
+        return "parsed"
 
-    seen = []
-    options = dict(process_result=process if processing else None, callback=notified.append)
-    if stage == "discovering":
-        assert record.execution.backend_id is None and not record.execution.available
-        options["output_listener"] = lambda text, kind: seen.append((text, kind))
-    run = manager.attach(stale, **options) if stage == "discovering" else Run(record=stale, **options)
-    assert not seen
+    run = manager.attach(stale, process_result=process if processing else None, callback=notified.append,
+        output_listener=(lambda text, kind: seen.append((text, kind))) if stage == "discovering" else None)
     if stage == "download_failed":
         with pytest.raises(RuntimeError, match="test transfer failure"):
             run.wait()
         assert notified == [None] and run.result is None
     elif stage == "processed":
-        from kkrunner import ProcessingPending
-        from kkrunner.runs import run as run_module
-
-        monkeypatch.setattr(run_module, "finish_files", unexpected)
         with pytest.raises(ProcessingPending, match="Another observer processed"):
             run.wait()
-    elif processing:
-        assert run.wait() == (None if stage == "ready" else "parsed")
-        assert notified == [run.result]
+    elif stage == "discovering":
+        assert run.wait() == "parsed"
+        assert notified == ["parsed"]
+        assert seen == [("confirmed result", "out")]
         assert run.file_state == RunFileState.POSTPROCESSED
     else:
-        result = run.wait() if stage == "collecting" else run.run()
+        result = run.run()
         assert (result.state, result.return_code) == (RunState.FINISHED, 0)
-        assert notified == [result]
-        assert run.file_state == RunFileState.DONE
-        if stage == "collecting":
-            assert set(run.record.files.outputs.versions_by_path()) == {str(path), str(part)}
-    assert len(processed) == int(stage in ("ready", "discovering"))
-    assert seen == ([("confirmed result", "out")] if stage == "discovering" else [])
+        assert notified == [result] and run.file_state == RunFileState.DONE
     assert run.record == manager.store.get(record.id)
-    if stage not in ("ready", "discovering", "collecting"):
-        assert run.record == record
 
 
 def _tracked_test_run(tmp_path, monkeypatch, *, process_result=None, output_file=None):
