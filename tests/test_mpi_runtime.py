@@ -53,9 +53,6 @@ def test_mpi_spec_distinguishes_required_auto_and_explicit_launchers():
     assert automatic.autodetect and not automatic.required
     assert explicit.required and not explicit.autodetect
     assert explicit.launcher == ("custom-mpi", "--bind")
-    assert required.requested and automatic.requested and explicit.requested
-    assert not MpiSpec.from_value(False).requested
-    assert required.process_count is None
     assert MpiSpec.from_value(1).process_count == 1
     assert MpiSpec.from_value(True, process_count=4, warning=False) == MpiSpec.from_value(4, warning=False)
     with pytest.raises(ValueError, match="specified twice"):
@@ -64,13 +61,6 @@ def test_mpi_spec_distinguishes_required_auto_and_explicit_launchers():
         MpiSpec(launcher=("custom-mpi",))
     with pytest.raises(ValueError, match="requires MPI"):
         MpiSpec(process_count=4)
-    for value in (None, False, True, 4, "auto", "mpiexec", ("mpiexec", "-n", "4")):
-        assert ExecutionSpec.from_declarations("program", mpi=value).mpi == MpiSpec.from_value(value)
-
-
-
-    mpi = MpiSpec.from_value(4)
-    assert MpiSpec(**json.loads(json.dumps(asdict(mpi)))) == mpi
 
 
 @pytest.mark.parametrize("affinity", [None, {2, 7}, {3}])

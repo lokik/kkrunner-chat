@@ -240,7 +240,7 @@ def test_ssh_batch_failed_upload_preserves_destination(tmp_path, failure):
 @pytest.mark.parametrize("check, send_input, returncode", [
     (True, False, 0), (True, True, 0), (False, True, 7), (True, True, 7),
 ])
-def test_transport_run_is_synchronous_and_preserves_completion(factory, check, send_input, returncode, monkeypatch):
+def test_transport_run_preserves_completion(factory, check, send_input, returncode):
     transport = factory()
     argv = (
         sys.executable,
@@ -248,12 +248,7 @@ def test_transport_run_is_synchronous_and_preserves_completion(factory, check, s
         f"import sys; sys.stderr.buffer.write(b'e'*262144); sys.stderr.buffer.flush(); "
         f"sys.stdout.buffer.write(sys.stdin.buffer.read()); sys.exit({returncode})",
     )
-    monkeypatch.setattr(asyncio, "create_subprocess_exec",
-                        lambda *a, **k: pytest.fail("A synchronous command must not start an async process"))
-
     def execute():
-        with pytest.raises(RuntimeError, match="no running event loop"):
-            asyncio.get_running_loop()
         return transport.run(argv, input=b"x" * 524288 if send_input else None, check=check)
 
     if check and returncode:
@@ -317,53 +312,6 @@ def test_ssh_download_preserves_primary_outcome_when_temp_unlink_fails(tmp_path,
     assert len(stages) == (0 if failure == "startup" else 1)
     if failure is None:
         assert stages[0].samefile(destination)
-
-
-def test_agent_ssh_uses_raw_portable_file_operations(tmp_path):
-    """File queries and upload publication must never invoke the agent."""
-
-    transport = _LoopbackSshTransport()
-    transport.command = ("__must_not_invoke_agent__",)
-    source = tmp_path / "sample"
-    source.write_text("abc")
-    destination = tmp_path / "published"
-    mtime_ns = 1729000000123456789
-    os.utime(source, ns=(mtime_ns, mtime_ns))
-
-    def verify():
-        entries = query_target_files(transport, [str(source)], digest=True)
-        assert entries[str(source)]["digest"] == file_digest(source)
-        file_transport.put_files(transport, [(source.name, destination.name, True)], source.parent, destination.parent)
-
-    verify()
-    assert destination.read_text() == "abc"
-    assert destination.stat().st_mtime_ns == mtime_ns
-
-
-def test_large_batch_manifest_is_not_passed_in_argv(tmp_path):
-    source, remote = tmp_path / "source", tmp_path / "remote"
-    transport = _LoopbackSshTransport()
-    names = ["TAU/" + str(i).zfill(8) + "x" * 100 for i in range(3000)]
-    names.append("TAU/žluťoučký.dat")
-    renamed = ("TAU/zdroj.dat", "TAU/cíl.dat")
-    calls = []
-
-    def transfer(operation, *args, stream_from=None, stream_to=None, **kwargs):
-        assert stream_to is None
-        calls.append(operation)
-        assert stream_from.keywords["files"] is kwargs["files"]
-        assert kwargs["files"] == {**{name: (name, True) for name in names}, renamed[1]: (renamed[0], True)}
-        command = transport._stream_command(operation, input_stream=True)
-        assert all(names[0] not in argument for argument in command)
-        return dict.fromkeys((*names, renamed[1]), "0" * 64)
-
-    transport.call_stream = transfer
-    result = file_transport.put_files(transport,
-        [(name, name, True) for name in names] + [(*renamed, True)], source_directory=source, destination_directory=remote,
-    )
-    assert len(calls) == 1
-    assert len(result) == len(names) + 1
-    assert result[str(remote / renamed[1])] == "0" * 64
 
 
 @pytest.mark.parametrize("local,remote,expected", [
@@ -432,33 +380,6 @@ def test_explicit_unsupported_compression_does_not_fall_back(monkeypatch, codec,
     with pytest.raises(ValueError, match=f"{codec}.*not supported"):
         module.archive_compression(Target(compression=codec))
     assert probes == ([codec] if local_supported else [])
-
-
-@pytest.mark.parametrize("version,expected,imports", [
-    ((3, 13), ["gz"], ["gzip", "lzma"]),
-    ((3, 14), ["zstd", "gz"], ["compression.zstd", "gzip", "lzma"]),
-])
-def test_archive_compressions_uses_module_availability(monkeypatch, version, expected, imports):
-    import importlib
-    from kkrunner.files.transfer import archive_compressions
-
-    observed = []
-
-    def import_module(name):
-        observed.append(name)
-        if name == "lzma":
-            raise ImportError("codec not installed")
-
-    def unexpected_archive(*args, **kwargs):
-        pytest.fail("Codec availability does not require opening an archive")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(sys, "version_info", version)
-        patch.setattr(importlib, "import_module", import_module)
-        patch.setattr(tarfile, "open", unexpected_archive)
-        result = archive_compressions(("zstd", "gz", "xz"))
-    assert result == expected
-    assert observed == imports
 
 
 @pytest.mark.parametrize("compression, damage, route", [

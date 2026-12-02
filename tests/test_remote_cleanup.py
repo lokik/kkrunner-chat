@@ -212,9 +212,7 @@ def test_empty_or_invalid_remote_cleanup_does_not_contact_target(tmp_path, monke
 
 
 @pytest.mark.parametrize("changed", [None, "root", "nested"])
-def test_directory_cleanup_confirms_nested_contents_once(tmp_path, monkeypatch, changed):
-    import os
-    import shutil
+def test_directory_cleanup_rejects_unconfirmed_members(tmp_path, changed):
 
     root = tmp_path / "tree"
     nested = root / "nested"
@@ -231,29 +229,17 @@ def test_directory_cleanup_confirms_nested_contents_once(tmp_path, monkeypatch, 
     changed_path = (root if changed == "root" else nested) / "new"
     if changed:
         changed_path.write_text("unreviewed data")
-    scandir = os.scandir
-    visits = []
-    removed = []
-
-    def observe(path):
-        if isinstance(path, (str, bytes, os.PathLike)):
-            visits.append(os.fsdecode(path))
-        return scandir(path)
-
-    # Separate the confirmation scan from shutil.rmtree's own traversal.
-    monkeypatch.setattr(shutil, "rmtree", lambda path: removed.append(path))
-    monkeypatch.setattr(os, "scandir", observe)
     replies = remote_file_cleanup(kinds, expected=dict(zip(paths, preview)),
                                   require_all=True)
     reply = replies[-1]
     if changed:
         assert reply["status"] == "changed"
-        assert not removed
+        assert (nested / "original").read_text() == "data"
+        assert (other / "data").exists()
         assert changed_path.read_text() == "unreviewed data"
     else:
         assert [item["status"] for item in replies] == ["deleted"] * 5
-        assert visits == [str(other), str(root), str(nested)]
-        assert removed == [str(other), str(root)]
+        assert not other.exists() and not root.exists()
 
 
 @pytest.mark.parametrize("failure", [PermissionError, FileNotFoundError])

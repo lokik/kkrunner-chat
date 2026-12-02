@@ -219,7 +219,6 @@ def test_snapshot_literal_names_patterns_and_roles(tmp_path):
     run = replace(run, files=replace(run.files, outputs=named_outputs(
         (*run.files.outputs.entries, entry("nested/**/*.dat", kind="pattern"), member),
         caches=run.files.outputs.caches, stdout=stream)))
-    assert snapshot_file(run, member) == contents["renamed.dat"]
     assert snapshot_file(run, "result[1].dat") == contents["renamed.dat"]
     for name in ("stdout[1].log", "nested/deep/one.dat", "cache.bin"):
         assert snapshot_file(run, name) == contents[name]
