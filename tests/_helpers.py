@@ -340,12 +340,15 @@ async def capture_stream(operation, argument, stdout=None, stderr=None, *, start
     return terminal
 
 
-async def read_frames(source, *, inherited=False):
-    """Decode a stream or the inherited body of an already started stream."""
-    from kkrunner.remote.stream import FrameDecoder, MAX_CHUNK, STREAM_MAGIC
+def submission_pair():
+    import socket
+    return tuple(connection.detach() for connection in socket.socketpair())
+
+
+async def read_frames(source):
+    """Decode the supervisor's complete wire stream."""
+    from kkrunner.remote.stream import FrameDecoder, MAX_CHUNK
     decoder = FrameDecoder(None)
-    if inherited:
-        list(decoder.feed(STREAM_MAGIC))
     while chunk := await source.read(MAX_CHUNK):
         for kind, offset, data in decoder.feed(chunk):
             yield kind, offset, data

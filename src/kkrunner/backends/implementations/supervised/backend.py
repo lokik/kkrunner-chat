@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from kkrunner.backends.contracts import (
     Backend,
+    ObservationUnavailable,
     SubmissionNotStarted,
     decode_job_status,
 )
@@ -35,7 +36,7 @@ from kkrunner.execution import FailurePhase, MpiNotFoundWarning, RunState
 from kkrunner.files.availability import prepare_target_outputs
 from kkrunner.files.streams import select_stream_paths, validate_offsets
 from kkrunner.remote.handles import decode_handle
-from kkrunner.remote.stream import message_writer
+from kkrunner.remote.stream import FrameDecoder, MAX_CHUNK, message_writer
 from kkrunner.targets.contracts import framed_operation
 from kkrunner.support.process_identity import ProcessIdentity
 
@@ -61,35 +62,23 @@ class SupervisedBackend(Backend):
 
     @staticmethod
     def submit(request: ExecutionRequest) -> SubmissionReply:
-        """Launch a detached calculation without an initial observer."""
-        return _submit(request)
+        """Launch a detached calculation; read only its acceptance."""
+        with _launch(request, observe=False) as connection:
+            return _read_submission(connection)
 
     @staticmethod
     @framed_operation
     async def stream(request, *, write, output=True, control=None):
-        """Launch with an inherited FOLLOW connection; no later attach is needed."""
-        send = await message_writer(write)
+        """Relay the supervisor's single acceptance and observation stream."""
         try:
-            client, supervisor = socket.socketpair()
-        except OSError as exc:
+            connection = _launch(request, output=output)
+        except SubmissionNotStarted as exc:
+            send = await message_writer(write)
             await send("terminal", dict(status_reply(RunState.FAILED, failure_phase=FailurePhase.SUBMISSION,
                                                      error=str(exc)), remote_id=None))
             return
-        with client, supervisor:
-            try:
-                # The supervisor already owns a FOLLOW endpoint before the
-                # calculation can begin.
-                reply = _submit(request, initial_follower=supervisor, initial_output=output)
-            except SubmissionNotStarted as exc:
-                await send("terminal", dict(status_reply(RunState.FAILED, failure_phase=FailurePhase.SUBMISSION,
-                                                         error=str(exc)), remote_id=None))
-                return
-            await send("started", reply)
-            if reply["state"] != RunState.RUNNING.value:
-                await send("terminal", reply)
-                return
-            await relay_observation(None, None, write, connection=client,
-                                    output=output, control=control)
+        with connection:
+            await relay_observation(None, None, write, connection=connection, control=control)
 
     @staticmethod
     def status(remote_ids):
@@ -200,8 +189,8 @@ def _status(handle, remote_id) -> StatusReply:
     return status_reply(RunState.UNKNOWN, file_error=error)
 
 
-def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=True) -> SubmissionReply:
-    """Submit one process job and receive the supervisor's native reply."""
+def _launch(request: ExecutionRequest, *, observe=True, output=True):
+    """Launch once and transfer one connection to the invoking caller."""
     if os.name != "posix":
         raise SubmissionNotStarted("Managed local execution requires POSIX process groups and Unix sockets")
     from kkrunner.backends.support.process import prepare_mpi
@@ -216,7 +205,7 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
         receipt_id = uuid4().hex if submission_key is None else mailbox.receipt_id_for_submission(submission_key)
         if submission_key is not None and "\x00" in submission_key:
             raise ValueError("Invalid submission key")
-        if not request["detached"] and initial_follower is None:
+        if not request["detached"] and not observe:
             raise ValueError("Attached supervisor requires an initial observer")
         argv, use_stdin, warning = prepare_mpi(request)
         if warning is not None:
@@ -244,20 +233,18 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
         "channels": channels,
         "detached": request["detached"],
         "receipt_id": receipt_id,
+        "initial_output": observe and output,
     }
-    if initial_follower is not None:
-        worker_spec["initial_follower_fd"] = initial_follower.fileno()
-        worker_spec["initial_output"] = initial_output
     env = os.environ.copy()
     env["KKRunner_RUN_ID"] = submission_key or receipt_id
     try:
-        read_fd, write_fd = os.pipe()
+        client, supervisor = socket.socketpair()
     except OSError as exc:
         raise SubmissionNotStarted(str(exc)) from exc
 
     try:
-        try:
-            worker_spec["handshake_fd"] = write_fd
+        with supervisor:
+            worker_spec["initial_follower_fd"] = supervisor.fileno()
             env[_SPEC_ENV] = json.dumps(worker_spec, separators=(",", ":"))
             subprocess.Popen(
                 [sys.executable, "-m", "kkrunner.backends.implementations.supervised.worker"],
@@ -268,30 +255,22 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
                 env=env,
                 start_new_session=True,
                 close_fds=True,
-                pass_fds=(write_fd,) + (() if initial_follower is None else (initial_follower.fileno(),)),
+                pass_fds=(supervisor.fileno(),),
             )
-        except OSError as exc:
+    except BaseException as exc:
+        client.close()
+        if isinstance(exc, OSError):
             raise SubmissionNotStarted(str(exc)) from exc
-        finally:
-            os.close(write_fd)
+        raise
+    return client
 
-        # Popen transferred ownership. Only an explicit rejection proves
-        # non-submission; losing the reply is indeterminate.
-        if initial_follower is not None:
-            initial_follower.close()
-        with os.fdopen(read_fd, "rb", closefd=False) as response:
-            try:
-                reply = json.load(response)
-            except ValueError as exc:
-                raise RuntimeError("Missing or incomplete supervisor submission reply") from exc
-        if not isinstance(reply, dict):
-            raise RuntimeError("Invalid supervisor submission reply")
-        remote_id = reply.get("remote_id")
-        if remote_id is None and reply.get("state") == "failed" and reply.get("failure_phase") == "submission":
-            raise SubmissionNotStarted(reply.get("error") or "Supervisor rejected submission")
-        if not isinstance(remote_id, str) or not remote_id:
-            raise RuntimeError("Invalid supervisor submission identity")
-    finally:
-        os.close(read_fd)
 
-    return reply
+def _read_submission(connection):
+    """Consume only the acceptance from the shared framed protocol."""
+    decoder = FrameDecoder(None)
+    while chunk := connection.recv(MAX_CHUNK):
+        for kind, _, reply in decoder.feed(chunk):
+            if kind in ("started", "terminal"):
+                return reply
+            raise ObservationUnavailable("Output preceded supervisor acceptance")
+    raise ObservationUnavailable("Missing or incomplete supervisor submission reply")

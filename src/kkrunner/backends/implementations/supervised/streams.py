@@ -30,6 +30,15 @@ class _Connection:
     wake: asyncio.Event = field(default_factory=asyncio.Event)
     enabled: bool = True
     owner: bool = False
+    pending_id: str | None = None
+
+    def accept(self, facts):
+        """Deliver acceptance only on the originating connection."""
+        remote_id, self.pending_id = self.pending_id, None
+        try:
+            self.writer.write(encode_frame("started", dict(facts, remote_id=remote_id)))
+        except OSError:
+            self.writer.transport.abort()
 
 
 class SupervisorStreams:
@@ -130,7 +139,7 @@ class SupervisorStreams:
         connection.offsets = cursors
         connection.enabled = output
 
-    async def attach_initial(self, connection, *, owner, output=True):
+    async def attach_initial(self, connection, *, owner, output=True, remote_id=None):
         """Install the inherited connection before the calculation can launch."""
         try:
             # Before handing the socket to asyncio, detect a peer that has
@@ -145,10 +154,16 @@ class SupervisorStreams:
                 self.request_stop()
             return
         reader, writer = await asyncio.open_unix_connection(sock=connection)
-        follower = _Connection(writer, owner=owner)
+        follower = _Connection(writer, owner=owner, pending_id=remote_id)
         try:
             self._register_follower(follower, dict.fromkeys(self.channels, 0), output=output)
+            writer.write(STREAM_MAGIC)
             self._start_connection(reader, writer, connection=follower)
+            return follower
+        except OSError:
+            writer.transport.abort()
+            if owner:
+                self.request_stop()
         except BaseException:
             writer.transport.abort()
             raise
@@ -180,6 +195,8 @@ class SupervisorStreams:
         disconnect_watch = None
         try:
             if follower.offsets is None:
+                if not self._server.is_serving():
+                    return
                 raw = await reader.readline()
                 if not self._server.is_serving():
                     return
@@ -241,9 +258,10 @@ class SupervisorStreams:
                     # watcher still owns EOF detection. The ordinary high-water
                     # drain may return before close() has flushed the socket.
                     writer.transport.set_write_buffer_limits(high=0, low=0)
-                    writer.write(encode_frame(
-                        "terminal", dict(self._terminal, output_drained=follower.enabled),
-                    ))
+                    reply = dict(self._terminal, output_drained=follower.enabled)
+                    if follower.pending_id is not None:
+                        reply["remote_id"] = follower.pending_id
+                    writer.write(encode_frame("terminal", reply))
                     await writer.drain()
                     return
                 await follower.wake.wait()
@@ -282,6 +300,15 @@ class SupervisorStreams:
         if self._server is not None:
             await self._server.wait_closed()
         _close_distinct(self._spools.values())
+
+
+def reject_initial(fd, reply):
+    """Deliver rejection before an observer has been installed."""
+    with socket.socket(fileno=fd) as connection:
+        try:
+            connection.sendall(STREAM_MAGIC + encode_frame("terminal", reply))
+        except OSError:
+            pass
 
 
 async def relay_observation(path, offsets, write, *, connection=None, output=True, control=None):
