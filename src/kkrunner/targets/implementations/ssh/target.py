@@ -185,12 +185,15 @@ class SshTarget(Target):
             ) as process, ThreadPoolExecutor(max_workers=1) as executor:
                 def communicate():
                     try:
-                        return process.communicate(payload)
+                        stdout, stderr = process.communicate(payload)
                     except BaseException:
                         # Release the binary pipe if control I/O itself fails.
                         with suppress(ProcessLookupError):
                             process.kill()
                         raise
+                    if process.returncode:
+                        raise subprocess.CalledProcessError(process.returncode, command, stderr=stderr)
+                    return stdout
 
                 try:
                     child.close()
@@ -204,17 +207,11 @@ class SshTarget(Target):
                         if raw_reader.eof or (upload and isinstance(exc, (BrokenPipeError, ConnectionResetError))):
                             with suppress(OSError):
                                 stream.close()
-                            _, stderr = remote.result()
-                            if process.returncode:
-                                raise subprocess.CalledProcessError(
-                                    process.returncode, command, stderr=stderr,
-                                ) from exc
+                            remote.result()
                         if isinstance(exc, OSError):
                             raise
                         raise OSError(f"Local stream operation failed: {exc}") from exc
-                    stdout, stderr = remote.result()
-                    if process.returncode:
-                        raise subprocess.CalledProcessError(process.returncode, command, stderr=stderr)
+                    stdout = remote.result()
                     if not upload:
                         return result
                     try:
