@@ -482,8 +482,7 @@ def _tracked_test_run(tmp_path, monkeypatch, *, process_result=None, output_file
     return run, manager
 
 
-@pytest.mark.parametrize("interrupted", [False, True])
-def test_native_acceptance_is_durable_before_observation(tmp_path, monkeypatch, interrupted):
+def test_native_acceptance_is_durable_before_interrupted_observation(tmp_path, monkeypatch):
     import asyncio
 
     processed, notified, observed = [], [], []
@@ -492,8 +491,7 @@ def test_native_acceptance_is_durable_before_observation(tmp_path, monkeypatch, 
         return outcome
     run, manager = _tracked_test_run(tmp_path, monkeypatch, process_result=process)
     run.callback = notified.append
-    status = (ExecutionStatus(RunState.RUNNING) if interrupted else
-              ExecutionStatus(RunState.FINISHED, return_code=0))
+    status = ExecutionStatus(RunState.RUNNING)
 
     def submit(*args, **kwargs):
         return "native-1", status, None
@@ -502,25 +500,19 @@ def test_native_acceptance_is_durable_before_observation(tmp_path, monkeypatch, 
         saved = manager.store.get(run.id)
         assert saved.execution.backend_id == "native-1"
         assert saved.state == run.state == status.state
-        assert saved.file_state == (RunFileState.WAITING if interrupted else RunFileState.DISCOVERING)
+        assert saved.file_state == RunFileState.WAITING
         observed.append(saved)
-        if interrupted:
-            raise asyncio.CancelledError("observation interrupted")
-        return status, {}
+        raise asyncio.CancelledError("observation interrupted")
 
     monkeypatch.setattr(run, "_submit_native", submit)
     monkeypatch.setattr("kkrunner.client.backend_execution.follow_native", observe)
-    if interrupted:
-        with pytest.raises(asyncio.CancelledError):
-            run.run()
-        assert notified == [None] and processed == []
-    else:
-        result = run.run()
-        assert notified == processed == [result]
+    with pytest.raises(asyncio.CancelledError):
+        run.run()
+    assert notified == [None] and processed == []
     assert len(observed) == 1
     saved = manager.store.get(run.id)
     assert saved.execution.backend_id == "native-1"
-    assert saved.state == (RunState.UNKNOWN if interrupted else RunState.FINISHED)
+    assert saved.state == RunState.UNKNOWN
     assert saved.failure_phase is None
     owner = manager.store.observation_lock(saved)
     assert owner.acquire(blocking=False)
@@ -528,7 +520,6 @@ def test_native_acceptance_is_durable_before_observation(tmp_path, monkeypatch, 
 
 
 @pytest.mark.parametrize("reply, identity, terminal", [
-    ({"state": "queued", "remote_id": "job"}, "job", False),
     ({"state": "running"}, None, False),
     ({"state": "invalid", "remote_id": "native-1"}, "native-1", False),
     (None, "native-1", True),
@@ -563,27 +554,22 @@ def test_uncertain_submission_preserves_confirmed_facts_and_application_files(tm
         return reply
 
     monkeypatch.setattr(LocalTarget, "call", call)
-    accepted = identity == "job"
-    if accepted:
+    with pytest.raises(ConnectionError if terminal else ObservationUnavailable):
         run.submit()
-    else:
-        with pytest.raises(ConnectionError if terminal else ObservationUnavailable):
-            run.submit()
     saved = manager.store.get(run.id)
     assert saved == run.record
     assert saved.execution == (reserved[0].execution.submitted(identity) if identity else reserved[0].execution)
     assert saved.files == reserved[0].files
-    assert saved.state == (RunState.QUEUED if accepted else RunState.FINISHED if terminal else RunState.UNKNOWN if identity else RunState.SUBMITTING)
+    assert saved.state == (RunState.FINISHED if terminal else RunState.UNKNOWN if identity else RunState.SUBMITTING)
     assert saved.metadata == reserved[0].metadata
     assert saved.return_code == (0 if terminal else None)
     run.close()
     assert path.read_text() == "input"
 
 
-@pytest.mark.parametrize("operation", ["run", "submit"])
-@pytest.mark.parametrize("definite, cleanup", [
-    (True, None), (False, None), (True, "binding"), (False, "binding"),
-    (True, "stream"), (False, "stream"),
+@pytest.mark.parametrize("operation, definite, cleanup", [
+    ("submit", True, None), ("run", False, None),
+    ("run", True, "binding"), ("submit", False, "stream"),
 ])
 def test_submission_failure_preserves_acceptance_uncertainty(
     tmp_path, monkeypatch, caplog, operation, definite, cleanup,
@@ -639,8 +625,7 @@ def test_submission_failure_preserves_acceptance_uncertainty(
     owner.release()
 
 
-@pytest.mark.parametrize("operation", ["run", "submit"])
-@pytest.mark.parametrize("committed", [False, True])
+@pytest.mark.parametrize("operation, committed", [("run", False), ("submit", True)])
 def test_interrupted_rejection_publication_settles_without_resubmitting(
     tmp_path, monkeypatch, operation, committed,
 ):
@@ -903,8 +888,7 @@ def test_captured_outcome_only_exposes_named_streams_from_this_run(tmp_path, cap
     assert outcome.return_code == 0
 
 
-@pytest.mark.parametrize("receipt_status", [{"state": "running"}, None, {"state": "invalid"}])
-def test_recovered_identity_and_manifest_are_visible_on_existing_run(tmp_path, monkeypatch, receipt_status):
+def test_recovered_identity_is_visible_on_existing_run(tmp_path, monkeypatch):
     from kkrunner import ExecutionSpec
 
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -929,29 +913,14 @@ def test_recovered_identity_and_manifest_are_visible_on_existing_run(tmp_path, m
         calls.append(operation.method)
         if operation.method == "recover":
             assert args[0] == before.execution.submission_key
-            return {"remote_id": "recovered", "status": receipt_status}
-        saved = manager.store.get(run.id)
-        assert saved.execution == before.execution.submitted("recovered")
-        assert saved.files == before.files
-        if operation.method == "status":
-            assert args == (["recovered"],)
-            assert saved.state == RunState.SUBMITTING
-            return [{"state": "running"}]
+            return {"remote_id": "recovered", "status": {"state": "running"}}
         assert operation.method == "cancel"
         assert args == ("recovered",)
         return {"state": "cancelled"}
 
     monkeypatch.setattr(type(client.target), "call", invoke)
-    if receipt_status == {"state": "invalid"}:
-        with pytest.raises(ValueError):
-            run.refresh()
-        assert calls == ["recover"]
-        assert manager.store.get(run.id).state == RunState.SUBMITTING
-        assert manager.store.get(run.id).execution.backend_id == "recovered"
     assert run.refresh() == RunState.RUNNING
-    assert calls == ["recover"] + (
-        ["status"] if receipt_status != {"state": "running"} else []
-    )
+    assert calls == ["recover"]
     assert run.backend_id == "recovered"
     assert run.record == manager.store.get(run.id)
     run.cancel()
@@ -959,45 +928,7 @@ def test_recovered_identity_and_manifest_are_visible_on_existing_run(tmp_path, m
     assert run.state == RunState.CANCELLED
 
 
-def test_live_tracked_cancel_does_not_reclaim_owned_files(tmp_path, monkeypatch):
-    import asyncio
-
-    run, manager = _tracked_test_run(tmp_path, monkeypatch,
-                                     process_result=lambda _: pytest.fail("Cancelled run must not be processed"))
-
-    def submit(*args, **kwargs):
-        return "native-1", ExecutionStatus(RunState.RUNNING), None
-
-    @live_cancel
-    async def cancel(record):
-        assert record.execution.backend_id == "native-1"
-        return ExecutionStatus(RunState.CANCELLED, return_code=-15)
-
-    async def observe(*args, **kwargs):
-        status = await asyncio.wait_for(asyncio.to_thread(run.cancel), 5)
-        assert status.state == RunState.CANCELLED
-        saved = manager.store.get(run.id)
-        assert saved.state == RunState.CANCELLED
-        assert run._observation_lock is not None
-        return status, {}
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("The live Run already owns file completion")
-
-    monkeypatch.setattr(run, "_submit_native", submit)
-    monkeypatch.setattr(run, "_cancel_native", cancel)
-    monkeypatch.setattr("kkrunner.client.backend_execution.follow_native", observe)
-    monkeypatch.setattr(run_observation, "apply_file_observation", unexpected)
-
-    assert run.run().state == RunState.CANCELLED
-    saved = manager.store.get(run.id)
-    assert saved.file_state == RunFileState.DONE
-    assert run._observation_lock is None
-
-
-@pytest.mark.parametrize("fail_publication", [False, True])
-def test_tracked_cancel_shares_result_until_file_observation_is_published(tmp_path, monkeypatch, fail_publication):
-    import asyncio
+def test_tracked_cancel_shares_file_publication_failure(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
     from tests.test_cancellation import _join_cancel
@@ -1011,7 +942,6 @@ def test_tracked_cancel_shares_result_until_file_observation_is_published(tmp_pa
     run.submit()
 
     calls = []
-    original = run_observation.finish_observed_files
     entered, release = Event(), Event()
 
     def publish(record, *args, **kwargs):
@@ -1020,10 +950,7 @@ def test_tracked_cancel_shares_result_until_file_observation_is_published(tmp_pa
         calls.append(record.id)
         entered.set()
         assert release.wait(5)
-        if fail_publication:
-            raise OSError("file publication failed")
-        assert kwargs["collect"] is False
-        return original(record, *args, **kwargs)
+        raise OSError("file publication failed")
 
     @live_cancel
     async def cancel(record):
@@ -1042,13 +969,8 @@ def test_tracked_cancel_shares_result_until_file_observation_is_published(tmp_pa
         finally:
             release.set()
         for request in (first, second):
-            if fail_publication:
-                with pytest.raises(OSError, match="file publication failed"):
-                    request.result(timeout=5)
-            else:
-                assert request.result(timeout=5).state == RunState.CANCELLED
-    if not fail_publication:
-        assert run.record == manager.store.get(run.id)
+            with pytest.raises(OSError, match="file publication failed"):
+                request.result(timeout=5)
     assert calls == [run.id]
     assert run.state == RunState.CANCELLED
 

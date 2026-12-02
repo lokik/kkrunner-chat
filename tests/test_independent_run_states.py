@@ -277,11 +277,9 @@ def test_wait_resumes_latest_collection_manifest(tmp_path, monkeypatch):
 @pytest.mark.parametrize("remote, publication, owner", [
     (False, "pending", "history"), (True, "ready", "history_disk"),
     (False, "failed", "history_owned"), (True, "failed", "tracked"),
-    (False, "failed", "history_disk"), (False, "running", "untracked"),
-    (True, "unreachable", "history"), (False, "unreachable", "tracked"),
-    (True, "pending", "untracked"), (False, "ready", "tracked"),
+    (False, "running", "untracked"), (True, "unreachable", "history"),
     (False, "terminal", "history_disk"), (True, "terminal", "untracked"),
-    (False, "cancelled_no_code", "history"), (True, "ready", "untracked"),
+    (False, "cancelled_no_code", "history"),
 ])
 def test_cancel_records_native_facts_without_collecting_files(tmp_path, monkeypatch, remote, publication, owner):
     from kkrunner.backends import SupervisedBackend

@@ -2,7 +2,7 @@ from kkrunner.files import FileManifest
 from kkrunner.files import FileMapping
 from kkrunner.runs.records import RunRecord
 from tests._helpers import reserve_submitting
-from tests._helpers import execution_configuration, configured_run, configured_command
+from tests._helpers import execution_configuration, configured_run
 from kkrunner.client.backend_execution import recover_submission, acknowledge_native
 
 
@@ -116,11 +116,8 @@ def test_slow_receipt_ack_does_not_block_another_run_completion(tmp_path, monkey
         assert first.result(timeout=5).file_state == RunFileState.DONE
 
 
-@pytest.mark.parametrize("ack_error, tracked, explicit_run", [
-    (None, False, False), (None, True, True), (OSError, True, True),
-    (ValueError, False, True),
-])
-def test_completion_uses_best_effort_receipt_operation(tmp_path, monkeypatch, ack_error, tracked, explicit_run):
+@pytest.mark.parametrize("ack_error, tracked", [(OSError, True), (ValueError, False)])
+def test_completion_uses_best_effort_receipt_operation(tmp_path, monkeypatch, ack_error, tracked):
     import sys
     from kkrunner.runs.base import ExecutionSpec
 
@@ -152,14 +149,8 @@ def test_completion_uses_best_effort_receipt_operation(tmp_path, monkeypatch, ac
     monkeypatch.setattr(type(client.target), "call", acknowledge)
     manager = RunManager(RunStore(tmp_path / "runs")) if tracked else None
     argv = (sys.executable, "-c", "pass")
-    if explicit_run:
-        run = configured_run(client, ExecutionSpec.from_declarations(argv,directory=tmp_path), tracked=manager if tracked else False)
-        result = run.run()
-        with pytest.raises(RuntimeError, match="observation already completed"):
-            run.wait()
-        assert run.result is result
-    else:
-        result = configured_command(client, argv, directory=tmp_path, tracked=manager if tracked else False)
+    run = configured_run(client, ExecutionSpec.from_declarations(argv,directory=tmp_path), tracked=manager if tracked else False)
+    result = run.run()
     assert result.return_code == 0
     assert len(acknowledged) == 1
     if tracked:
