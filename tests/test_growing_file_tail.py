@@ -43,16 +43,28 @@ async def _read_files(paths, emit, completion, *, offsets=None, poll_interval=1.
         close_output_sources(sources)
 
 
-@pytest.mark.parametrize("initial", ["existing", "missing", "missing_parent", "live_only", "frozen_eof", "append_during_stat", "portable"])
+@pytest.mark.parametrize("initial", ["existing", "empty", "missing", "missing_parent", "live_only", "frozen_eof", "append_during_stat", "portable"])
 @async_test
 async def test_growing_reader_continues_from_committed_cursor(tmp_path, sources, monkeypatch, initial):
     if initial == "portable":
         monkeypatch.delattr(os, "pread", raising=False)
         initial = "existing"
     path = tmp_path / "not-created/out" if initial == "missing_parent" else tmp_path / "out"
-    if initial not in ("missing", "missing_parent"):
+    if initial == "empty":
+        path.touch()
+    elif initial not in ("missing", "missing_parent"):
         path.write_bytes(b"first")
     paths = {"out": path}
+    if initial in ("missing", "empty"):
+        limits = output_sizes(paths, sources)
+        for offset in (None, 0, 1):
+            cursor = {"out": offset}
+            if offset == 1:
+                with pytest.raises(ValueError, match="Offset is beyond the spool"):
+                    list(read_output_chunks(paths, cursor, sources, max_sizes=limits))
+            else:
+                assert list(read_output_chunks(paths, cursor, sources, max_sizes=limits)) == []
+                assert cursor == {"out": 0}
     offsets = {"out": None if initial in ("live_only", "frozen_eof") else 0}
     with output_notifications(paths) as changed:
         if initial == "append_during_stat":
@@ -77,7 +89,7 @@ async def test_growing_reader_continues_from_committed_cursor(tmp_path, sources,
         else:
             assert list(read_output_chunks(paths, offsets, sources)) == (
                 [("out", 0, b"first")] if initial == "existing" else [])
-            assert offsets == {"out": 0 if initial in ("missing", "missing_parent") else 5}
+            assert offsets == {"out": 0 if initial in ("empty", "missing", "missing_parent") else 5}
             assert list(read_output_chunks(paths, offsets, sources)) == []
             path.parent.mkdir(exist_ok=True)
             with path.open("ab") as stream:
@@ -455,19 +467,3 @@ async def test_observation_interruption_preserves_only_confirmed_completion(tmp_
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-
-
-@pytest.mark.parametrize("present", [False, True])
-@pytest.mark.parametrize("offset", [None, 0, 1])
-def test_terminal_empty_or_missing_stream_validates_cursor(tmp_path, sources, present, offset):
-    path = tmp_path / "out"
-    if present:
-        path.touch()
-    paths, offsets = {"out": path}, {"out": offset}
-    limits = output_sizes(paths, sources)
-    if offset == 1:
-        with pytest.raises(ValueError, match="Offset is beyond the spool"):
-            list(read_output_chunks(paths, offsets, sources, max_sizes=limits))
-    else:
-        assert list(read_output_chunks(paths, offsets, sources, max_sizes=limits)) == []
-        assert offsets == {"out": 0}

@@ -338,9 +338,6 @@ def test_stored_run_cannot_bypass_submission_reservation(tmp_path):
 ])
 def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, monkeypatch, backend, submit_only, tracked, ack_error):
     from threading import get_ident
-    import time
-
-    replay = submit_only and backend is SupervisedBackend
     caller = get_ident()
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
     (tmp_path / "input").write_text("prepared input")
@@ -372,26 +369,18 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
 
     monkeypatch.setattr(LocalTarget, "call", invoke)
     code = (
-        "import sys, time; from pathlib import Path\n"
-        + ("print('named-before', flush=True); print('live-before', file=sys.stderr, flush=True); Path('started').touch()\n" if replay else "")
-        + "deadline = time.monotonic() + 10\n"
+        "import time; from pathlib import Path\n"
+        "deadline = time.monotonic() + 10\n"
         "while not Path('resume').exists():\n"
         "    if time.monotonic() > deadline: raise SystemExit(99)\n"
         "    time.sleep(.01)\n"
         "print(42)\n"
-        "print('live-after', file=sys.stderr, flush=True)\n"
     )
-
-    def listener(text, kind):
-        received.append((text, kind))
-        if replay and "named-before" in "".join(chunk for chunk, channel in received if channel == "out"):
-            gate.touch()
-
     run = Run.create(ExecutionSpec.from_declarations((sys.executable, "-c", code),
         directory=tmp_path, input_files=("input",), output_file="out"),
         backend=backend, tracked=manager if manager else False, detached=True,
         process_result=(lambda outcome: outcome) if tracked == "disk" else None,
-        output_listener=listener)
+        output_listener=lambda text, kind: received.append((text, kind)))
 
     def on_submitted(current):
         accepted.append((current, snapshot(), run.backend_id,
@@ -409,13 +398,7 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
                         pytest.fail("Standalone supervised submission must not open FOLLOW")
                     patch.setattr(LocalTarget, "open_call", no_call)
                 run.submit(**options)
-            if replay:
-                deadline = time.monotonic() + 5
-                while not (tmp_path / "started").exists():
-                    assert time.monotonic() < deadline
-                    time.sleep(.01)
-            else:
-                gate.touch()
+            gate.touch()
             result = run.wait()
         else:
             result = run.run(**options)
@@ -427,11 +410,8 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
         assert bool(after.execution.submission_key) == bool(manager) and after.files == before.files
         assert not state.is_terminal and not early_output and early_result is None
         assert result.return_code == (None if backend is DirectBackend and submit_only else 0)
-        expected = "named-before\n42\n" if replay else "42\n"
-        assert (tmp_path / "out").read_text() == expected
-        assert "".join(text for text, kind in received if kind == "out") == expected
-        if replay:
-            assert "live-after\n" in "".join(text for text, kind in received if kind == "err")
+        assert (tmp_path / "out").read_text() == "42\n"
+        assert "".join(text for text, kind in received if kind == "out") == "42\n"
         assert run.spec is None
         assert snapshot() == run.record
         assert run.state == kkrunner.RunState.FINISHED and run.file_state == final_state

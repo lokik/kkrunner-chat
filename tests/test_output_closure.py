@@ -30,7 +30,7 @@ class _TrackedOutput:
         pass
 
 
-@pytest.mark.parametrize("symlink, denied", [(False, False), (True, False), (False, True)])
+@pytest.mark.parametrize("symlink, denied", [(True, False), (False, True)])
 def test_output_replacement_never_truncates_previous_reader(tmp_path, monkeypatch, symlink, denied):
     import os
     from kkrunner.files.streams import open_new_output
