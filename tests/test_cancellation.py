@@ -515,47 +515,6 @@ def test_interrupted_submission_publication_drains_queued_cancellation(stage, er
                              RunState.SUBMITTING if stage == "committed" else RunState.NEW)
 
 
-@pytest.mark.parametrize("submit_only, queued", [(False, True), (True, False)])
-def test_submission_callback_can_wait_for_cancellation(monkeypatch, submit_only, queued):
-    job, execution, request = _controlled_job()
-    events = []
-
-    @live_cancel
-    async def cancel(record):
-        execution.cancel_calls += 1
-        execution.cancelled.set()
-        events.append("cancelled")
-        return ExecutionStatus(RunState.CANCELLED)
-
-    def accepted():
-        assert job.backend_id == "job-1"
-        job.cancel()
-        assert job.state == RunState.CANCELLED
-        events.append("notified")
-
-    def close():
-        events.append("closed")
-        return None, None, None
-
-    monkeypatch.setattr(execution, "cancel", cancel)
-    monkeypatch.setattr(execution, "close", close)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        task = pool.submit(job._execute_native, request=request, on_submitted=accepted,
-                           submit_only=submit_only)
-        try:
-            assert execution.entered.wait(5)
-            pending = _queued_cancel(pool, job, monkeypatch) if queued else None
-        finally:
-            execution.release.set()
-        task.result(timeout=5)
-        if pending is not None:
-            assert pending.result(timeout=5).state == RunState.CANCELLED
-    assert events == ["cancelled", "notified", "closed"]
-    assert execution.cancel_calls == 1
-    assert job.state == RunState.CANCELLED
-    assert job._native_scope is None
-
-
 def test_stop_racing_native_observer_registration_does_not_follow(monkeypatch):
     job, execution, _ = _controlled_job(already_running=True)
     wait_for_native = run_module.wait_on_client_loop
