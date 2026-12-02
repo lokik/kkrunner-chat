@@ -221,7 +221,9 @@ async def test_cancelled_wait_does_not_retire_invocation(acceptance_wait):
         await asyncio.sleep(0)
         await asyncio.sleep(0)
         release.set()
-        assert await second == ((acceptance, None) if acceptance_wait else decode_reply(outcome))
+        assert await asyncio.wait_for(second, 1) == ((acceptance, None) if acceptance_wait else decode_reply(outcome))
+        if acceptance_wait:
+            assert await call.wait() == decode_reply(outcome)
         assert not completion.done()
         await call.close()
         await call.close()
