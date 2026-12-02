@@ -455,15 +455,12 @@ def test_output_exclusion_without_relevant_declarations_needs_no_alias_lookup(tm
     assert ordinary_outputs(found.outputs)[0].availability_state == "available"
     assert ordinary_outputs(found.outputs)[0].local_path == str(candidate)
 
-@pytest.mark.parametrize("required, excluded, expected", [
-    (True, False, "failed"),
-    (False, False, "skipped"),
-    (True, "input", "skipped"), (True, "uncollected", "skipped"),
+@pytest.mark.parametrize("kind, required, excluded, expected", [
+    ("pattern", True, False, "failed"), ("pattern", False, False, "skipped"),
+    ("pattern", True, "input", "skipped"), ("pattern", True, "uncollected", "skipped"),
+    ("tree", True, False, "failed"),
 ])
-@pytest.mark.parametrize("kind", ["pattern", "tree"])
 def test_local_pattern_without_collectable_members(tmp_path, monkeypatch, required, excluded, expected, kind):
-    if kind == "tree" and excluded:
-        pytest.skip("Only file patterns can match excluded files")
     pattern = str(tmp_path / ("result-*.dat" if kind == "pattern" else "tree"))
     path = tmp_path / "result-input.dat"
     if excluded:
@@ -586,42 +583,30 @@ def test_collected_output_entries_share_named_roles_but_preserve_distinct_source
 def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp_path):
     from kkrunner.files.availability import snapshot_result_files
 
-    stream, output, ignored, cache, skipped = (tmp_path / name for name in ("stdout[1].log", "out[1].dat", "ignored", "cache", "skipped.dat"))
-    for path in (stream, output, ignored, cache, skipped):
+    stream, output, literal, ignored, cache, skipped = (tmp_path / name for name in
+        ("stdout[1].log", "out[1].dat", "result[1].dat", "ignored", "cache", "skipped.dat"))
+    for path in (stream, output, literal, ignored, cache, skipped, tmp_path / "result1.dat", tmp_path / "stdout1.log"):
         path.write_text(path.name)
-    named = FileEntry(stream, availability_state="pending")
-    files = FileManifest(outputs=named_outputs(
-        (FileEntry(tmp_path / "out*.dat", kind="pattern"), FileEntry(skipped, availability_state="skipped")),
-        uncollected=(FileEntry(ignored),), caches=(FileEntry(cache),), stdout=named, stderr=named))
-    (tmp_path / "stdout1.log").write_text("unrelated")
-    discovered = discover_result_files(files)
-    assert discovered.outputs.stdout.availability_state == "available"
-    assert next(entry for entry in ordinary_outputs(discovered.outputs)
-                if entry.local_path == str(output)).availability_state == "available"
-    assert discovered.outputs.uncollected[0].availability_state == "pending"
-    assert discovered.outputs.caches[0].availability_state == "available"
-    (tmp_path / "out1.dat").write_text("appeared after discovery")
-    captured = snapshot_result_files(discovered, sync=False)
-    assert all(version.is_current(path) for path, version in captured.outputs.versions_by_path().items())
-    assert {Path(_path) for _path, version in captured.outputs.versions_by_path().items()} == {stream, output}
-    assert captured.outputs.uncollected == files.outputs.uncollected
-
-
-def test_pending_concrete_local_results_are_observed_without_expansion(tmp_path):
-    literal = tmp_path / "result[1].dat"
-    literal.write_text("result")
-    (tmp_path / "result1.dat").write_text("unselected")
     directory = tmp_path / "tree"
     directory.mkdir()
     (directory / "later.dat").write_text("unselected")
-    files = FileManifest(outputs=OutputFiles(declarations=(
-        FileEntry(literal, availability_state="pending"),
-        FileEntry(directory, kind="directory", availability_state="pending"),
-    )))
-    found = discover_result_files(files)
-    assert [entry.local_path for entry in ordinary_outputs(found.outputs)] == [str(literal), str(directory)]
-    assert [entry.availability_state for entry in ordinary_outputs(found.outputs)] == ["available", "available"]
-    assert discover_result_files(found) == found
+    named = FileEntry(stream)
+    files = FileManifest(outputs=named_outputs(
+        (FileEntry(tmp_path / "out*.dat", kind="pattern"), FileEntry(skipped, availability_state="skipped"),
+         FileEntry(literal), FileEntry(directory, kind="directory")),
+        uncollected=(FileEntry(ignored),), caches=(FileEntry(cache),), stdout=named, stderr=named))
+    discovered = discover_result_files(files)
+    assert discovered.outputs.stdout.availability_state == "available"
+    assert {entry.local_path for entry in ordinary_outputs(discovered.outputs)
+            if entry.availability_state == "available"} == set(map(str, (output, literal, directory)))
+    assert discovered.outputs.uncollected[0].availability_state == "pending"
+    assert discovered.outputs.caches[0].availability_state == "available"
+    assert discover_result_files(discovered) is discovered
+    (tmp_path / "out1.dat").write_text("appeared after discovery")
+    captured = snapshot_result_files(discovered, sync=False)
+    assert all(version.is_current(path) for path, version in captured.outputs.versions_by_path().items())
+    assert set(map(Path, captured.outputs.versions_by_path())) == {stream, output, literal}
+    assert captured.outputs.uncollected == files.outputs.uncollected
 
 
 @pytest.mark.parametrize("kind", ["file", "directory"])

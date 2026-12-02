@@ -1110,7 +1110,6 @@ def test_named_stream_collection_uses_the_same_content_comparison(tmp_path):
     from ._helpers import collect_fixture, file_fixture
     from tests._helpers import named_outputs, selected_outputs
     from kkrunner.files import FileEntry, FileManifest
-    from kkrunner.execution import ExecutionStatus
     from .transfer_helpers import LoopbackFileTransfer
 
     out, err, remote_out, remote_err = (tmp_path / name for name in
@@ -1123,7 +1122,7 @@ def test_named_stream_collection_uses_the_same_content_comparison(tmp_path):
         stderr=FileEntry(err, remote_err, availability_state="pending"),
         uncollected=(FileEntry(out, kind="pattern"),)), mapping=FileMapping(tmp_path, tmp_path))
     session = file_fixture(LoopbackFileTransfer(), files.with_outputs(selected_outputs(files.outputs)))
-    collect_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0))
+    collect_fixture(session)
     assert out.read_bytes() == b"same"
     assert err.read_bytes() == b"error" and err.stat().st_mtime_ns == before
     assert session.files.outputs.first_failed_file is None
