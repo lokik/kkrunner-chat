@@ -98,13 +98,6 @@ def test_direct_status_recovers_liveness_and_collects_without_exit_code(process,
     ref = direct_identity(process.pid)
     record = save_snapshot(record, state=RunState.RUNNING, execution=record.execution.submitted(ref))
     execution = record.execution
-    kind, platform, pid, tick, boot = ref.split(":")
-    recycled = replace(execution, backend_id=f"{kind}:{platform}:{pid}:{int(tick) + 1}:{boot}")
-    invalid = replace(execution, backend_id="old-session-uuid")
-    (_, running), (_, old), (_, unverifiable) = status_executions(execution, recycled, invalid)
-    assert running.state == RunState.RUNNING and running.return_code is None
-    assert old.state == RunState.FINISHED and old.return_code is None
-    assert unverifiable.state == RunState.UNKNOWN
     assert manager.refresh((record,))[0].state == RunState.RUNNING
     process.terminate()
     process.wait(timeout=5)

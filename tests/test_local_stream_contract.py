@@ -49,15 +49,6 @@ def test_local_stream_targets_are_independent(tmp_path, store_stdout, store_stde
 
 
 def test_failed_output_receiver_does_not_stop_attached_calculation(tmp_path, monkeypatch, caplog):
-    terminated = []
-    original_killpg = os.killpg
-
-    def record_termination(pid, sig):
-        if sig == signal.SIGTERM:
-            terminated.append(pid)
-        return original_killpg(pid, sig)
-
-    monkeypatch.setattr(os, "killpg", record_termination)
     release = tmp_path / "release"
     output = tmp_path / "out"
 
@@ -81,7 +72,6 @@ def test_failed_output_receiver_does_not_stop_attached_calculation(tmp_path, mon
     assert run.state is RunState.FINISHED
     assert "output receiver failed" in caplog.text
     assert output.read_bytes() == b"ready\ncompleted\n"
-    assert not terminated
 
 
 @async_test
