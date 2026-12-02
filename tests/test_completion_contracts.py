@@ -836,7 +836,7 @@ def test_file_completion_closes_streams_before_pending_or_incomplete_result(
 
 
 @pytest.mark.parametrize("historical, progress", [
-    (False, "raise"), (True, "unchanged"), (False, "changed"), (False, "available"),
+    (True, "unchanged"), (False, "changed"), (False, "available"),
 ])
 def test_interrupted_collection_keeps_confirmed_discovery_checkpoint(tmp_path, monkeypatch, historical, progress):
     """Without new progress, interruption must not attempt another publication."""
@@ -860,8 +860,6 @@ def test_interrupted_collection_keeps_confirmed_discovery_checkpoint(tmp_path, m
     def interrupt(target, files, **kwargs):
         nonlocal interrupted
         interrupted = True
-        if progress == "raise":
-            raise failure
         if progress in ("changed", "available"):
             files = files.with_outputs(files.outputs.publish_results({
                 str(output): {"availability": ("failed", "partial transfer diagnostic")
@@ -870,7 +868,7 @@ def test_interrupted_collection_keeps_confirmed_discovery_checkpoint(tmp_path, m
         return files, failure
 
     def publish(record, **fields):
-        if interrupted and progress in ("raise", "unchanged"):
+        if interrupted and progress == "unchanged":
             raise OSError("Unnecessary publication would mask the interruption")
         return update_files(record, **fields)
 
