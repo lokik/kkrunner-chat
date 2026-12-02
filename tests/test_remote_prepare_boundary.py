@@ -28,7 +28,7 @@ from kkrunner.files import transport as file_transport
 @pytest.mark.parametrize("method, remote", [("submit", False), ("run", True)])
 def test_rejected_preflight_preserves_error_without_observation(tmp_path, monkeypatch, method, remote):
     """The namespace and original preflight failure survive without an observer."""
-    failure = SubmissionNotStarted("preflight refused")
+    failure = OSError("preflight refused")
     client = execution_configuration("kkrunner", target=SshTarget("cluster") if remote else None)
     spec = ExecutionSpec.from_declarations(("ignored",), directory=tmp_path, output_file="out",
                     mapping=FileMapping(local_root=tmp_path, remote_root="/remote"))
@@ -49,7 +49,7 @@ def test_rejected_preflight_preserves_error_without_observation(tmp_path, monkey
     monkeypatch.setattr(file_session_module, "prepare_submission", rejected)
     monkeypatch.setattr(run, "_submit_native", unexpected_submit)
     monkeypatch.setattr(run, "_execute_native", unexpected_submit)
-    with pytest.raises(SubmissionNotStarted, match="preflight refused") as caught:
+    with pytest.raises(OSError, match="preflight refused") as caught:
         getattr(run, method)()
     assert caught.value is failure
     assert run.backend_id is None
@@ -315,7 +315,7 @@ def test_submission_keeps_original_canonical_local_root(tmp_path, monkeypatch):
 
     monkeypatch.setattr(SshTarget, "run", unexpected)
     monkeypatch.setattr(run, "_submit_native", unexpected_submit)
-    with pytest.raises(SubmissionNotStarted, match="outside mapped root"):
+    with pytest.raises(ValueError, match="outside mapped root"):
         run.submit()
     assert run.spec is None
 

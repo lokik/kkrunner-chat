@@ -364,16 +364,11 @@ class Run:
 
             if self.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled before submission")
-            try:
-                if not self._record.execution.target.is_local:
-                    # Remote producers never borrow client output handles.
-                    closing, handles = handles, ()
-                    if closing:
-                        _close_distinct(closing)
-            except SubmissionNotStarted:
-                raise
-            except Exception as exc:
-                raise SubmissionNotStarted(str(exc)) from exc
+            if not self._record.execution.target.is_local:
+                # Remote producers never borrow client output handles.
+                closing, handles = handles, ()
+                if closing:
+                    _close_distinct(closing)
             if validate_inputs is not None:
                 validate_inputs(self._record.files)
 
@@ -412,15 +407,10 @@ class Run:
         from kkrunner.client.file_session import map_submission
 
         record = self._record
-        try:
-            directory, files = map_submission(
-                record.execution.target, record.files, record.execution.directory,
-                self._spec.mapping, self._submission_root,
-            )
-        except Exception as exc:
-            if isinstance(exc, SubmissionNotStarted) or record.execution.target.is_local:
-                raise
-            raise SubmissionNotStarted(str(exc)) from exc
+        directory, files = map_submission(
+            record.execution.target, record.files, record.execution.directory,
+            self._spec.mapping, self._submission_root,
+        )
 
         with self._lock:
             record = self._record

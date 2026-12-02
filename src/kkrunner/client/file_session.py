@@ -24,7 +24,6 @@ from kkrunner.files.availability import materialize_inputs, observe_members
 from kkrunner.files.queries import ensure_directories, observe_file_contents
 from kkrunner.files.fingerprints import FileFingerprint
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
-from kkrunner.runs.base import SubmissionNotStarted
 from kkrunner.targets.contracts import Operation
 
 
@@ -272,34 +271,27 @@ def prepare_submission(record, *, spec, sync=True, digest_inputs=True):
     # The caller has reserved the paths and owns the output handles.
     if manifest.mapping is not None:
         manifest.mapping.check_local_root()
-    try:
-        if not endpoint.is_local and (directory.remote is None or manifest.mapping is None):
-            raise ValueError("Submission requires a committed file mapping")
-        if endpoint.is_local:
-            if not execution.backend.implementation.accepts_local_io:
-                spec.require_named_files()
-        elif (manifest.outputs.stdout is not None and manifest.outputs.stderr is not None
-                and manifest.outputs.stdout.local_path == manifest.outputs.stderr.local_path):
-            raise ValueError("Remote stdout and stderr must have distinct output files")
-        _flush_declared_handles(spec)
-        if not endpoint.is_local:
-            endpoint.run(("mkdir", "-p", "--", directory.target))
+    if not endpoint.is_local and (directory.remote is None or manifest.mapping is None):
+        raise ValueError("Submission requires a committed file mapping")
+    if endpoint.is_local:
+        if not execution.backend.implementation.accepts_local_io:
+            spec.require_named_files()
+    elif (manifest.outputs.stdout is not None and manifest.outputs.stderr is not None
+            and manifest.outputs.stdout.local_path == manifest.outputs.stderr.local_path):
+        raise ValueError("Remote stdout and stderr must have distinct output files")
+    _flush_declared_handles(spec)
+    if not endpoint.is_local:
+        endpoint.run(("mkdir", "-p", "--", directory.target))
 
-        plan, input_targets = materialize_inputs(
-            manifest, remote_target=None if endpoint.is_local else endpoint,
-            separate=file_transport.requires_file_transfer(endpoint, shared_filesystem=manifest.shared_filesystem),
-        )
-        captured = _stage_inputs(
-            endpoint, manifest, plan, input_targets,
-            sync=sync, digest_inputs=digest_inputs,
-        )
-        return spec.to_request(record, selected=plan), captured
-    except Exception as exc:
-        # Preserve local validation errors; remote preparation reports
-        # failure before a native calculation has been launched.
-        if endpoint.is_local and not isinstance(exc, OSError):
-            raise
-        raise SubmissionNotStarted(str(exc)) from exc
+    plan, input_targets = materialize_inputs(
+        manifest, remote_target=None if endpoint.is_local else endpoint,
+        separate=file_transport.requires_file_transfer(endpoint, shared_filesystem=manifest.shared_filesystem),
+    )
+    captured = _stage_inputs(
+        endpoint, manifest, plan, input_targets,
+        sync=sync, digest_inputs=digest_inputs,
+    )
+    return spec.to_request(record, selected=plan), captured
 
 
 def validate_collection(target, files):

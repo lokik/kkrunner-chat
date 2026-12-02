@@ -192,8 +192,7 @@ def test_submission_requires_committed_mapping(tmp_path):
     files = FileManifest(outputs=OutputFiles(
         declarations=(FileEntry(tmp_path / "out", "/remote/out"),), stdout_index=0,
     ))
-    from kkrunner.runs.base import SubmissionNotStarted
-    with pytest.raises(SubmissionNotStarted, match="committed file mapping"):
+    with pytest.raises(ValueError, match="committed file mapping"):
         prepare_submission(RunRecord.new(directory=tmp_path, target=target, files=files),
                            spec=ExecutionSpec.from_declarations(("unused",), directory=tmp_path))
 
