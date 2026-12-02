@@ -63,6 +63,16 @@ def test_repository_validates_parent_and_persists_declared_schema(tmp_path):
         repository.create("Orphan", parent_id="123456781234123412341234567890ab")
     with pytest.raises(ValueError, match="Invalid project UUID"):
         repository.create("Invalid", parent_id="../outside")
+    renamed = child.modify(name="Renamed")
+    assert (renamed.parent_id, renamed.directory, renamed.generation) == (child.parent_id, child.directory, child.generation)
+    cleared = child.modify(parent_id=None, directory=None)
+    assert cleared.parent_id is cleared.directory is None and cleared.name == child.name
+    assert child.modify(directory="  ").directory is None
+    for changes, error, message in (({"name": " "}, ValueError, "name"),
+                                    ({"parent_id": child.id}, ValueError, "own parent"),
+                                    ({"directory": 123}, TypeError, "directory")):
+        with pytest.raises(error, match=message):
+            child.modify(**changes)
     saved = repository.save(parent.modify(name="Renamed", directory=None))
     assert set(repository.projects()) == {saved, child}
     records = {path.stem: json.loads(path.read_text()) for path in repository.directory.glob("*.json")}
@@ -93,25 +103,6 @@ def test_repository_lock_serializes_generation_check_and_write(tmp_path):
     assert process.exitcode == 0
     assert finished.is_set()
     assert repository.project(project.id).name == "Worker"
-
-
-def test_modify_omitted_fields_are_preserved_and_none_clears_optional_fields(tmp_path):
-    project = Project(id=CHILD, generation=4, name="Child", parent_id=ROOT_A, directory=tmp_path / "work")
-    with pytest.raises(ValueError, match="name"):
-        project.modify(name=" ")
-    with pytest.raises(ValueError, match="own parent"):
-        project.modify(parent_id=project.id)
-    renamed = project.modify(name="Renamed")
-    assert (renamed.parent_id, renamed.directory, renamed.generation) == (ROOT_A, project.directory, project.generation)
-    cleared = project.modify(parent_id=None, directory=None)
-    assert cleared.name == "Child"
-    assert cleared.parent_id is None
-    assert cleared.directory is None
-    assert cleared.generation == project.generation
-    assert (project.parent_id, project.directory) == (ROOT_A, str(tmp_path / "work"))
-    assert project.modify(directory="  ").directory is None
-    with pytest.raises(TypeError, match="directory"):
-        project.modify(directory=123)
 
 
 def test_empty_repository_listing_does_not_create_directory(tmp_path):

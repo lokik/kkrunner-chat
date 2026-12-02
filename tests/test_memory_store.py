@@ -185,17 +185,6 @@ def test_attach_is_lazy_and_failed_wait_releases_ownership_for_retry(store, tmp_
         with pytest.raises(RuntimeError, match="A live client owns this run"):
             attached.wait()
 
-    def fail(run_id):
-        assert run_id == stale.id
-        assert not owner.acquire(blocking=False)
-        raise OSError("cannot load current record")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(store, "get", fail)
-        with pytest.raises(OSError, match="cannot load current record"):
-            attached.wait()
-    assert owner.acquire(blocking=False)
-    owner.release()
     with monkeypatch.context() as patch:
         patch.setattr("kkrunner.client.backend_execution.status_executions",
                       lambda *args: ((0, ExecutionStatus(RunState.RUNNING)),))

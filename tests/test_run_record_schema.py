@@ -73,19 +73,6 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     assert loaded.execution.backend.implementation is backend.implementation
 
 
-def test_failed_declarations_round_trip_as_diagnostics(tmp_path):
-    declaration = FileEntry(tmp_path / "*.out", kind="pattern",
-                            availability_state="failed", availability_message="not created")
-    manifest = FileManifest(outputs=OutputFiles(failed_declarations=(declaration,)))
-    from dataclasses import asdict
-    restored = FileManifest.from_dict(json.loads(json.dumps(asdict(manifest))))
-    assert restored == manifest
-    assert restored.outputs.failed_declarations == (declaration,)
-    assert restored.outputs.first_failed_file is restored.outputs.failed_declarations[0]
-    assert not tuple(restored.namespace_entries())
-
-
-
 def test_new_record_date_and_explicit_id_validation(tmp_path, monkeypatch):
     from kkrunner.runs import records
 
@@ -152,12 +139,17 @@ def test_output_and_cache_membership_round_trip_together(tmp_path, empty):
     cache = FileEntry(tmp_path / "cache", "/remote/cache")
     baselines = ((cache.remote_path, FileFingerprint(1, 2, 3, 4, 5, 6)),)
     stream = FileEntry(tmp_path / "combined.log", "/remote/combined.log")
-    declared = FileManifest(outputs=OutputFiles(declarations=())) if empty else FileManifest(
+    diagnostic = FileEntry(tmp_path / "*.out", kind="pattern",
+                           availability_state="failed", availability_message="not created")
+    declared = FileManifest(outputs=OutputFiles(declarations=(), failed_declarations=(diagnostic,))) if empty else FileManifest(
         outputs=named_outputs((output,), (cache,), stdout=stream, stderr=stream, cache_baselines=baselines))
     if empty:
         frozen = declared.with_outputs(selected_outputs(declared.outputs))
         for files in (declared, frozen, replace(frozen, outputs=replace(frozen.outputs, captured_at="captured"))):
-            assert FileManifest.from_dict(json.loads(json.dumps(asdict(files)))) == files
+            restored = FileManifest.from_dict(json.loads(json.dumps(asdict(files))))
+            assert restored == files
+            assert not tuple(restored.namespace_entries())
+        assert FileManifest.from_dict(json.loads(json.dumps(asdict(declared)))).outputs.first_failed_file == diagnostic
         return
     data = asdict(declared)
     assert data["outputs"]["stdout_index"] == data["outputs"]["stderr_index"] == 0
