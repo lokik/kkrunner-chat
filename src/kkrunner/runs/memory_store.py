@@ -72,6 +72,10 @@ class MemoryRunStore:
         with self._lock:
             return tuple(record for record in self._records.values() if record.is_active)
 
+    def iter_records(self, *, on_error=None):
+        with self._lock:
+            return tuple(self._records.values())
+
     def runs(self, *, active=None, limit=None, newest=False, on_error=None):
         if limit is not None and limit < 0:
             raise ValueError("limit must be non-negative")

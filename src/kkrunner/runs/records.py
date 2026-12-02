@@ -736,55 +736,46 @@ class RunStore:
         return (record for record in self._records_in_directory(self._active_directory, on_error=on_error)
                 if record.is_active)
 
-    def runs(self, *, active=None, limit=None, newest=False, on_error=None):
-        """List run history.
+    def iter_records(self, *, on_error=None):
+        """Enumerate history without ordering individual records."""
+        for entries in self._history_batches(on_error=on_error):
+            yield from entries
 
-        Strict by default: an invalid record raises CorruptRunRecord. History
-        viewers may supply on_error(exception) to report unreadable records
-        without changing their files. Reservation checks report them as blockers.
-        """
+    def _history_batches(self, *, newest=False, on_error=None):
+        # Merge active and dated snapshots, including interrupted moves.
+        by_day = {}
+        for record in self._records_in_directory(self._active_directory, on_error=on_error):
+            by_day.setdefault(_run_day(record.id), {})[record.id] = record
+        days = {day.name for day in self._day_directories()}
+        for name in sorted(days | by_day.keys(), reverse=newest):
+            entries = by_day.pop(name, {})
+            for record in self._records_in_directory(self.directory / name, on_error=on_error):
+                if record.id in entries:
+                    # Re-read a concurrently moving identity before selection.
+                    try:
+                        record = self.get(record.id)
+                    except (FileNotFoundError, CorruptRunRecord) as exc:
+                        del entries[record.id]
+                        if isinstance(exc, CorruptRunRecord):
+                            if on_error is None:
+                                raise
+                            on_error(exc)
+                        continue
+                entries[record.id] = record
+            yield entries.values()
+
+    def runs(self, *, active=None, limit=None, newest=False, on_error=None):
+        """List ordered history; corrupt records raise unless on_error is provided."""
         if limit is not None and limit < 0:
             raise ValueError("limit must be non-negative")
         if limit == 0:
             return ()
-
         if active is True:
             return select_history(self.active_records(on_error=on_error), limit=limit, newest=newest)
-
-        # Terminal entries can remain in active/ after an interrupted move.
-        # Merge both namespaces by creation date, retaining the existing
-        # limit optimization for dated history.
-        by_day = {}
-        for record in self._records_in_directory(
-            self._active_directory, on_error=on_error,
-        ):
-            by_day.setdefault(_run_day(record.id), {})[record.id] = record
-        days = {day.name: day for day in self._day_directories()}
         records = []
-        for name in sorted(days.keys() | by_day.keys(), reverse=newest):
-            entries = by_day.pop(name, {})
-            if name in days:
-                for record in self._records_in_directory(
-                    days[name], on_error=on_error,
-                ):
-                    if record.id not in entries:
-                        entries[record.id] = record
-                        continue
-                    # The active snapshot preceded the dated snapshot.
-                    # Resolve a moving record before applying the state
-                    # filter or returning it, not after discarding its
-                    # second (potentially terminal) observation.
-                    try:
-                        entries[record.id] = self.get(record.id)
-                    except FileNotFoundError:
-                        del entries[record.id]
-                    except CorruptRunRecord as exc:
-                        if on_error is None:
-                            raise
-                        del entries[record.id]
-                        on_error(exc)
+        for entries in self._history_batches(newest=newest, on_error=on_error):
             remaining = None if limit is None else limit - len(records)
-            records.extend(select_history(entries.values(), active=active, limit=remaining, newest=newest))
+            records.extend(select_history(entries, active=active, limit=remaining, newest=newest))
             if limit is not None and len(records) >= limit:
                 break
         return tuple(records)
