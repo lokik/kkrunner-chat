@@ -191,7 +191,7 @@ def local_execution_request(spec):
     directory = WorkingDirectory(spec.directory)
     files = spec.files
     spec.require_named_files()
-    plan, _ = materialize_inputs(files)
+    plan, _, _ = materialize_inputs(files)
     return project_request(spec, directory, files, selected=plan)
 
 
@@ -217,7 +217,7 @@ def discover_fixture(fixture, status):
 
     from kkrunner.execution import RunState
 
-    fixture.files, error = discover_results(
+    fixture.files, error, _ = discover_results(
         fixture.target, fixture.files, require_outputs=status.state == RunState.FINISHED and status.return_code == 0,
     )
     if error is not None:
@@ -287,7 +287,8 @@ def capture_output_fixture(files, *, require_outputs=True):
     """Build a historical output checkpoint from the actual discovery/capture phases."""
     from kkrunner.files.availability import discover_result_files, snapshot_result_files
 
-    return snapshot_result_files(discover_result_files(files, require_outputs=require_outputs), sync=False)
+    files, observed = discover_result_files(files, require_outputs=require_outputs)
+    return snapshot_result_files(files, sync=False, observed=observed)
 
 
 async def follow_backend(backend, identity, stdout, stderr, **options):

@@ -147,7 +147,7 @@ def _stage_regular_inputs(endpoint, manifest, plan, digests):
                        if digest is not None)
 
 
-def _stage_inputs(endpoint, manifest, plan, input_targets, *, sync, digest_inputs=True):
+def _stage_inputs(endpoint, manifest, plan, input_targets, *, sync, digest_inputs=True, observed=None):
     """Stage concrete paths and capture the resulting input identities."""
     outputs = manifest.outputs
     if not file_transport.requires_file_transfer(endpoint, shared_filesystem=manifest.shared_filesystem):
@@ -155,7 +155,7 @@ def _stage_inputs(endpoint, manifest, plan, input_targets, *, sync, digest_input
 
         versions = capture_members(
             (entry for target, entry in plan.items() if target in input_targets),
-            sync=sync, digest_regular_files=digest_inputs,
+            sync=sync, digest_regular_files=digest_inputs, observed=observed,
             root=manifest.mapping.local_root if manifest.mapping is not None else None,
         )
         selected = ((entry, versions.get(entry.local_path))
@@ -260,13 +260,13 @@ def prepare_submission(record, *, spec, sync=True, digest_inputs=True):
     if not endpoint.is_local:
         endpoint.run(("mkdir", "-p", "--", directory.target))
 
-    plan, input_targets = materialize_inputs(
+    plan, input_targets, observed = materialize_inputs(
         manifest, remote_target=None if endpoint.is_local else endpoint,
         separate=file_transport.requires_file_transfer(endpoint, shared_filesystem=manifest.shared_filesystem),
     )
     captured = _stage_inputs(
         endpoint, manifest, plan, input_targets,
-        sync=sync, digest_inputs=digest_inputs,
+        sync=sync, digest_inputs=digest_inputs, observed=observed,
     )
     return spec.to_request(record, selected=plan), captured
 
@@ -440,16 +440,16 @@ def discover_results(target, files, *, require_outputs, local_stream_decision=No
                 path: {"availability": local_stream_decision} for path in files.outputs.stream_paths()
                 if path is not None
             }))
-        files = discover_result_files(files, remote_target=target if remote else None,
+        files, observed = discover_result_files(files, remote_target=target if remote else None,
                                       require_outputs=required)
         if failure := files.outputs.first_failed_file:
             raise FileNotFoundError(failure.availability_message or "File discovery failed")
     except Exception as exc:
-        return files.with_outputs(files.outputs.publish_results(pending=("failed", str(exc)))), exc
-    return files, None
+        return files.with_outputs(files.outputs.publish_results(pending=("failed", str(exc)))), exc, None
+    return files, None, observed
 
 
-def collect_results(target, files, *, sync=True, digest_regular_files=True):
+def collect_results(target, files, *, sync=True, digest_regular_files=True, observed=None):
     """Collect the materialized membership; execution status is irrelevant."""
     if files.outputs.captured_at is not None:
         raise RuntimeError("File finalization requires uncaptured output")
@@ -465,7 +465,7 @@ def collect_results(target, files, *, sync=True, digest_regular_files=True):
                 return files, error
         from kkrunner.files.availability import snapshot_result_files
 
-        return snapshot_result_files(files, sync=sync, digest_regular_files=digest_regular_files), None
+        return snapshot_result_files(files, sync=sync, digest_regular_files=digest_regular_files, observed=observed), None
     except Exception as exc:
         return files.with_outputs(files.outputs.publish_results(pending=("failed", str(exc)))), exc
     except BaseException as exc:

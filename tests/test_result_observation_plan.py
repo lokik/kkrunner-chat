@@ -286,7 +286,7 @@ def test_input_materialization_combines_member_requiredness(tmp_path, policy, ex
     mapping = FileMapping(local, remote)
     files = FileManifest(input_declarations=declarations, mapping=mapping, input_sync=policy)
     session = file_fixture(_OperationLoopbackTransport(), files)
-    plan, inputs = materialize_inputs(files, remote_target=session.target, separate=True)
+    plan, inputs, _ = materialize_inputs(files, remote_target=session.target, separate=True)
 
     assert set(plan) == inputs == {str(remote / "tree"), str(remote / "tree" / "common"),
                                    str(remote / "tree" / "remote-only")}
@@ -312,7 +312,7 @@ def test_input_pattern_uses_recorded_target_namespace(tmp_path):
     )
     files = FileManifest(input_declarations=declarations, mapping=FileMapping(local, remote))
     session = file_fixture(SshTarget("cluster"), files)
-    plan, inputs = materialize_inputs(files, remote_target=session.target, separate=True)
+    plan, inputs, _ = materialize_inputs(files, remote_target=session.target, separate=True)
     target = str(remote / member.name)
     assert list(plan) == [target]
     assert inputs == {target}

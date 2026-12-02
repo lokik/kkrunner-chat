@@ -12,7 +12,7 @@ import pytest
 from ._helpers import save_snapshot
 
 from kkrunner.execution import ExecutionStatus
-import kkrunner.files.availability as run_files_module
+from kkrunner.files import queries, versions
 import kkrunner.runs.records as records_module
 import kkrunner.support.durability as durability
 from kkrunner.targets import LocalTarget
@@ -202,8 +202,13 @@ def test_run_syncs_file_provenance_only_for_durable_history(tmp_path, monkeypatc
     output = tmp_path / "output.txt"
     source.write_text("input")
     events = []
-    monkeypatch.setattr(run_files_module, "sync_file_data",
-                        lambda path, fingerprint: events.append(("sync", Path(path))))
+    observe = versions.observe_file_contents
+    def observe_and_sync(path, *args, **kwargs):
+        result = observe(path, *args, **kwargs)
+        if kwargs.get("sync"):
+            events.append(("sync", Path(path)))
+        return result
+    monkeypatch.setattr(versions, "observe_file_contents", observe_and_sync)
     manager = {
         "untracked": False,
         "memory": RunManager(MemoryRunStore()),
@@ -283,15 +288,14 @@ def test_capture_synchronizes_only_the_verified_file(tmp_path, monkeypatch, when
         os.mkfifo(replacement)
     else:
         replacement.write_bytes(b"published")
-    real_sync = run_files_module.sync_file_data
+    open_file = queries.open_regular_file
     real_fsync = os.fsync
     synced = []
 
-    def synchronize(path, fingerprint):
-        assert fingerprint == previous.fingerprint
+    def synchronize(path, **kwargs):
         if when in ("before", "fifo"):
             replacement.replace(path)
-        real_sync(path, fingerprint)
+        return open_file(path, **kwargs)
 
     def fsync(fd):
         synced.append(fd)
@@ -299,7 +303,7 @@ def test_capture_synchronizes_only_the_verified_file(tmp_path, monkeypatch, when
         if when == "during":
             replacement.replace(path)
 
-    monkeypatch.setattr(run_files_module, "sync_file_data", synchronize)
+    monkeypatch.setattr(queries, "open_regular_file", synchronize)
     monkeypatch.setattr(os, "fsync", fsync)
     entry = FileEntry(path, version=previous, availability_state="available")
     with pytest.raises((OSError, ValueError), match="changed|regular file"):
