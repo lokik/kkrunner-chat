@@ -39,7 +39,8 @@ def acknowledge_receipt(record):
 def _historical_files(files, *, include_outputs=True):
     """Select literal restoration requests and their recorded content evidence."""
     captured = files.outputs.captured_at is not None
-    paths, versions = {}, {}
+    restore_captured = captured and include_outputs
+    paths, versions = {}, files.outputs.versions_by_path()
     result_paths, existing, directories = set(), set(), {}
 
     for entry in files.input_members:
@@ -51,26 +52,23 @@ def _historical_files(files, *, include_outputs=True):
                      for entry in files.inputs if entry.kind == "file" and entry.local_path is not None)
 
     outputs = (entry for entry in files.outputs.entries if entry.local_path is not None)
-    if captured and include_outputs:
+    if restore_captured:
         # Keep inputs in their original positions; append outputs in path order.
         outputs = sorted(outputs, key=lambda entry: Path(entry.local_path))
     for entry in outputs:
         path = entry.local_path
-        if entry.version is not None:
-            versions[path] = entry.version
         unconfirmed = entry.availability_state in ("pending", "failed")
-        if entry.kind == "directory" and captured and include_outputs:
-            if unconfirmed or (entry.availability_state == "available"
-                               and directory_state(path) is FileState.MISSING):
-                directories[path] = None
-            continue
-        if entry.kind != "file":
-            continue
-        result_paths.add(path)
-        if include_outputs and (not captured or entry.version is not None):
-            paths[path] = entry.remote_path, not captured
-        if captured and include_outputs and unconfirmed:
-            existing.add(path)
+        if entry.kind == "file":
+            result_paths.add(path)
+            if include_outputs and (not captured or entry.version is not None):
+                paths[path] = entry.remote_path, not captured
+            if (restore_captured and unconfirmed
+                    and (version := versions.get(path)) is not None and version.digest is not None):
+                existing.add(path)
+        elif entry.kind == "directory" and restore_captured and (
+                unconfirmed or entry.availability_state == "available"
+                and directory_state(path) is FileState.MISSING):
+            directories[path] = None
 
     missing = {}
     for path, (remote, declared) in paths.items():
@@ -83,7 +81,7 @@ def _historical_files(files, *, include_outputs=True):
             if declared and not stat.S_ISREG(info.st_mode):
                 missing[path] = remote
 
-    existing = {p for p in existing if p not in missing and (v := versions.get(p)) is not None and v.digest is not None}
+    existing.difference_update(missing)
     result_paths.update(entry.local_path for entry in files.outputs.caches if entry.kind == "file")
     result_paths.update(directories)
     return missing, versions, result_paths, existing, directories
