@@ -64,8 +64,7 @@ def _observe_file_pairs(target, pairs, *, local_observe=None, digest_paths=()):
 
 def _compare_file_pair(local, remote, info):
     """Return presence on both hosts and a local version only for verified equality."""
-    remote_exists = (remote is not None and remote["status"] == "ok"
-                     and stat.S_ISREG(remote["fingerprint"].mode))
+    remote_exists = remote["status"] == "ok" and stat.S_ISREG(remote["fingerprint"].mode)
     if info is None or not remote_exists:
         return info is not None, remote_exists, None
     if not stat.S_ISREG(info.st_mode):
@@ -109,8 +108,7 @@ def map_submission(target, files, directory, mapping, local_root):
 def _stage_regular_inputs(endpoint, manifest, plan, digests):
     """Stage resolved regular files and remove absent optional members from the plan."""
     policy = manifest.input_sync
-    uploads = []
-    candidates = {}
+    uploads, candidates = [], []
     for target, entry in plan.items():
         if entry.kind != "file":
             continue
@@ -120,21 +118,20 @@ def _stage_regular_inputs(endpoint, manifest, plan, digests):
                 continue
             if not entry.optional:
                 raise FileNotFoundError(f"Local input file does not exist: {entry.local_path}")
-        candidates[target] = entry
+        candidates.append((entry.local_path, target))
 
     observed, local_info = _observe_file_pairs(
-        endpoint, ((entry.local_path, path) for path, entry in candidates.items()),
+        endpoint, candidates,
         local_observe=partial(_local_stat, regular_only=True) if policy == FileSyncPolicy.CHANGED else None,
         digest_paths=digests,
     )
-    for target, entry in candidates.items():
-        source = entry.local_path
-        remote = observed.get(target)
+    for source, target in candidates:
+        remote = observed[target]
         local_exists, remote_exists, match = _compare_file_pair(source, remote, local_info.get(source))
         if policy == FileSyncPolicy.MISSING and not remote_exists:
             local_exists = _local_stat(source, regular_only=True) is not None
         if not local_exists and not remote_exists:
-            if not entry.optional:
+            if not plan[target].optional:
                 raise FileNotFoundError(f"Input file exists neither locally nor remotely: {source}")
             del plan[target]
             digests.pop(target, None)
@@ -149,7 +146,7 @@ def _stage_regular_inputs(endpoint, manifest, plan, digests):
         received = file_transport.put_files(
             endpoint,
             ((os.path.realpath(source), target, target in digests) for source, target in uploads),
-            source_directory=Path(manifest.mapping.local_root),
+            source_directory=manifest.mapping.local_root,
             destination_directory=manifest.mapping.remote_root,
             overwrite=policy != FileSyncPolicy.MISSING,
         )
