@@ -106,6 +106,7 @@ def test_file_decoder_rejects_invalid_names_and_roles(field, name):
 @pytest.mark.parametrize("role, error", [
     ("captured_at", "Final capture requires materialized outputs"),
     ("members", "concrete"), ("caches", "concrete"), ("input_members", "require literal"),
+    ("duplicate-output", "Duplicate recorded result member"), ("duplicate-cache", "Duplicate recorded result member"),
 ])
 def test_decoder_rejects_inconsistent_membership(tmp_path, role, error):
     from dataclasses import asdict
@@ -119,7 +120,11 @@ def test_decoder_rejects_inconsistent_membership(tmp_path, role, error):
         data[role] = [entry]
     else:
         data["outputs"]["declarations"] = None
-        data["outputs"][role] = [entry]
+        if role.startswith("duplicate-"):
+            entry = asdict(FileEntry(tmp_path / "out", "/remote/out"))
+            data["outputs"]["members"] = [entry]
+            role = "members" if role == "duplicate-output" else "caches"
+        data["outputs"][role] = [*data["outputs"][role], entry]
     with pytest.raises(ValueError, match=error):
         FileManifest.from_dict(data)
 

@@ -430,10 +430,8 @@ def capture_members(entries, *, sync, digest_regular_files=True, root=None, supp
     supplied, observed = supplied or {}, observed or {}
     entries = tuple(entry for entry in entries if entry.local_path is not None
                     and entry.local_path not in excluded)
-    versions = dict.fromkeys(entry.local_path for entry in entries
-                             if entry.kind == "file" and entry.availability_state == "available")
-    versions.update((entry.local_path, entry.version) for entry in entries
-                    if entry.local_path in versions and entry.version is not None)
+    versions = {entry.local_path: entry.version for entry in entries
+                if entry.kind == "file" and entry.availability_state == "available"}
     directories = {entry.local_path for entry in entries
                    if entry.kind == "directory" and entry.availability_state == "available"}
     for path in directories:
