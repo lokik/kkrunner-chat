@@ -516,7 +516,7 @@ def test_ssh_psij_cleanup_removes_declared_outputs_before_submit(tmp_path, monke
         "argv": ["true"],
         "detached": True,
         "output_declarations": [[str(output), "file"]],
-        "protected_files": [str(kept)],
+        "protected_declarations": [[str(kept), "file"]],
     }
     response = scheduler_operations.PsijBackend.submit(request)
     assert response["remote_id"]
@@ -529,8 +529,8 @@ def test_scheduler_request_protects_remote_cache_wildcards(tmp_path):
         "directory": str(tmp_path),
         "argv": ["program"],
         "detached": True,
-        "protected_files": [str(tmp_path / name) for name in ("case.inp", "known-restart.pot", "external-cache.pot")],
-        "protected_patterns": [str(tmp_path / "restart-*.pot")],
+        "protected_declarations": [[str(tmp_path / name), "file"] for name in ("case.inp", "known-restart.pot", "external-cache.pot")]
+        + [[str(tmp_path / "restart-*.pot"), "pattern"]],
         "output_file": str(tmp_path / "case.out"),
         "output_declarations": [[str(tmp_path / "*.pot"), "pattern"], [str(tmp_path / "case.out"), "file"]],
     }
@@ -599,7 +599,7 @@ def test_remote_cleanup_preserves_cache_matches_while_removing_stale_outputs(tmp
     request = {
         "directory": str(work), "argv": ["true"],
         "output_file": str(work / "run.log"), "output_declarations": [[str(work / "*.out"), "pattern"]],
-        "protected_files": [str(work / "main.inp"), str(work / "restart.out")],
+        "protected_declarations": [[str(work / "main.inp"), "file"], [str(work / "restart.out"), "file"]],
     }
     prepare_target_outputs(request)
     assert cache.read_text() == "restart.out"
@@ -630,7 +630,7 @@ def test_remote_cleanup_checks_collisions_before_deleting_any_output(tmp_path):
 
     request = {
         "directory": str(work), "argv": ["true"],
-        "output_declarations": [[str(stale), "file"], [str(cache), "file"]], "protected_files": [str(cache)],
+        "output_declarations": [[str(stale), "file"], [str(cache), "file"]], "protected_declarations": [[str(cache), "file"]],
     }
     with pytest.raises(ValueError, match="Explicit output conflicts with input/cache"):
         prepare_target_outputs(request)

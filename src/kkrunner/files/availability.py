@@ -21,22 +21,12 @@ from kkrunner.files.queries import checked_files, discover_members, expand_file_
 from kkrunner.support.decorators import depends_on, portable
 
 
-def protected_entries(files, *, cleanup=False):
-    """Share input/cache protection; cleanup uses frozen inputs and live cache declarations."""
-    if not cleanup:
-        return chain(files.inputs, files.outputs.caches, files.outputs.uncollected)
-    # Stdin is protected directly by target cleanup; every other literal input
-    # (including the main input even if absent at staging) belongs to this set.
-    stdin = files.stdin
-    return chain((entry for entry in files.inputs
-                  if entry is not stdin and not entry.is_pattern()), files.outputs.caches)
-
-
 def output_exclusion(files, *, remote=False):
     """Resolve protected names once for output discovery or snapshot selection."""
     from kkrunner.files.paths import file_references, local_path_identities, local_references
 
-    protected = file_references(protected_entries(files), remote=remote, manifest=files)
+    protected = file_references(chain(files.inputs, files.outputs.caches, files.outputs.uncollected),
+                                remote=remote, manifest=files)
     if not remote:
         protected = local_references(protected, local_path_identities)
     exact = {ref.path for ref in protected if not ref.pattern and not ref.directory}
@@ -65,34 +55,37 @@ def prepare_target_outputs(request):
     import shutil
     import stat
 
-    if any(name in request for name in ("input_file", "input_files", "cache_files")):
-        raise ValueError("Target cleanup requires protected_files and protected_patterns")
+    if any(name in request for name in ("input_file", "input_files", "cache_files",
+                                       "protected_files", "protected_patterns")):
+        raise ValueError("Target cleanup requires typed protected_declarations")
     streams = {p for p in (request.get("output_file"), request.get("error_file")) if p}
     if "output_files" in request or "output_directories" in request:
         raise ValueError("Target cleanup requires typed output_declarations")
     declarations = request.get("output_declarations", ())
     if not streams and not declarations:
         return
-    protected_candidates = [request["stdin"]] if request.get("stdin") else []
-    protected_candidates.extend(request.get("protected_files", ()))
-    patterns = request.get("protected_patterns", ())
-    expanded = expand_file_patterns((*patterns, *(path for path, kind in declarations if kind == "pattern")))
-    for pattern in patterns:
-        protected_candidates.extend(expanded[pattern])
-    def contains(directory, path):
-        return path == directory or path.startswith(directory.rstrip(os.sep) + os.sep)
+    protection = request.get("protected_declarations", ())
+    expanded = expand_file_patterns(path for path, kind in (*protection, *declarations) if kind == "pattern")
+    candidates = {request["stdin"]: False} if request.get("stdin") else {}
+    for path, kind in protection:
+        if kind == "pattern":
+            candidates.update((name, candidates.get(name, False)) for name in expanded[path])
+        else:
+            candidates[path] = candidates.get(path, False) or kind in ("directory", "tree")
 
-    protected = set()
-    protected_inodes = set()
-    protected_directories = set()
-    for candidate in dict.fromkeys(protected_candidates):
+    protected, protected_inodes, protected_directories = set(), set(), set()
+    for candidate, directory in candidates.items():
         real = os.path.realpath(candidate)
         protected.update((real, directory_entry_path(candidate)))
+        if directory:
+            protected_directories.add(real)
         try:
             info = os.stat(candidate)
         except FileNotFoundError:
             continue
         protected_inodes.add((info.st_dev, info.st_ino))
+        # Never clear descendants of a physically observed directory, even
+        # when a wildcard or a mismatched literal file declaration named it.
         if stat.S_ISDIR(info.st_mode):
             protected_directories.add(real)
 
@@ -104,7 +97,7 @@ def prepare_target_outputs(request):
         entry = directory_entry_path(path)
         if real in protected or entry in protected:
             return True
-        if any(contains(root, name)
+        if any(os.path.commonpath((root, name)) == root
                for root in protected_directories for name in (real, entry)):
             return True
         if not protected_inodes:
@@ -140,7 +133,7 @@ def prepare_target_outputs(request):
             if os.path.lexists(normalized) and not os.path.isdir(normalized):
                 raise ValueError("Declared directory output is not a directory: " + declaration)
             root = os.path.realpath(normalized)
-            if any(contains(root, candidate) for candidate in protected):
+            if any(os.path.commonpath((root, candidate)) == root for candidate in protected):
                 raise ValueError("Directory output contains input/cache: " + declaration)
         matches = expanded[declaration] if wildcard else (declaration,)
         for path in matches:

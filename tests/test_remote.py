@@ -207,7 +207,7 @@ def test_remote_input_file_and_stdin_staged_only_once(tmp_path, transfer_log):
         request, _ = file_session_module.prepare_submission(session.record, spec=spec)
         target = remote_root / "calculation" / "input.txt"
         assert request["stdin"] == str(target)
-        assert request["protected_files"] == [str(target)]
+        assert request["protected_declarations"] == [[str(target), "file"]]
         assert [destination for _, destination in transfer_log.uploads] == [target]
     finally:
         spec.flush_handles[0].close()
@@ -647,7 +647,7 @@ def test_remote_argv_reuses_staged_path_identity(tmp_path):
         "--verbose",
         "./missing.dat",
     ]
-    assert request["protected_files"] == ["/remote/work/input.dat"]
+    assert request["protected_declarations"] == [["/remote/work/input.dat", "file"]]
 
 
 @pytest.mark.parametrize("preflight", (False, True))
@@ -1328,7 +1328,7 @@ def test_prepare_inputs_resolves_overlapping_input_and_cache_declarations_once(t
     request, staged_files = file_session_module.prepare_submission(session.record, spec=spec, sync=False)
     expected_uploads = names if policy == FileSyncPolicy.CHANGED else ()
     assert sorted(destination.name for _, destination in transfer_log.uploads) == sorted(expected_uploads)
-    assert set(request["protected_files"]) == {str(remote / name) for name in names}
+    assert {path for path, kind in request["protected_declarations"] if kind == "file"} == {str(remote / name) for name in names}
     assert {Path(_entry.local_path).name for _entry in staged_files.inputs if _entry.version is not None} == set(names[:2])
     comparisons = [item for item in target.queries if item[1] is None]
     assert len(comparisons) == 1
@@ -1439,8 +1439,9 @@ def test_disjoint_directory_does_not_split_regular_input_queries(tmp_path):
     request, _ = file_session_module.prepare_submission(session.record, spec=spec, sync=False)
     expected = tuple(str(remote / name) for name in ("before.dat", "tree/child", "after.dat"))
     assert queries == [expected]
-    assert request["protected_files"] == [
-        str(remote / name) for name in ("before.dat", "tree", "tree/child", "after.dat")
+    assert request["protected_declarations"] == [
+        [str(remote / name), "tree" if name == "tree" else "file"]
+        for name in ("before.dat", "tree", "tree/child", "after.dat")
     ]
     assert all((remote / name).read_text() == "new"
                for name in ("before.dat", "after.dat", "tree/child"))

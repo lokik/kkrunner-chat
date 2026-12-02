@@ -68,7 +68,7 @@ def test_remote_paths_are_never_guessed(tmp_path):
         FileEntry(tmp_path / "input.dat", "/remote/job/input.dat"),
     ))
     assert "input_file" not in target
-    assert "/remote/job/input.dat" in target["protected_files"]
+    assert ["/remote/job/input.dat", "file"] in target["protected_declarations"]
     assert target["output_file"] == "/remote/job/output.dat"
     assert target["argv"] == ["true", "/remote/job/input.dat", "unmapped.dat"]
     assert target["mpi_argv"] == ["parallel", "/remote/job/input.dat"]
@@ -88,10 +88,11 @@ def test_request_protects_selected_inputs_and_all_cache_patterns(tmp_path, selec
     )
     selected = (FileEntry(tmp_path / name, "/remote/job/" + name) for name in selection)
     request = mapped_request(spec, selected_entries=selected)
-    assert request["protected_files"] == [
-        *("/remote/job/" + name for name in selection), "/remote/job/fixed.dat", "/remote/job/cache[1]",
+    assert request["protected_declarations"] == [
+        *(["/remote/job/" + name, "file"] for name in selection),
+        ["/remote/job/fixed.dat", "file"], ["/remote/job/cache*.dat", "pattern"],
+        ["/remote/job/cache[1]", "tree"],
     ]
-    assert request["protected_patterns"] == ["/remote/job/cache*.dat"]
 
 
 def test_remote_command_without_files_uses_mapped_directory(tmp_path):
@@ -364,23 +365,32 @@ def test_cleanup_protects_missing_literal_cache_inside_directory_output(tmp_path
         output_files=(FileSpec("results", kind="directory"),),
     )
     request = local_execution_request(spec)
-    assert request["protected_files"] == [str(cache)]
-    assert not request["protected_patterns"]
+    assert request["protected_declarations"] == [[str(cache), "tree"]]
     assert not cache.exists()
     with pytest.raises(ValueError, match="Directory output contains input/cache"):
         prepare_target_outputs(request)
     assert stale.read_text() == "old"
+    child = str(cache / "child.dat")
+    # A missing declared tree protects its descendants, including a named stream.
+    for stream in (False, True):
+        conflict = dict(request, output_declarations=[[str(stale), "file"]])
+        if stream:
+            conflict["output_file"] = child
+        else:
+            conflict["output_declarations"].append([child, "file"])
+        with pytest.raises(ValueError, match="conflicts with input/cache"):
+            prepare_target_outputs(conflict)
+        assert stale.read_text() == "old"
 
 
 def test_protection_request_accepts_named_auxiliary_file_handle(tmp_path):
     path = tmp_path / "input.dat"
     with path.open("w") as stream:
         request = local_execution_request(ExecutionSpec.from_declarations(("true",),directory=tmp_path, input_files=(stream,)))
-    assert request["protected_files"] == [str(path)]
-    assert not request["protected_patterns"]
+    assert request["protected_declarations"] == [[str(path), "file"]]
 
 
-@pytest.mark.parametrize("old_field", ["input_file", "input_files", "cache_files"])
+@pytest.mark.parametrize("old_field", ["input_file", "input_files", "cache_files", "protected_files", "protected_patterns"])
 def test_cleanup_rejects_obsolete_protection_contract_before_deleting(tmp_path, old_field):
     from kkrunner.files.availability import prepare_target_outputs
 
@@ -390,7 +400,7 @@ def test_cleanup_rejects_obsolete_protection_contract_before_deleting(tmp_path, 
         "argv": ["true"], "directory": str(tmp_path),
         "output_declarations": [[str(output), "file"]], old_field: [str(output)],
     }
-    with pytest.raises(ValueError, match="requires protected_files"):
+    with pytest.raises(ValueError, match="requires typed protected_declarations"):
         prepare_target_outputs(request)
     assert output.read_text() == "keep"
 
@@ -413,8 +423,7 @@ def test_local_request_does_not_reinterpret_duplicate_primary_input_as_glob(tmp_
         ("true",),directory=tmp_path, input_file=main, input_files=(FileSpec(main),), output_files=(stale,))
     staging_directory, session = mapped_file_session(execution_configuration(), spec)
     request, _ = file_session_module.prepare_submission(session.record, spec=spec)
-    assert str(main) in request["protected_files"]
-    assert not request["protected_patterns"]
+    assert request["protected_declarations"] == [[str(main), "file"]]
     prepare_target_outputs(request)
     assert main.read_text() == "primary input"
     assert not stale.exists()
@@ -462,17 +471,19 @@ def test_spec_rejects_nonserializable_command_before_staging(tmp_path, argv, mpi
         ExecutionSpec.from_declarations(argv, mpi_argv=mpi_argv, directory=tmp_path)
 
 
-@pytest.mark.parametrize("field", ["protected_files", "protected_patterns"])
+@pytest.mark.parametrize("field", ["protected_declarations", "output_declarations"])
 def test_target_path_lists_reject_missing_paths_without_requiring_named_streams(tmp_path, field):
     from kkrunner.backends.support.messages import validate_request
 
     request = {"argv": ["true"], "directory": str(tmp_path), "detached": False,
                "stdin": None, "output_file": None}
     path = str(tmp_path / "file")
-    validate_request(dict(request, **{field: [path]}))
+    validate_request(dict(request, **{field: [[path, "file"]]}))
     for invalid in (None, "", 3, "relative", path + "/../other"):
         with pytest.raises(ValueError, match="Target file paths"):
-            validate_request(dict(request, **{field: [path, invalid]}))
+            validate_request(dict(request, **{field: [[path, "file"], [invalid, "file"]]}))
+    with pytest.raises(ValueError, match="kind or pair"):
+        validate_request(dict(request, **{field: [[path, "invalid"]]}))
 
 
 def test_manifest_replacement_preserves_decoded_members_and_versions(tmp_path):
@@ -598,7 +609,7 @@ def test_remote_request_uses_prepared_local_directory_after_cwd_change(tmp_path,
     assert request["directory"] == "/remote/work"
     assert request["argv"] == ["program", "/remote/work/input.dat", "unmapped.dat"]
     assert request["mpi_argv"] == ["parallel", "/remote/work/input.dat"]
-    assert "/remote/work/input.dat" in request["protected_files"]
+    assert ["/remote/work/input.dat", "file"] in request["protected_declarations"]
 
 
 def test_manifest_uses_selected_working_directory(tmp_path, monkeypatch):
@@ -780,8 +791,7 @@ def test_local_staging_commits_input_members_before_target_cleanup(tmp_path):
     assert (staged_files.input_declarations is None)
     assert member.local_path == str(first)
     assert not member.is_pattern()
-    assert request["protected_files"] == [str(first)]
-    assert request["protected_patterns"] == []
+    assert request["protected_declarations"] == [[str(first), "file"]]
     assert request["argv"] == list(spec.argv)
 
     late = tmp_path / "part-later.dat"
@@ -978,10 +988,10 @@ def test_native_request_consumes_concrete_selection_once(tmp_path):
         "program", "/remote/job/input.dat", "/remote/job/restart.dat", "absent.dat",
     ]
     assert request["mpi_argv"] == ["parallel", "/remote/job/restart.dat"]
-    assert request["protected_files"] == [
-        "/remote/job/input.dat", "/remote/job/restart.dat", "/remote/job/absent.dat",
+    assert request["protected_declarations"] == [
+        ["/remote/job/input.dat", "file"], ["/remote/job/restart.dat", "file"],
+        ["/remote/job/absent.dat", "file"], ["/remote/job/restart*", "pattern"],
     ]
-    assert request["protected_patterns"] == ["/remote/job/restart*"]
 
 
 @pytest.mark.parametrize("present", [False, True])

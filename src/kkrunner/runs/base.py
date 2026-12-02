@@ -154,7 +154,6 @@ class ExecutionSpec:
         The selection is the staging map keyed by concrete target pathname.
         Live client resources and original local declarations never cross it.
         """
-        from kkrunner.files.availability import protected_entries
         from kkrunner.files.paths import file_path, quote_pattern_root, reference_projector
 
         execution, files = record.execution, record.files
@@ -173,9 +172,9 @@ class ExecutionSpec:
         if any(not isinstance(target, str) or not target for target in selected):
             raise ValueError("Selected target paths must be nonempty strings")
         mapped = {entry.local_path: target for target, entry in selected.items()} if remote else {}
-        protected, patterns = dict.fromkeys(selected), {}
-        for entry in protected_entries(files, cleanup=True):
-            (patterns if entry.is_pattern() else protected)[path(entry)] = None
+        protected = {(target, False): entry.kind for target, entry in selected.items()}
+        for entry in (*(entry for entry in files.inputs if not entry.is_pattern()), *files.outputs.caches):
+            protected[path(entry), entry.is_pattern()] = entry.kind
 
         def arguments(argv):
             return [mapped.get(file_path(arg, directory.local), arg) for arg in argv] if mapped else list(argv)
@@ -194,8 +193,7 @@ class ExecutionSpec:
             "stdin": None if stdin is None else path(stdin),
             "output_file": None if stdout is None else path(stdout),
             "error_file": None if stderr is None else path(stderr),
-            "protected_files": list(protected),
-            "protected_patterns": list(patterns),
+            "protected_declarations": [[name, kind] for (name, _), kind in protected.items()],
             "output_declarations": [[path(entry), entry.kind]
                                     for entry in (*files.outputs.entries, *files.outputs.uncollected)
                                     if entry is not stdout and entry is not stderr],

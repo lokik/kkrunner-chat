@@ -259,7 +259,7 @@ def test_remote_worker_does_not_delete_cache_matched_by_output_glob(tmp_path):
         "argv": [sys.executable, "-c", "print('done')"],
         "detached": False,
         "output_declarations": [[str(root / "*.pot"), "pattern"]],
-        "protected_patterns": [str(root / "restart*.pot")],
+        "protected_declarations": [[str(root / "restart*.pot"), "pattern"]],
     }
     async def run_worker():
         # Keep the control pipe open while the target runs: EOF means SSH
@@ -367,8 +367,7 @@ def test_remote_cleanup_protects_missing_optional_input_declaration(tmp_path, ki
     staging_directory, session = mapped_file_session(execution_configuration(DirectBackend, target=LoopbackSshTransport()), spec)
     request, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
     assert not missing.exists()
-    assert str(missing) in request["protected_files"]
-    assert not request["protected_patterns"]
+    assert [str(missing), "tree" if kind == "directory" else "file"] in request["protected_declarations"]
     assert not input_versions(staged_files)
     with pytest.raises(ValueError, match="Directory output contains input/cache"):
         prepare_target_outputs(request)

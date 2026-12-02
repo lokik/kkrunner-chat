@@ -142,12 +142,12 @@ def test_remote_file_preparation_uses_validated_manifest(tmp_path):
         [str(remote / "work" / "one.dat"), "file"],
         [str(remote / "work" / "cut-*.dat"), "pattern"],
     ]
-    assert request["protected_files"] == [str(remote / "work" / "restart.dat")]
-    assert request["protected_patterns"] == [str(remote / "work" / "checkpoint-*.dat")]
-    assert [[entry.remote_path, entry.kind] for entry in ordinary_outputs(staged_files.outputs)] == request["output_declarations"]
-    assert [cache.remote_path for cache in staged_files.outputs.caches] == [
-        *request["protected_files"], *request["protected_patterns"],
+    assert request["protected_declarations"] == [
+        [str(remote / "work" / "restart.dat"), "file"],
+        [str(remote / "work" / "checkpoint-*.dat"), "pattern"],
     ]
+    assert [[entry.remote_path, entry.kind] for entry in ordinary_outputs(staged_files.outputs)] == request["output_declarations"]
+    assert [[cache.remote_path, cache.kind] for cache in staged_files.outputs.caches] == request["protected_declarations"]
 
 
 @pytest.mark.parametrize("method", ("submit", "run"))

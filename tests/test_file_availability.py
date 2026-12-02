@@ -13,14 +13,15 @@ from kkrunner.files.fingerprints import FileFingerprint
 from kkrunner.files.availability import discover_result_files, output_exclusion, prepare_target_outputs
 
 
-def _prepare_outputs(outputs=(), *, patterns=(), protected_paths=(), protected_patterns=(), stdout=None):
+def _prepare_outputs(outputs=(), *, patterns=(), protected_paths=(), protected_patterns=(), protected_directories=(), stdout=None):
     """Invoke the single target-side operation used by every backend."""
     return prepare_target_outputs({
         "output_file": None if stdout is None else str(stdout),
         "error_file": None,
         "output_declarations": [[str(p), "file"] for p in outputs] + [[str(p), "pattern"] for p in patterns],
-        "protected_files": [str(p) for p in protected_paths],
-        "protected_patterns": [str(p) for p in protected_patterns],
+        "protected_declarations": [[str(p), "file"] for p in protected_paths]
+        + [[str(p), "pattern"] for p in protected_patterns]
+        + [[str(p), "tree"] for p in protected_directories],
         "stdin": None,
     })
 from kkrunner.files.manifest import FileEntry, FileManifest
@@ -252,10 +253,10 @@ def test_cleanup_preserves_contents_of_protected_directory(tmp_path):
     unrelated = tmp_path / "old.txt"
     unrelated.write_text("old")
     with pytest.raises(ValueError, match="conflicts with input/cache"):
-        _prepare_outputs((unrelated, protected), protected_paths=(directory,))
+        _prepare_outputs((unrelated, protected), protected_directories=(directory,))
     assert protected.read_text() == "input"
     assert unrelated.read_text() == "old"
-    _prepare_outputs(patterns=(tmp_path / "**" / "*.txt",), protected_paths=(directory,))
+    _prepare_outputs(patterns=(tmp_path / "**" / "*.txt",), protected_directories=(directory,))
     assert protected.read_text() == "input"
     assert not unrelated.exists()
 
@@ -273,7 +274,7 @@ def test_directory_output_cannot_remove_declared_input_symlink(tmp_path):
     with pytest.raises(ValueError, match="Directory output contains input/cache"):
         prepare_target_outputs({
             "directory": str(tmp_path),
-            "protected_files": [str(alias)],
+            "protected_declarations": [[str(alias), "file"]],
             "output_declarations": [[str(output), "tree"]],
         })
     assert alias.is_symlink()
@@ -367,7 +368,11 @@ def test_local_input_capture_selects_literal_primary_and_omits_missing_optional(
 @pytest.mark.parametrize("field", ["input_file", "stdin"])
 def test_primary_input_and_stdin_protect_literal_path_even_when_missing(tmp_path, field):
     source, stale = tmp_path / "input[1].dat", tmp_path / "input1.dat"
-    request = {"directory": str(tmp_path), field: str(source)}
+    request = {"directory": str(tmp_path)}
+    if field == "stdin":
+        request["stdin"] = str(source)
+    else:
+        request["protected_declarations"] = [[str(source), "file"]]
     with pytest.raises(ValueError, match="Output stream conflicts"):
         prepare_target_outputs(dict(request, output_file=str(source)))
     assert not source.exists()
@@ -397,7 +402,7 @@ def test_input_stat_error_does_not_authorize_output_cleanup(tmp_path, monkeypatc
     with pytest.raises(PermissionError, match="cannot inspect input"):
         prepare_target_outputs({
             "directory": str(tmp_path),
-            "protected_files": [str(source)],
+            "protected_declarations": [[str(source), "file"]],
             "output_declarations": [[str(output), "file"]],
         })
     assert output.read_text() == "old"
@@ -735,7 +740,7 @@ def test_overlapping_cleanup_patterns_preserve_explicit_collision_preflight(tmp_
     stale.write_text("old output")
     request = {
         "directory": str(tmp_path),
-        "protected_files": [str(protected)],
+        "protected_declarations": [[str(protected), "file"]],
         "output_declarations": [[str(tmp_path / "*.dat"), "pattern"],
                                 [str(tmp_path / "result.*"), "pattern"], [str(protected), "file"]],
     }
