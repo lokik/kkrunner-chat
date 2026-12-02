@@ -176,7 +176,6 @@ class DirectBackend(Backend):
         from uuid import uuid4
         from contextlib import ExitStack
 
-        detached = bool(request.get("detached", False))
         identity = facts = output_error = None
         mpi_warning = None
 
@@ -189,6 +188,7 @@ class DirectBackend(Backend):
         try:
             # Resolve the selected command on its execution host before touching outputs.
             validate_request(request)
+            detached = request["detached"]
             argv, use_stdin, mpi_warning = prepare_mpi(request)
             if not use_stdin:
                 stdin = None

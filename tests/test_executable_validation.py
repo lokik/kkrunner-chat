@@ -22,6 +22,7 @@ from kkrunner.targets.rpc import operation_result
 def mpi_request(directory, executable):
     return {
         "argv": [sys.executable], "mpi_argv": [str(executable)],
+        "mpi_uses_stdin": True,
         "directory": str(directory),
         "mpi": {"required": True, "launcher": [sys.executable]},
     }

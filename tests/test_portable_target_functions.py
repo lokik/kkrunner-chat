@@ -70,6 +70,7 @@ def test_portable_mpi_preparation_matches_local_execution(tmp_path):
     # The explicit executable exists on both sides; no installed MPI is needed.
     request = {
         "argv": [sys.executable], "mpi_argv": [sys.executable, "input.inp"],
+        "mpi_uses_stdin": True,
         "directory": str(tmp_path),
         "mpi": {"required": True, "launcher": [sys.executable, "--bind"], "process_count": 3},
     }

@@ -118,7 +118,7 @@ def test_cancel_stops_calculation_while_remote_output_is_blocked(tmp_path, descr
         python=(sys.executable, "-I"), submitting=True,
     )
     payload = operation_payload(({
-        "argv": [sys.executable, "-u", "-c", code], "directory": str(tmp_path),
+        "argv": [sys.executable, "-u", "-c", code], "directory": str(tmp_path), "detached": False,
     },), {})
     process = subprocess.Popen((*command, payload), stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -177,7 +177,7 @@ def test_local_direct_preserves_client_streams_and_working_directory(tmp_path):
 
     async def execute():
         return await DirectBackend.stream(
-            {"argv": [sys.executable, "-c", "print('local')"], "directory": str(tmp_path)},
+            {"argv": [sys.executable, "-c", "print('local')"], "directory": str(tmp_path), "detached": False},
             stdout=output, stderr=error, control=asyncio.StreamReader(),
         )
 

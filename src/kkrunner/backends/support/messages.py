@@ -28,12 +28,12 @@ class MpiOptions(TypedDict, total=False):
 class _CommandRequest(TypedDict):
     directory: str
     argv: List[str]
+    detached: bool
 
 
 class ExecutionRequest(_CommandRequest, total=False):
     backend_options: BackendOptions
     submission_key: Optional[str]
-    detached: bool
     mpi_argv: Optional[List[str]]
     mpi_uses_stdin: bool
     mpi: MpiOptions
@@ -104,9 +104,10 @@ def validate_request(request):
     if request.get("mpi_argv") is not None:
         validate_command(request["mpi_argv"])
     validate_mpi_options(**request.get("mpi", {}))
-    for name in ("mpi_uses_stdin", "detached"):
-        if name in request and type(request[name]) is not bool:
-            raise TypeError(f"{name} must be bool")
+    if type(request.get("detached")) is not bool:
+        raise TypeError("detached must be bool")
+    if (request.get("mpi_argv") is not None or "mpi_uses_stdin" in request) and type(request.get("mpi_uses_stdin")) is not bool:
+        raise TypeError("mpi_uses_stdin must be bool")
     for name in ("stdin", "output_file", "error_file"):
         value = request.get(name)
         if value is not None:
