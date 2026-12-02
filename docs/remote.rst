@@ -74,10 +74,11 @@ clients using identical transport settings, irrespective of execution backend.
 The sessions are independent of persistent run records and require only
 Python on the remote machine. Long-lived streaming FOLLOW/execution observers
 and bulk shell-based transfers continue using independent SSH commands; they
-do not consume RPC worker capacity. Set ``pool_size=0`` to use one-shot RPCs,
-or configure ``pool_size`` and ``pool_idle_seconds`` on ``SshTarget``.
-Portable code is immutable for the lifetime of a pool: restart the pool after
-reloading code. Closing the client or transport closes its shared pool.
+do not consume RPC worker capacity. Configure the positive concurrency limit
+``pool_size`` and ``pool_idle_seconds`` on ``SshTarget``.
+Portable code is immutable for the lifetime of a session: close the pool after
+reloading code. Explicitly closing the transport closes its shared pool;
+closing an individual client does not.
 
 The SSH transport selects native portable direct methods or generates an
 import-only wrapper for managed backend methods, then transfers the
