@@ -623,7 +623,8 @@ def test_remote_none_stream_files_are_live_only(tmp_path):
     ],
 )
 def test_file_sync_transfer_decision_is_direction_independent(policy, source, destination, expected):
-    assert policy.should_transfer(source, destination) is expected
+    assert policy.should_transfer(source is not None, destination is not None,
+                                  same_content=source is not None and source == destination) is expected
 
 
 def test_remote_argv_reuses_staged_path_identity(tmp_path):
