@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field, replace
-from typing import Optional, Sequence, Any
+from typing import Optional, Any
 
 from kkrunner.backends.contracts import SubmissionNotStarted as SubmissionNotStarted
 from kkrunner.execution import FailurePhase, MpiSpec, RunState, validate_command
@@ -44,9 +44,9 @@ class ExecutionOutcome:
 class ExecutionSpec:
     """A command, its file declarations and MPI configuration.
 
-    A single string or path is one command argument or file declaration;
-    it is never split into shell words. MPI accepts the shortcuts understood
-    by MpiSpec.from_value().
+    Use from_declarations() to interpret user parameters. The constructor
+    accepts the resulting typed values, including an absolute working directory.
+    A single string or path is never split into shell words.
 
     Path-valued file fields are resolved relative to ``directory``. For
     example, ``output_file="stdout.txt"`` saves stdout in that working directory.
@@ -57,15 +57,15 @@ class ExecutionSpec:
     A specification describes a new submission; restored runs do not have one.
     """
 
-    argv: str | os.PathLike | Sequence[str | os.PathLike]
+    argv: tuple[str, ...]
     files: FileManifest = FileManifest()
-    mpi_argv: str | os.PathLike | Sequence[str | os.PathLike] | None = None
-    mpi: MpiSpec | bool | int | str | Sequence[str] | None = MpiSpec()
+    mpi_argv: tuple[str, ...] | None = None
+    mpi: MpiSpec = MpiSpec()
     # The MPI command may have a different stdin contract from serial argv.
     # Generic executors preserve stdin unless the caller explicitly opts out.
     mpi_uses_stdin: bool = True
 
-    directory: str = field(default=".", kw_only=True)
+    directory: str = field(kw_only=True)
     mapping: FileMapping = field(default=FileMapping(), kw_only=True)
     stdin: Any = field(default=None, kw_only=True, repr=False)
     stdout: Any = field(default=None, kw_only=True, repr=False)
@@ -79,6 +79,24 @@ class ExecutionSpec:
                           input_sync=FileSyncPolicy.CHANGED, output_sync=FileSyncPolicy.CHANGED,
                           mpi_argv=None, mpi=None, mpi_uses_stdin=True):
         """Create one canonical declaration manifest; retain live resources separately."""
+        if not isinstance(mapping, FileMapping):
+            raise TypeError("ExecutionSpec.mapping must be a FileMapping")
+        if type(mpi_uses_stdin) is not bool:
+            raise TypeError("mpi_uses_stdin must be bool")
+        if argv is None:
+            raise ValueError("ExecutionSpec requires a command (argv)")
+
+        def command(value):
+            parts = tuple(os.fspath(part) for part in sequence(value))
+            validate_command(parts)
+            return parts
+
+        directory = normalized_local_path(directory)
+        if mapping.local_root is not None:
+            root = os.path.join(os.getcwd(), os.path.expanduser(mapping.local_root))
+            if root != mapping.local_root:
+                mapping = replace(mapping, local_root=root)
+        mpi = MpiSpec(**mpi) if isinstance(mpi, dict) else MpiSpec.from_value(mpi)
         input_files, output_files, cache_files = (tuple(sequence(values))
                                                    for values in (input_files, output_files, cache_files))
 
@@ -90,49 +108,12 @@ class ExecutionSpec:
             output_file=output_file, error_file=error_file, output_files=output_files,
             cache_files=cache_files, input_sync=input_sync, output_sync=output_sync,
         )
-        return cls(argv, files=files, directory=directory, mapping=mapping,
-                   mpi_argv=mpi_argv, mpi=mpi, mpi_uses_stdin=mpi_uses_stdin,
+        return cls(command(argv), files=files, directory=directory, mapping=mapping,
+                   mpi_argv=None if mpi_argv is None else command(mpi_argv), mpi=mpi,
+                   mpi_uses_stdin=mpi_uses_stdin,
                    stdin=handle(stdin), stdout=handle(output_file), stderr=handle(error_file),
                    flush_handles=tuple(value for value in (input_file, *input_files, *output_files, *cache_files)
                                        if handle(value) is not None and not isinstance(value, int)))
-
-    def __post_init__(self):
-        mpi = MpiSpec(**self.mpi) if isinstance(self.mpi, dict) else MpiSpec.from_value(self.mpi)
-        object.__setattr__(self, "mpi", mpi)
-        if not isinstance(self.files, FileManifest):
-            raise TypeError("ExecutionSpec.files must be a FileManifest")
-        if not isinstance(self.mapping, FileMapping):
-            raise TypeError("ExecutionSpec.mapping must be a FileMapping")
-        if (self.files.mapping is not None or self.files.input_declarations is None
-                or self.files.outputs.declarations is None):
-            raise ValueError("ExecutionSpec requires unmapped file declarations")
-        object.__setattr__(self, "directory", normalized_local_path(self.directory))
-        if self.mapping.local_root is not None:
-            root = os.path.join(os.getcwd(), os.path.expanduser(self.mapping.local_root))
-            if root != self.mapping.local_root:
-                object.__setattr__(self, "mapping", replace(self.mapping, local_root=root))
-
-        for handle, entry in ((self.stdin, self.files.stdin),
-                              (self.stdout, self.files.outputs.stdout),
-                              (self.stderr, self.files.outputs.stderr)):
-            if handle is not None:
-                if file_path(handle, self.directory) != (None if entry is None else entry.local_path):
-                    raise ValueError("Live stream does not match the declared file role")
-        if self.flush_handles:
-            named = {entry.local_path for entry in self.files.namespace_entries() if not entry.is_pattern()}
-            if any(file_path(handle, self.directory, required=True) not in named
-                   for handle in self.flush_handles):
-                raise ValueError("Live file must belong to the declared file manifest")
-        if type(self.mpi_uses_stdin) is not bool:
-            raise TypeError("mpi_uses_stdin must be bool")
-        if self.argv is None:
-            raise ValueError("ExecutionSpec requires a command (argv)")
-        for name in ("argv", "mpi_argv"):
-            value = getattr(self, name)
-            if value is not None:
-                argv = tuple(os.fspath(part) for part in sequence(value))
-                validate_command(argv)
-                object.__setattr__(self, name, argv)
 
     def require_named_files(self, *, message="A named file or path is required"):
         """Require names for live streams that cannot cross the native boundary."""

@@ -109,7 +109,7 @@ def native_run(operations=None, files=None, *, client=None, record=None, initial
     if client is None:
         client = execution_configuration()
     if files is None and record is None:
-        spec = ExecutionSpec(("true",)) if spec is None else spec
+        spec = ExecutionSpec.from_declarations(("true",)) if spec is None else spec
         declared = configured_run(client, spec)
         files = declared.record.execution.directory, file_fixture(client.target, declared.record.files)
     if record is None:
