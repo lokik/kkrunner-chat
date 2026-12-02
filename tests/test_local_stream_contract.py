@@ -1,5 +1,7 @@
 """Direct local streams, cancellation and immutable declarations."""
 
+from tests._helpers import capture_stream
+
 from tests._helpers import execution_configuration, configured_run
 
 
@@ -13,7 +15,7 @@ import pytest
 from kkrunner import ExecutionSpec, Run, RunState
 from kkrunner.backends import DirectBackend
 
-from kkrunner.targets.calls import OutputSink
+import kkrunner.runs.run as run_module
 from kkrunner.execution import FailurePhase, MpiSpec
 
 
@@ -102,11 +104,13 @@ def test_failed_output_receiver_does_not_stop_attached_calculation(tmp_path, mon
     release = tmp_path / "release"
     output = tmp_path / "out"
 
-    def failing_write(self, data):
-        release.touch()
-        raise RuntimeError("output receiver failed")
+    def failing_receiver(on_output, options):
+        def receive(*args):
+            release.touch()
+            raise RuntimeError("output receiver failed")
+        return receive
 
-    monkeypatch.setattr(OutputSink, "write", failing_write)
+    monkeypatch.setattr(run_module, "output_receiver", failing_receiver)
     run = _run(ExecutionSpec.from_declarations(
         argv=(sys.executable, "-c",
               "from pathlib import Path; import time\n"
@@ -184,7 +188,7 @@ def test_attached_direct_short_producer_write_reports_file_error(tmp_path):
     async def check():
         producer = ShortSink()
         observed = io.BytesIO()
-        facts = await asyncio.wait_for(DirectBackend.stream(
+        facts = await asyncio.wait_for(capture_stream(DirectBackend.stream,
             {"directory": str(tmp_path), "argv": [sys.executable, "-c", "print('output')"],
              "detached": False},
             stdout=observed, stderr=io.BytesIO(), control=asyncio.StreamReader(),
@@ -216,7 +220,7 @@ def test_attached_direct_flushes_named_output_before_async_delivery(tmp_path):
     async def check():
         import io
 
-        facts = await DirectBackend.stream(
+        facts = await capture_stream(DirectBackend.stream,
             {
                 "directory": str(tmp_path),
                 "argv": [sys.executable, "-c", "print('output')"],
@@ -268,7 +272,7 @@ def test_direct_late_cancel_during_output_drain_preserves_native_exit(tmp_path, 
                 return line
 
         sink, control = Sink(), Control()
-        task = asyncio.create_task(DirectBackend.stream(
+        task = asyncio.create_task(capture_stream(DirectBackend.stream,
             {"directory": str(tmp_path), "argv": [sys.executable, "-c",
              f"print('output'); raise SystemExit({exit_code})"], "detached": False,
              "output_file": str(tmp_path / "out")},
@@ -317,7 +321,7 @@ def test_direct_stop_reason_distinguishes_cancel_from_control_eof(tmp_path, expl
                 ready.set()
                 return super().write(data)
 
-        task = asyncio.create_task(DirectBackend.stream(
+        task = asyncio.create_task(capture_stream(DirectBackend.stream,
             {"directory": str(tmp_path), "argv": [sys.executable, "-u", "-c",
              "import time; print('ready'); time.sleep(30)"], "detached": False},
             stdout=Sink(), stderr=BytesIO(), control=control,
@@ -357,7 +361,7 @@ def test_attached_direct_acceptance_failure_retires_owned_process(tmp_path, monk
         def reject(facts):
             raise OSError("acceptance failed")
 
-        facts = await asyncio.wait_for(DirectBackend.stream(
+        facts = await asyncio.wait_for(capture_stream(DirectBackend.stream,
             {"directory": str(tmp_path), "argv": [sys.executable, "-c", "import time; time.sleep(30)"],
              "detached": False},
             stdout=BytesIO(), stderr=BytesIO(), control=asyncio.StreamReader(), started=reject,
@@ -416,7 +420,7 @@ def test_direct_retires_only_owned_launch_descriptors(tmp_path, monkeypatch, det
                     assert sink.closed is detached
 
             stdout = io.BytesIO()
-            facts = await asyncio.wait_for(DirectBackend.stream(
+            facts = await asyncio.wait_for(capture_stream(DirectBackend.stream,
                 {
                     "directory": str(tmp_path),
                     "argv": [sys.executable, "-c",
@@ -458,7 +462,7 @@ def test_attached_direct_disconnect_stops_descendants_after_leader_exit(tmp_path
 
         monkeypatch.setattr(backend, "start_piped_process", spawn)
         control = asyncio.StreamReader()
-        task = asyncio.create_task(DirectBackend.stream(
+        task = asyncio.create_task(capture_stream(DirectBackend.stream,
             {"directory": str(tmp_path), "argv": [sys.executable, "-c",
              "import subprocess, sys; subprocess.Popen([sys.executable, '-c', "
              "'import time; time.sleep(30)'])"], "detached": False},
@@ -531,7 +535,7 @@ def test_detached_direct_explicit_stop_settlement(tmp_path, monkeypatch, retire,
                 return written
 
         sink = Sink()
-        task = asyncio.create_task(DirectBackend.stream(
+        task = asyncio.create_task(capture_stream(DirectBackend.stream,
             {"directory": str(tmp_path), "argv": [sys.executable, "-u", "-c",
              "import os, signal, time; from pathlib import Path\n"
              "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"

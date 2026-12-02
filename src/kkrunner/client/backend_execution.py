@@ -5,12 +5,13 @@ from __future__ import annotations
 from subprocess import SubprocessError
 
 from kkrunner.backends.contracts import (
-    UnsupportedCapability, decode_job_status, decode_status_batch,
+    ObservationUnavailable, UnsupportedCapability, decode_job_status, decode_status_batch,
 )
-from kkrunner.backends.support.messages import status_query_error
+from kkrunner.backends.support.messages import status_query_error, status_reply
 from kkrunner.targets.contracts import Operation
 from kkrunner.support.client_loop import run_on_client_loop_sync
-from kkrunner.execution import ExecutionStatus, RunState
+from kkrunner.execution import ExecutionStatus, FailurePhase, RunState
+from kkrunner.client.output import output_receiver
 
 
 def status_executions(*executions):
@@ -94,13 +95,81 @@ def cancel_native(execution):
     return decode_job_status(facts)
 
 
-async def follow_native(execution, on_output, *, subscription, **options):
-    """Observe saved execution metadata; Slurm completion is shared on the client."""
-    backend = execution.backend.implementation
+async def replay_output(target, on_output, *, subscription, follow_options, required=False):
+    """Use the same named reader after native completion or observation loss."""
+    from kkrunner.support.growing_file_tail import observe_named_files
+
+    return await target.follow(
+        Operation.standalone(observe_named_files), {}, output_receiver(on_output, follow_options),
+        subscription=subscription, required=required, **follow_options,
+    )
+
+
+async def follow_native(execution, on_output, *, subscription, follow_options):
+    """Observe a saved execution using the existing output cursors."""
+    backend, target = execution.backend.implementation, execution.target
+    receive = output_receiver(on_output, follow_options)
     if backend.name == "slurm":
         from kkrunner.client.slurm import follow_slurm
-        return await follow_slurm(execution.target, execution.backend_id, on_output,
-                                  subscription=subscription, **options)
-    operation = Operation.for_backend(backend, "follow")
-    return await execution.target.follow(operation, execution.backend_id, on_output,
-                                         subscription=subscription, **options)
+        return await follow_slurm(target, execution.backend_id, receive,
+                                  subscription=subscription, **follow_options)
+    return await target.follow(Operation.for_backend(backend, "follow"), execution.backend_id,
+                               receive, subscription=subscription, **follow_options)
+
+
+def observation_delivery(status, options, facts=None, *, lost=False):
+    """Decide the remaining output delivery from confirmed native facts."""
+    facts = facts or {}
+    if facts.get("output_error") is not None:
+        return OSError(facts["output_error"]), False
+    if not status.state.is_terminal or status.output_pending or facts.get("output_drained") is True:
+        return None, False
+    if status.failure_phase in (FailurePhase.LAUNCH, FailurePhase.SUBMISSION):
+        if lost and any(options[key] not in (0, None) for key in ("stdout_offset", "stderr_offset")):
+            return OSError("Offset is beyond the spool of a calculation that never started"), False
+        return None, False
+    named = bool(options["stdout_path"] or options["stderr_path"])
+    if lost:
+        if any(options[f"std{kind}_path"] is None and options[f"std{kind}_offset"] is not None
+               for kind in ("out", "err")):
+            return OSError("Live-only output cannot be recovered after observation was lost"), named
+        if not named:
+            return OSError("Output was live-only and cannot be reattached"), False
+    return None, named
+
+
+def recovered_observation(execution, failure, status, options, *, output):
+    """Use a caller-owned status query, never query again on the client loop."""
+    if (execution.backend.name != "kkrunner" or not isinstance(failure, ObservationUnavailable)
+            or not status.state.is_terminal or status.output_pending):
+        return None
+    return observation_delivery(status, options, lost=True) if output else (None, False)
+
+
+def follow_saved_execution(execution, on_output, *, follow_options):
+    """Read-only observation of a saved execution; never publish history."""
+    try:
+        return run_on_client_loop_sync(follow_native, execution, on_output,
+                                       subscription=None, follow_options=follow_options)
+    except ObservationUnavailable as loss:
+        if execution.backend.name != "kkrunner":
+            raise
+        status, = status_executions(execution)
+        recovered = recovered_observation(execution, loss, status, follow_options, output=True)
+        if recovered is None:
+            raise
+
+    error, replay = recovered
+    facts = status_reply(status.state, status.return_code, failure_phase=status.failure_phase,
+                         error=status.message, output_pending=status.output_pending, file_error=status.file_error)
+    if replay:
+        try:
+            facts.update(run_on_client_loop_sync(
+                replay_output, execution.target, on_output, subscription=None,
+                follow_options=follow_options, required=True,
+            ))
+        except Exception as exc:
+            facts["output_error"] = str(exc) or type(exc).__name__
+    if error is not None:
+        facts.setdefault("output_error", str(error))
+    return facts

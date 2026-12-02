@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import inspect
 import json
 import os
 import re
@@ -20,8 +19,7 @@ from kkrunner.backends.contracts import (
 from kkrunner.backends.implementations.supervised import mailbox
 from kkrunner.backends.implementations.supervised.streams import (
     CANCEL_ACK,
-    SupervisorConnectionError,
-    follow_socket,
+    relay_observation,
 )
 from kkrunner.backends.implementations.supervised.worker import _SPEC_ENV
 from kkrunner.backends.support.messages import (
@@ -37,6 +35,8 @@ from kkrunner.execution import FailurePhase, MpiNotFoundWarning, RunState
 from kkrunner.files.availability import prepare_target_outputs
 from kkrunner.files.streams import select_stream_paths, validate_offsets
 from kkrunner.remote.handles import decode_handle
+from kkrunner.remote.stream import message_writer
+from kkrunner.targets.contracts import framed_operation
 from kkrunner.support.process_identity import ProcessIdentity
 
 
@@ -67,35 +67,34 @@ class SupervisedBackend(Backend):
     @staticmethod
     def submit(request: ExecutionRequest) -> SubmissionReply:
         """Launch a detached calculation without an initial observer."""
-        reply, _ = _submit(request)
-        return reply
+        return _submit(request)
 
     @staticmethod
-    async def stream(request, *, stdout, stderr, started, output=True, control=None):
+    @framed_operation
+    async def stream(request, *, write, output=True, control=None):
         """Launch with an inherited FOLLOW connection; no later attach is needed."""
+        send = await message_writer(write)
         try:
             client, supervisor = socket.socketpair()
         except OSError as exc:
-            return dict(status_reply(RunState.FAILED, failure_phase=FailurePhase.SUBMISSION,
-                                     error=str(exc)), remote_id=None)
+            await send("terminal", dict(status_reply(RunState.FAILED, failure_phase=FailurePhase.SUBMISSION,
+                                                     error=str(exc)), remote_id=None))
+            return
         with client, supervisor:
             try:
                 # The supervisor already owns a FOLLOW endpoint before the
                 # calculation can begin.
-                reply, paths = _submit(request, initial_follower=supervisor, initial_output=output)
+                reply = _submit(request, initial_follower=supervisor, initial_output=output)
             except SubmissionNotStarted as exc:
-                return dict(status_reply(RunState.FAILED, failure_phase=FailurePhase.SUBMISSION,
-                                         error=str(exc)), remote_id=None)
-            notification = started(reply)
-            if inspect.isawaitable(notification):
-                await notification
+                await send("terminal", dict(status_reply(RunState.FAILED, failure_phase=FailurePhase.SUBMISSION,
+                                                         error=str(exc)), remote_id=None))
+                return
+            await send("started", reply)
             if reply["state"] != RunState.RUNNING.value:
-                return reply
-            offsets = dict.fromkeys(paths, 0)
-            return await follow_socket(
-                None, offsets, stdout, stderr, paths=paths,
-                connection=client, output=output, control=control,
-            )
+                await send("terminal", reply)
+                return
+            await relay_observation(None, None, write, connection=client,
+                                    output=output, control=control)
 
     @staticmethod
     def status(remote_ids):
@@ -147,14 +146,13 @@ class SupervisedBackend(Backend):
         return receipt
 
     @staticmethod
+    @framed_operation
     async def follow(
         remote_id,
-        stdout,
-        stderr,
         *,
+        write,
         stdout_offset=0,
         stderr_offset=0,
-        poll_interval=0.1,
         stdout_path=None,
         stderr_path=None,
         output=True,
@@ -171,37 +169,7 @@ class SupervisedBackend(Backend):
         path = handle["socket_path"]
 
         validate_offsets(paths, offsets)
-        try:
-            return await follow_socket(path, offsets, stdout, stderr, paths=paths,
-                                       output=output, control=control)
-        except SupervisorConnectionError:
-            # A completed supervisor has removed its transient socket. Replay
-            # declared spools once, without the historical polling lifecycle.
-            facts = _status(handle)
-            if not RunState(facts["state"]).is_terminal or facts.get("output_pending"):
-                raise
-            if not output:
-                return facts
-            # A launch failure has no calculation output to recover. A
-            # positive cursor for a producer that never started is invalid.
-            if (facts["state"] == RunState.FAILED.value
-                    and facts.get("failure_phase") == FailurePhase.LAUNCH.value):
-                if any(offset not in (None, 0) for offset in offsets.values()):
-                    return dict(facts, output_error="Offset is beyond the spool of a calculation that never started")
-                return facts
-            # Availability is an observation fact, not a native failure.
-            # Do not throw away the receipt and force the caller to query it again.
-            if any(paths[kind] is None and offset is not None for kind, offset in offsets.items()):
-                return dict(facts, output_error="Live-only output cannot be recovered after observation was lost")
-            if not any(path is not None for path in paths.values()):
-                return dict(facts, output_error="Output was live-only and cannot be reattached")
-            from kkrunner.support.growing_file_tail import controlled_named_files
-
-            return await controlled_named_files(
-                facts, stdout, stderr, stdout_path=paths["out"], stderr_path=paths.get("err"),
-                stdout_offset=offsets["out"], stderr_offset=offsets.get("err"),
-                poll_interval=poll_interval, output=output, control=control, required=True,
-            )
+        await relay_observation(path, offsets, write, output=output, control=control)
 
 
 def _status_for_identity(remote_id):
@@ -226,7 +194,7 @@ def _status(handle) -> StatusReply:
     return status_reply(RunState.UNKNOWN, file_error=error)
 
 
-def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=True) -> tuple[SubmissionReply, dict[str, str | None]]:
+def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=True) -> SubmissionReply:
     """Submit one process job and receive the supervisor's native reply."""
     if os.name != "posix":
         raise SubmissionNotStarted("Managed local execution requires POSIX process groups and Unix sockets")
@@ -317,4 +285,4 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
     finally:
         os.close(read_fd)
 
-    return reply, channels
+    return reply

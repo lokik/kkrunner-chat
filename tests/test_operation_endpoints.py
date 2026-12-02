@@ -40,25 +40,18 @@ def test_portable_call(portable_endpoint):
 
 
 @portable
-async def inspect_invocation(argument, stdout, stderr, **options):
-    import inspect
-
-    submitting = "started" in options
+async def inspect_invocation(argument, *, emit, control, output, stdout_offset=None):
+    submitting = isinstance(argument, dict)
     if submitting:
-        pending = options["started"]({"remote_id": "test", "state": "running"})
-        if inspect.isawaitable(pending):
-            await pending
-    if options.get("output", True):
-        for sink, data in ((stdout, b"saved output"), (stderr, b"diagnostic")):
-            pending = sink.write(data)
-            if inspect.isawaitable(pending):
-                await pending
-    return {
+        await emit("started", {"remote_id": "test", "state": "running"})
+    if output:
+        await emit("out", b"saved output")
+        await emit("err", b"diagnostic")
+    await emit("terminal", {
         "state": "finished", "return_code": 0 if submitting else None, "argument": argument,
-        "controlled": "control" in options, "execution": submitting,
-        "output": options.get("output"), "offset": options.get("stdout_offset"),
-    }
-
+        "controlled": control is not None, "execution": submitting,
+        "output": output, "offset": stdout_offset,
+    })
 
 @pytest.mark.parametrize("mode, output, observe_only", [
     ("execute", True, False), ("execute", False, False),
@@ -73,7 +66,7 @@ def test_invocation_modes_preserve_arguments_and_output(portable_endpoint, mode,
         received = []
         operation = Operation.standalone(inspect_invocation)
 
-        def receive(data, kind):
+        def receive(data, kind, offset):
             received.append((kind, data))
 
         if mode == "execute":
@@ -92,7 +85,7 @@ def test_invocation_modes_preserve_arguments_and_output(portable_endpoint, mode,
         assert facts == {
             "state": "finished", "return_code": 0 if mode == "execute" else None, "argument": argument,
             "controlled": True, "execution": mode == "execute",
-            "output": None if mode == "execute" and output else True if output is None else output,
+            "output": True if output is None else output,
             "offset": None if mode == "execute" else 7,
         }
         assert received == ([] if output is False else [("out", b"saved output"), ("err", b"diagnostic")])
@@ -101,21 +94,14 @@ def test_invocation_modes_preserve_arguments_and_output(portable_endpoint, mode,
 
 
 @portable
-async def portable_controlled_start(request, stdout, stderr, *, started, control, output=True):
-    import inspect
-
-    pending = started({"remote_id": request["id"], "state": "running"})
-    if inspect.isawaitable(pending):
-        await pending
+async def portable_controlled_start(request, *, emit, control, output=True):
+    await emit("started", {"remote_id": request["id"], "state": "running"})
     if output or await control.readline() != b"follow\n":
         raise RuntimeError("Expected output subscription")
-    pending = stdout.write(b"following")
-    if inspect.isawaitable(pending):
-        await pending
+    await emit("out", b"following")
     if await control.readline() != b"unfollow\n":
         raise RuntimeError("Expected output unsubscription")
-    return {"state": "finished", "return_code": 0}
-
+    await emit("terminal", {"state": "finished", "return_code": 0})
 
 @pytest.mark.parametrize("cancel_waiter", [False, True])
 def test_subscription_roundtrip_survives_waiter_cancellation(portable_endpoint, cancel_waiter):
@@ -126,7 +112,7 @@ def test_subscription_roundtrip_survives_waiter_cancellation(portable_endpoint, 
         listener = lambda *_: None
         received = bytearray()
 
-        def output(data, kind):
+        def output(data, kind, offset):
             assert kind == "out"
             received.extend(data)
             if received == b"following":
@@ -210,6 +196,33 @@ def test_installed_class_helper_source_never_contains_supervisor_implementation(
     assert "class SupervisorStreams" not in script
 
 
+def test_local_live_invocation_preserves_native_message_objects():
+    accepted = {"state": "running", "remote_id": "test"}
+    result = {"state": "finished", "return_code": 0, "native_object": object()}
+    data = b"output"
+
+    async def produce(argument, *, emit, **options):
+        assert argument is result
+        await emit("started", accepted)
+        await emit("out", data)
+        await emit("terminal", result)
+
+    async def check():
+        received = []
+        call = await LocalTarget().open_call(
+            Operation.standalone(produce), result,
+            lambda chunk, kind, offset: received.append(chunk),
+        )
+        try:
+            assert await call.wait(acceptance=True) is accepted
+            assert await call.wait() is result
+            assert received[0] is data
+        finally:
+            await call.close()
+
+    asyncio.run(check())
+
+
 def test_local_operation_receives_and_returns_native_python_objects():
     value = object()
 
@@ -238,10 +251,10 @@ def test_ordinary_operations_do_not_execute_coroutines(portable_endpoint):
 
 
 @portable
-async def portable_controlled_follow(identity, stdout, stderr, *, control, output=True):
+async def portable_controlled_follow(identity, *, emit, control, output=True):
     if output or await control.readline() != b"follow\n":
         raise RuntimeError("Expected output subscription")
-    return {"state": "finished", "return_code": 0, "identity": identity}
+    await emit("terminal", {"state": "finished", "return_code": 0, "identity": identity})
 
 
 def test_existing_observation_rejects_submission_wait_but_can_subscribe(portable_endpoint):
@@ -269,7 +282,7 @@ def test_existing_observation_rejects_submission_wait_but_can_subscribe(portable
 
 @pytest.mark.parametrize("known, output", [(True, True), (False, True), (False, False)])
 def test_follow_replays_named_files_with_known_or_forwarded_completion(portable_endpoint, tmp_path, known, output):
-    from kkrunner.support.growing_file_tail import controlled_named_files
+    from kkrunner.support.growing_file_tail import observe_named_files
 
     path = tmp_path / "out"
     path.write_bytes(b"saved output")
@@ -283,12 +296,12 @@ def test_follow_replays_named_files_with_known_or_forwarded_completion(portable_
     async def verify():
         chunks = []
         reply = await asyncio.wait_for(portable_endpoint.follow(
-            Operation.standalone(controlled_named_files), facts if known else None,
-            lambda data, kind: chunks.append((kind, data)),
-            completion=None if known else completion, output=output, stdout_path=str(path),
+            Operation.standalone(observe_named_files), facts if known else None,
+            lambda data, kind, offset: chunks.append((kind, data)),
+            completion=None if known else asyncio.create_task(completion()), output=output, stdout_path=str(path),
             stdout_offset=0, stderr_offset=None,
         ), 5)
-        assert reply == dict(facts, output_drained=output)
+        assert reply == dict(facts if known else {}, output_drained=output)
         assert chunks == ([("out", b"saved output")] if output else [])
         assert seen == ([] if known else ["completion"])
 

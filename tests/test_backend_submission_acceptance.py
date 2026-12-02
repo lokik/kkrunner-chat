@@ -115,14 +115,15 @@ def test_interruption_preserves_only_already_received_submission_facts(outcome):
         facts = ({"state": "running", "remote_id": "accepted"} if outcome == "accepted"
                  else {"state": "failed", "failure_phase": "launch"})
 
-        async def invoke(started, receive):
+        async def invoke(emit):
             await release.wait()
             if outcome == "accepted":
-                started(facts)
+                await emit("started", facts)
             waiter.cancel()
             if outcome == "rejected":
-                return facts
-            await asyncio.Future()
+                await emit("terminal", facts)
+            else:
+                await asyncio.Future()
 
         call = Call(invoke, None)
         waiter = asyncio.create_task(call.wait(acceptance=True))
@@ -278,7 +279,10 @@ def test_call_ownership_controls_cancellation_and_retirement(observe_only, detac
         # to the actual live invocation, not a second backend method probe.
         backend = "direct" if observe_only else "kkrunner"
         run = native_call_run(configured_backend(backend), Target(), backend_id="accepted", detached=detached)
-        call = Call(lambda _, receive: terminal, send, retire=retire,
+        async def invoke(emit):
+            await emit("terminal", await terminal)
+
+        call = Call(invoke, send, retire=retire,
                     observe_only=observe_only, submitting=False)
         run._call = call
         cancel = asyncio.create_task(asyncio.to_thread(run._cancel_native, run.record))

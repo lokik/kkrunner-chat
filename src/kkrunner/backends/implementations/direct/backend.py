@@ -18,8 +18,8 @@ from .process import direct_status, observe_linux_process, parse_cancel_identity
 
 if TYPE_CHECKING:
     from typing import Awaitable, BinaryIO, Callable, Mapping, Optional, Union
-    from kkrunner.backends.contracts import AsyncByteSink, ByteSink, ControlReader
-    from kkrunner.backends.support.messages import ExecutionRequest, ExecutionReply
+    from kkrunner.backends.contracts import ControlReader
+    from kkrunner.backends.support.messages import ExecutionRequest
 
 
 class DirectBackend(Backend):
@@ -41,9 +41,9 @@ class DirectBackend(Backend):
     @portable
     @depends_on(direct_status, controlled_named_files)
     async def follow(
-        remote_id, stdout, stderr, *,
+        remote_id, *, emit,
         stdout_offset=0, stderr_offset=0, poll_interval=0.2,
-        stdout_path=None, stderr_path=None, started=None, output=True, control=None,
+        stdout_path=None, stderr_path=None, output=True, control=None,
     ):
         """Observe saved direct output without owning or restarting the job.
 
@@ -62,11 +62,12 @@ class DirectBackend(Backend):
                     return facts
                 await asyncio.sleep(poll_interval)
 
-        return await controlled_named_files(
-            completion(), stdout, stderr, stdout_path=stdout_path, stderr_path=stderr_path,
+        facts = await controlled_named_files(
+            completion(), emit, stdout_path=stdout_path, stderr_path=stderr_path,
             stdout_offset=stdout_offset, stderr_offset=stderr_offset,
             poll_interval=poll_interval, output=output, control=control,
         )
+        await emit("terminal", facts)
 
     @classmethod
     def reattach_unavailable_reason(cls, stream_paths):
@@ -147,19 +148,16 @@ class DirectBackend(Backend):
     @depends_on(controlled_named_files, open_new_output, wait_detached_process, prepare_target_outputs, validate_request, prepare_mpi, read_proc_stat, read_boot_id, status_reply, start_piped_process, stop_process_group, deliver_output, process_exit_reply, collect_piped_process, finish_owned_task)
     async def stream(
         request: ExecutionRequest, *,
-        stdout: Union[ByteSink, AsyncByteSink],
-        stderr: Union[ByteSink, AsyncByteSink],
+        emit: Callable[..., Awaitable[None]],
         control: ControlReader,
         files: Optional[Mapping[str, BinaryIO]] = None,
-        started: Optional[Callable[[ExecutionReply], Union[None, Awaitable[None]]]] = None,
         stdin: Optional[BinaryIO] = None,
         output: bool = True,
-    ) -> ExecutionReply:
+    ) -> None:
         """Run a process with streams and control supplied by its caller.
 
         The operation owns the child, its pipe readers and group termination.
-        Borrowed sinks may implement synchronous or asynchronous write(). The
-        control reader supplies lines: ``cancel`` terminates the process group;
+        The emitter carries invocation messages. The control reader supplies lines: ``cancel`` terminates the process group;
         EOF terminates the child only for attached execution. For a detached
         execution it ends observation. "follow" and "unfollow" control output
         delivery without changing process lifetime. Attached output is live-only;
@@ -252,14 +250,14 @@ class DirectBackend(Backend):
                     nonlocal facts
                     facts = dict(result, output_pending=True)
 
-                async def emit(kind, data):
+                async def deliver(kind, data):
                     nonlocal output_error
                     target = outputs.get(kind)
                     if target is not None:
                         await deliver_output(target, data)
                     if output and output_error is None:
                         try:
-                            await deliver_output(stdout if kind == "out" else stderr, data)
+                            await emit(kind, data)
                         except Exception as exc:
                             output_error = str(exc) or type(exc).__name__
 
@@ -310,10 +308,7 @@ class DirectBackend(Backend):
                         except (OSError, ValueError, subprocess.CalledProcessError):
                             pass
                     launch_resources.close()
-                    if started is not None:
-                        notification = started(outcome(status_reply("running")))
-                        if inspect.isawaitable(notification):
-                            await notification
+                    await emit("started", outcome(status_reply("running")))
                     if not detached:
                         if forwarded_input is not None:
                             tasks.append(asyncio.create_task(feed_input()))
@@ -358,7 +353,7 @@ class DirectBackend(Backend):
                         native = asyncio.create_task(wait_native())
                         tasks.append(native)
                         facts = await controlled_named_files(
-                            asyncio.shield(native), stdout, stderr,
+                            asyncio.shield(native), emit,
                             stdout_path=paths["out"], stderr_path=paths["err"],
                             control=control, output=output, cancel=stop,
                         )
@@ -369,7 +364,7 @@ class DirectBackend(Backend):
                             argv, cwd=request["directory"], stdin=input_stream,
                         )
                         facts = dict(await collect_piped_process(
-                            child, exited, stop_requested, emit, on_started=accept, on_exit=native_exit,
+                            child, exited, stop_requested, deliver, on_started=accept, on_exit=native_exit,
                         ), output_drained=True)
                         for task in reversed(tasks):
                             if task.done():
@@ -392,7 +387,6 @@ class DirectBackend(Backend):
 
             if output_error is not None:
                 facts = dict(facts, output_error=output_error)
-            return outcome(facts)
         except (Exception, asyncio.CancelledError) as exc:
             if facts is not None:
                 message = str(exc) or "Output observation interrupted"
@@ -400,9 +394,11 @@ class DirectBackend(Backend):
                     # The attached pipe owner retired without confirming all
                     # producer bytes. Preserve the exit, not a successful publication.
                     facts = dict(facts, output_pending=False, file_error=message)
-                return outcome(dict(facts, output_error=output_error or facts.get("output_error") or message))
-            if isinstance(exc, asyncio.CancelledError):
+                facts = dict(facts, output_error=output_error or facts.get("output_error") or message)
+            elif isinstance(exc, asyncio.CancelledError):
                 raise
-            if identity is not None and detached:
-                return outcome(status_reply("unknown", error=str(exc)))
-            return outcome(status_reply("failed", failure_phase="launch" if identity is None else "execution", error=str(exc)))
+            elif identity is not None and detached:
+                facts = status_reply("unknown", error=str(exc))
+            else:
+                facts = status_reply("failed", failure_phase="launch" if identity is None else "execution", error=str(exc))
+        await emit("terminal", outcome(facts))

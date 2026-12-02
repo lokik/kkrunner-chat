@@ -452,7 +452,7 @@ def test_supervisor_state_publication_failure_preserves_exit_code(tmp_path, monk
 
 @pytest.mark.parametrize("named_stderr", [False, True])
 def test_preconnected_supervisor_delivers_initial_bytes_even_before_client_reads(tmp_path, monkeypatch, named_stderr, _spec):
-    from kkrunner.backends.implementations.supervised.streams import receive
+    from tests._helpers import read_frames as receive
 
     async def check():
         _mock_terminal_publication(monkeypatch, lambda *args, **kwargs: None)
@@ -508,7 +508,8 @@ def test_preconnected_supervisor_delivers_initial_bytes_even_before_client_reads
 
 @pytest.mark.parametrize("owner", [False, True])
 def test_supervisor_resumes_named_cursors_but_not_unrecorded_bytes(tmp_path, owner):
-    from kkrunner.backends.implementations.supervised.streams import SupervisorStreams, receive
+    from kkrunner.backends.implementations.supervised.streams import SupervisorStreams
+    from tests._helpers import read_frames as receive
 
     async def check(path):
         streams = SupervisorStreams({"out": str(tmp_path / "out"), "err": None})
@@ -571,7 +572,7 @@ async def _wait_for_pending_exit(receipt_id):
 @pytest.mark.parametrize("disconnect", [False, True])
 def test_cancel_attached_job_with_backpressured_live_output(tmp_path, monkeypatch, disconnect, _spec):
     from kkrunner.backends.implementations.supervised import mailbox
-    from kkrunner.backends.implementations.supervised.streams import receive
+    from tests._helpers import read_frames as receive
 
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
 
@@ -653,7 +654,7 @@ def test_cancel_attached_job_with_backpressured_live_output(tmp_path, monkeypatc
 def test_natural_exit_remains_observable_during_attached_backpressure(tmp_path, monkeypatch, _spec):
     from kkrunner.backends import SupervisedBackend
     from kkrunner.backends.implementations.supervised import mailbox
-    from kkrunner.backends.implementations.supervised.streams import receive
+    from tests._helpers import read_frames as receive
     from kkrunner.remote.handles import encode_handle
     from kkrunner.support.process_identity import ProcessIdentity
 
@@ -831,7 +832,7 @@ def test_exited_process_with_open_output_pipe_reports_native_exit_and_pending_ou
 def test_draining_supervisor_serves_output_after_acknowledgement(tmp_path, monkeypatch, _spec):
     from kkrunner.backends import SupervisedBackend
     from kkrunner.backends.implementations.supervised import mailbox
-    from kkrunner.backends.implementations.supervised.streams import receive
+    from tests._helpers import read_frames as receive
     from kkrunner.remote.handles import encode_handle
     from kkrunner.support.process_identity import ProcessIdentity
 
@@ -896,7 +897,7 @@ def test_draining_supervisor_serves_output_after_acknowledgement(tmp_path, monke
 
 @pytest.mark.parametrize("detached", [False, True])
 def test_supervisor_wait_only_connection_receives_no_output(tmp_path, monkeypatch, detached, _spec):
-    from kkrunner.backends.implementations.supervised.streams import receive
+    from tests._helpers import read_frames as receive
 
     async def check():
         _mock_terminal_publication(monkeypatch, lambda *args, **kwargs: None)
@@ -1043,13 +1044,22 @@ def test_supervised_process_lifetime_after_client_sigkill(tmp_path, monkeypatch,
         "Path('completed').touch()"
     )
     launcher = """
-import asyncio, io, json, sys
+import asyncio, json, sys
 from kkrunner.backends.implementations.supervised.backend import SupervisedBackend
+from kkrunner.targets import LocalTarget
+from kkrunner.targets.contracts import Operation
 
-asyncio.run(SupervisedBackend.stream(
-    json.loads(sys.argv[1]), stdout=io.BytesIO(), stderr=io.BytesIO(),
-    started=lambda facts: None, output=False,
-))
+async def observe():
+    call = await LocalTarget().open_call(
+        Operation.for_backend(SupervisedBackend, "stream"),
+        json.loads(sys.argv[1]), lambda *_: None, output=False,
+    )
+    try:
+        await call.wait()
+    finally:
+        await call.close()
+
+asyncio.run(observe())
 """
     request = dict(argv=[sys.executable, "-c", command], directory=str(tmp_path),
                    detached=detached, submission_key="client-kill", output_file=str(tmp_path / "stdout"))

@@ -1,5 +1,7 @@
 """Native PSI/J submission, state, follow and recovery contract tests.
 
+from tests._helpers import capture_stream
+
 The backend implements static target operations. Client sessions, persistence
 and file transfers are covered by their own suites; none of those mechanisms
 requires a legacy PSI/J executor wrapper.
@@ -229,7 +231,7 @@ def test_target_follow_reads_scheduler_files_only_on_request(monkeypatch, tmp_pa
             pytest.fail("A status-only wait must not open a file tail")
         monkeypatch.setattr("kkrunner.support.growing_file_tail.follow_growing_files", unexpected)
     async def observe():
-        return await PsijBackend.follow(
+        return await capture_stream(PsijBackend.follow,
             handle(executor_name="pbs"), out, err, stdout_path=str(stdout),
             stderr_path=None, output=output, control=asyncio.StreamReader(),
         )
@@ -276,7 +278,7 @@ def test_psij_subscription_changes_keep_native_attachment(monkeypatch, tmp_path,
         monkeypatch.setattr(operations, "_attach_job", attach)
         monkeypatch.setattr("kkrunner.support.growing_file_tail.follow_growing_files", tail)
         out = Sink()
-        task = asyncio.create_task(PsijBackend.follow(
+        task = asyncio.create_task(capture_stream(PsijBackend.follow,
             handle(executor_name="pbs"), out, io.BytesIO(), stdout_path=str(path),
             output=first_read_fails, control=control,
         ))
@@ -322,7 +324,7 @@ def test_psij_follow_interprets_native_terminal_callback_without_worker_thread(m
             pytest.fail("Native terminal callback already supplies authoritative status")
 
         monkeypatch.setattr(operations.asyncio, "to_thread", unexpected)
-        return await PsijBackend.follow(
+        return await capture_stream(PsijBackend.follow,
             handle(executor_name=executor_name, url=url), io.BytesIO(), io.BytesIO(),
             output=False,
         )
@@ -348,7 +350,7 @@ def test_psij_output_delivery_error_preserves_native_completion(monkeypatch, tmp
             raise OSError("receiver unavailable")
 
     async def observe():
-        return await asyncio.wait_for(PsijBackend.follow(
+        return await asyncio.wait_for(capture_stream(PsijBackend.follow,
             handle(executor_name="pbs"), Sink(), io.BytesIO(), stdout_path=str(path),
             control=asyncio.StreamReader() if controlled else None,
         ), 3)
@@ -409,7 +411,7 @@ def test_psij_first_terminal_callback_wins_across_threads(monkeypatch):
         native = Job()
         native.update("ACTIVE")
         monkeypatch.setattr(operations, "_attach_job", lambda _: native)
-        task = asyncio.create_task(PsijBackend.follow(
+        task = asyncio.create_task(capture_stream(PsijBackend.follow,
             handle(), io.BytesIO(), io.BytesIO(), output=False,
         ))
         try:
@@ -477,7 +479,7 @@ def test_psij_operations_share_validated_native_attachment(monkeypatch, operatio
 
     def invoke(identity):
         if operation == "follow":
-            return asyncio.run(PsijBackend.follow(identity, io.BytesIO(), io.BytesIO(), output=False))
+            return asyncio.run(capture_stream(PsijBackend.follow, identity, io.BytesIO(), io.BytesIO(), output=False))
         if operation == "status":
             return PsijBackend.status([identity])[0]
         return PsijBackend.cancel(identity)
@@ -508,7 +510,7 @@ def test_psij_invalid_native_observation_reaches_waiting_client(monkeypatch, ini
         else:
             native.update("ACTIVE")
         monkeypatch.setattr(operations, "_attach_job", lambda identity: native)
-        task = asyncio.create_task(PsijBackend.follow(
+        task = asyncio.create_task(capture_stream(PsijBackend.follow,
             handle(), io.BytesIO(), io.BytesIO(), output=False,
         ))
         try:

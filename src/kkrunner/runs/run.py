@@ -667,24 +667,13 @@ class Run:
         subscription = self._output_observers
         if self._call is None:
             facts = await backend_execution.follow_native(
-                execution, output_receiver(subscription.emit_bytes, follow_options),
-                subscription=subscription, **follow_options,
+                execution, subscription.emit_bytes,
+                subscription=subscription, follow_options=follow_options,
             )
         else:
             facts = await self._call.wait(subscription)
         status = decode_job_status(facts)
-        if facts.get("output_error") is not None:
-            return status, OSError(facts["output_error"]), False
-        # A subscription can cross the terminal frame, including a fast
-        # submission that completes before the live follower starts. Replay
-        # named streams only when their delivery has not been confirmed.
-        replay = (
-            status.state.is_terminal and not status.output_pending
-            and facts.get("output_drained") is not True
-            and status.failure_phase not in (FailurePhase.LAUNCH, FailurePhase.SUBMISSION)
-            and bool(follow_options["stdout_path"] or follow_options["stderr_path"])
-        )
-        return status, None, replay
+        return status, *backend_execution.observation_delivery(status, follow_options, facts)
 
     def _close_call(self):
         """Close an owned invocation, preserving native error and caller interruption."""
@@ -804,8 +793,15 @@ class Run:
                     except Exception:
                         status = None
                     if status is not None and (status.state.is_terminal or status.file_error is not None):
-                        publication_interrupt = self._record_received(status, before=queried)
-                        interrupted = interrupted or publication_interrupt
+                        delivery = backend_execution.recovered_observation(
+                            queried.execution, failure, status, follow_options,
+                            output=self._output_observers.enabled,
+                        )
+                        if delivery is not None:
+                            reply = status, *delivery
+                        else:
+                            publication_interrupt = self._record_received(status, before=queried)
+                            interrupted = interrupted or publication_interrupt
         if reply is None:
             # The caller settles its owned invocation before declaring loss.
             stopped = failure is None or (
@@ -823,14 +819,12 @@ class Run:
         # Output delivery is optional and cannot invalidate a committed
         # native receipt. A caller interruption must still be propagated.
         if interrupted is None and replay and self._output_observers.enabled:
-            from kkrunner.support.growing_file_tail import controlled_named_files
-
             try:
                 delivered = run_on_client_loop_sync(
-                    observe, before.execution.target.follow,
-                    Operation.standalone(controlled_named_files), {},
-                    output_receiver(self._output_observers.emit_bytes, follow_options),
-                    subscription=self._output_observers, **follow_options,
+                    observe, backend_execution.replay_output, before.execution.target,
+                    self._output_observers.emit_bytes, subscription=self._output_observers,
+                    follow_options=follow_options,
+                    required=isinstance(failure, ObservationUnavailable),
                 )
                 if delivered is not None and delivered.get("output_error") is not None:
                     raise OSError(delivered["output_error"])

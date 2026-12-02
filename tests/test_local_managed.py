@@ -263,10 +263,10 @@ def test_local_follow_uses_psij_backend_with_original_job_identity(tmp_path, mon
 
     calls = []
 
-    async def follow(job_ref, stdout, stderr, *, control, **options):
+    async def follow(job_ref, *, emit, control, **options):
         assert isinstance(control, asyncio.StreamReader)
         calls.append((job_ref, options))
-        return {"state": "running", "return_code": None}
+        await emit("terminal", {"state": "running", "return_code": None})
 
     monkeypatch.setattr(PsijBackend, "follow", staticmethod(follow))
     client = execution_configuration(PsijBackend, backend_options={"executor_name": "pbs", "url": "local"})

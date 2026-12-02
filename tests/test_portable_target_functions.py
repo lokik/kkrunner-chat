@@ -126,7 +126,7 @@ def test_remote_bootstraps_are_source_only_and_compile(mode):
     command = rpc.operation_command(
         Operation.standalone(query_files),
         python=(sys.executable,),
-        submitting=True if mode == "framed" else None,
+        live=mode == "framed",
         stream=mode if mode in ("input", "output") else None,
     )
     script = command[-1]

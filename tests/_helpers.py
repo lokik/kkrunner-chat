@@ -264,3 +264,76 @@ def capture_output_fixture(files, *, require_outputs=True):
     from kkrunner.files.availability import discover_result_files, snapshot_result_files
 
     return snapshot_result_files(discover_result_files(files, require_outputs=require_outputs), sync=False)
+
+
+async def follow_backend(backend, identity, stdout, stderr, **options):
+    """Observe through the actual client recovery and invocation boundary."""
+    import asyncio
+    from types import SimpleNamespace
+    from kkrunner.client.backend_execution import follow_saved_execution
+    from kkrunner.targets import LocalTarget
+
+    target = LocalTarget()
+    execution = SimpleNamespace(backend=SimpleNamespace(implementation=backend, name=backend.name),
+                                target=target, backend_id=identity, available=True)
+    sinks = {"out": stdout, "err": stderr}
+    return await asyncio.to_thread(
+        follow_saved_execution, execution, lambda data, kind: sinks[kind].write(data),
+        follow_options=dict(dict(stdout_path=None, stderr_path=None,
+                                 stdout_offset=0, stderr_offset=0), **options),
+    )
+
+
+def emit_to(stdout, stderr):
+    from kkrunner.files.streams import deliver_output
+    sinks = {"out": stdout, "err": stderr}
+
+    async def emit(kind, data):
+        await deliver_output(sinks[kind], data)
+
+    return emit
+
+
+async def capture_stream(operation, argument, stdout=None, stderr=None, *, started=None, **options):
+    """Exercise the actual receiving contract, using test output sinks."""
+    from kkrunner.remote.stream import FrameDecoder
+    from kkrunner.targets.calls import Call
+    from kkrunner.targets.contracts import Operation
+
+    sink = emit_to(stdout, stderr)
+
+    async def invoke(send):
+        async def emit(kind, data, *, offset=None):
+            # Direct producer tests inject failures at its message boundary,
+            # before the invocation owner accepts the message.
+            if kind == "started" and started is not None:
+                started(data)
+            elif kind in ("out", "err"):
+                await sink(kind, data)
+            await send(kind, data, offset=offset)
+
+        if Operation.standalone(operation).framed:
+            decoder = FrameDecoder(emit)
+            await operation(argument, write=decoder.write, **options)
+            decoder.finish()
+        else:
+            await operation(argument, emit=emit, **options)
+
+    call = Call(invoke, None)
+    try:
+        return await call.wait()
+    finally:
+        await call.close()
+
+
+async def read_frames(source):
+    """Expose the actual wire decoder's messages for protocol tests."""
+    from kkrunner.remote.stream import FrameDecoder, MAX_CHUNK
+    from kkrunner.targets.calls import validate_message
+
+    decoder = FrameDecoder(None)
+    while chunk := await source.read(MAX_CHUNK):
+        for kind, offset, data in decoder.feed(chunk):
+            validate_message(kind, data)
+            yield kind, offset, data
+    decoder.finish()

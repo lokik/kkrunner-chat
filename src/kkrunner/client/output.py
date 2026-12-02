@@ -115,10 +115,15 @@ class OutputObservers:
 
 def output_receiver(on_output, follow_options):
     """Advance the shared byte cursor only after accepting the chunk."""
-    def receive(data, kind):
+    def receive(data, kind, offset=None):
         key = f"std{kind}_offset"
-        offset = follow_options[key]
+        previous = follow_options[key]
+        if offset is not None and previous is not None and offset != previous:
+            if follow_options.get(f"std{kind}_path") is not None or offset < previous:
+                from kkrunner.remote.stream import StreamProtocolError
+                raise StreamProtocolError("Output offset mismatch")
         on_output(data, kind)
-        if offset is not None:
-            follow_options[key] = offset + len(data)
+        position = previous if offset is None else offset
+        if position is not None:
+            follow_options[key] = position + len(data)
     return receive

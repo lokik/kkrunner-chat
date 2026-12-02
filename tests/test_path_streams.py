@@ -1,5 +1,7 @@
 """Path-valued specs work without application-owned pre-opened handles."""
 
+from tests._helpers import capture_stream
+
 from tests._helpers import execution_configuration, configured_run
 
 import sys
@@ -219,16 +221,16 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
 
     class Trace:
         async def open_call(self, operation, request, on_output, **options):
-            def record(data, kind):
+            def record(data, kind, offset=None):
                 observed.append((kind, data))
-                on_output(data, kind)
+                on_output(data, kind, offset)
             return await super().open_call(operation, request, record, **options)
 
         async def follow(self, operation, identity, on_output, **options):
             assert operation.backend is not None, "A drained subscription needs no terminal file replay"
-            def record(data, kind):
+            def record(data, kind, offset=None):
                 observed.append((kind, data))
-                on_output(data, kind)
+                on_output(data, kind, offset)
             return await super().follow(operation, identity, record, **options)
 
     class TracedLocal(Trace, LocalTarget):
@@ -344,7 +346,7 @@ def test_detached_direct_restarts_failed_file_reader(tmp_path, monkeypatch):
         monkeypatch.setattr(growing_file_tail, "read_output_chunks", read)
         control = asyncio.StreamReader()
         out = Sink()
-        task = asyncio.create_task(DirectBackend.stream(
+        task = asyncio.create_task(capture_stream(DirectBackend.stream,
             {
                 "directory": str(tmp_path),
                 "argv": [sys.executable, "-c",

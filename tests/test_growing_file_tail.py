@@ -1,5 +1,7 @@
 """Tests for the shared growing-file observation contract."""
 
+from tests._helpers import emit_to
+
 import asyncio
 import io
 import os
@@ -366,7 +368,7 @@ def test_completed_controlled_observation_without_subscription_never_opens_strea
 
     async def check():
         assert await controlled_named_files(
-            facts, None, None, stdout_path=path, control=asyncio.StreamReader(), output=False,
+            facts, emit_to(None, None), stdout_path=path, control=asyncio.StreamReader(), output=False,
         ) == dict(facts, output_drained=False)
 
     asyncio.run(check())
@@ -390,7 +392,7 @@ def test_completed_named_replay_stops_on_unsubscribe(tmp_path):
                 pass
 
         facts = await asyncio.wait_for(controlled_named_files(
-            {"state": "finished"}, Sink(), Sink(), stdout_path=path, stderr_path=None,
+            {"state": "finished"}, emit_to(Sink(), Sink()), stdout_path=path, stderr_path=None,
             stdout_offset=0, stderr_offset=0, poll_interval=.1, output=True, control=control,
         ), 2)
         assert facts["state"] == "finished"
@@ -441,7 +443,7 @@ def test_control_eof_ends_observation_without_requesting_native_cancellation():
                 released.set()
 
         task = asyncio.create_task(controlled_named_files(
-            completion(), None, None, control=control, output=False, poll_interval=.02,
+            completion(), emit_to(None, None), control=control, output=False, poll_interval=.02,
             cancel=lambda: cancellations.append(True),
         ))
         try:
@@ -496,7 +498,7 @@ def test_subscription_retains_cursor_and_open_source(tmp_path, notification_mode
 
         sink = Sink()
         task = asyncio.create_task(controlled_named_files(
-            completion(), sink, None, stdout_path=path, control=control,
+            completion(), emit_to(sink, None), stdout_path=path, control=control,
             output=reuse, poll_interval=.02,
         ))
         try:
@@ -624,7 +626,7 @@ def test_named_replay_reports_delivery_error_without_changing_native_facts(tmp_p
                 pass
 
         result = await asyncio.wait_for(controlled_named_files(
-            facts, Sink(), None, stdout_path=path, stderr_path=None,
+            facts, emit_to(Sink(), None), stdout_path=path, stderr_path=None,
             stdout_offset=0, stderr_offset=0,
             control=asyncio.StreamReader() if controlled else None,
         ), 2)
@@ -660,7 +662,7 @@ def test_subscription_retains_delivery_error_after_successful_retry(tmp_path):
         failed = asyncio.Event()
         sink = Sink()
         reply = await asyncio.wait_for(controlled_named_files(
-            completion, sink, None, stdout_path=path, control=control,
+            completion, emit_to(sink, None), stdout_path=path, control=control,
         ), 2)
         assert failed.is_set()
         assert sink.getvalue() == b"output"
@@ -696,7 +698,7 @@ def test_completed_replay_freezes_range_before_first_delivery(tmp_path, monkeypa
             completion.set_result(facts)
         sink, errors = Sink(), io.BytesIO()
         reply = await asyncio.wait_for(controlled_named_files(
-            completion, sink, errors, stdout_path=path, stderr_path=late,
+            completion, emit_to(sink, errors), stdout_path=path, stderr_path=late,
             stdout_offset=0, stderr_offset=0, output=True, poll_interval=3600,
             control=asyncio.StreamReader() if controlled else None,
         ), 2)
@@ -786,7 +788,7 @@ def test_client_managed_completion_owns_its_future(tmp_path, output):
         control = asyncio.StreamReader()
         control.feed_data(b"complete\n")
         reply = await asyncio.wait_for(controlled_named_files(
-            None, sink, None, stdout_path=path, stderr_path=None,
+            None, emit_to(sink, None), stdout_path=path, stderr_path=None,
             stdout_offset=0, stderr_offset=0, poll_interval=.02, output=output, control=control,
         ), 2)
         assert reply == {"output_drained": output}
@@ -800,7 +802,7 @@ def test_completion_command_is_only_valid_for_client_owned_observation(tmp_path,
     async def check():
         if completion_kind == "missing-control":
             with pytest.raises(ValueError, match="requires a control channel"):
-                await controlled_named_files(None, None, None, output=False)
+                await controlled_named_files(None, emit_to(None, None), output=False)
             return
         control = asyncio.StreamReader()
         control.feed_data(b"complete\n")
@@ -816,7 +818,7 @@ def test_completion_command_is_only_valid_for_client_owned_observation(tmp_path,
 
         with pytest.raises(ValueError, match="Unknown observation control command"):
             await asyncio.wait_for(controlled_named_files(
-                native, Sink(), None, stdout_path=path if completion_kind == "native-confirmed" else None,
+                native, emit_to(Sink(), None), stdout_path=path if completion_kind == "native-confirmed" else None,
                 output=completion_kind == "native-confirmed", control=control, poll_interval=.02,
             ), 2)
         if completion_kind == "native-pending":
@@ -838,7 +840,7 @@ def test_named_file_observation_projects_both_streams_and_offsets(tmp_path):
         facts = {"state": "finished", "return_code": 0}
         finished.set_result(facts)
         reply = await controlled_named_files(
-            finished, stdout, stderr, stdout_path=out, stderr_path=err,
+            finished, emit_to(stdout, stderr), stdout_path=out, stderr_path=err,
             stdout_offset=4, stderr_offset=7, poll_interval=.02, output=True, control=None,
         )
         assert reply == facts
@@ -886,8 +888,7 @@ def test_observer_owns_sources_and_reader_borrows_them(tmp_path, monkeypatch, ob
         async def check():
             if observer:
                 assert await controlled_named_files(
-                    _completed({"state": "finished", "return_code": 0}),
-                    io.BytesIO(), None, stdout_path=path,
+                    _completed({"state": "finished", "return_code": 0}), emit_to(io.BytesIO(), None), stdout_path=path,
                     output=True, poll_interval=.02,
                 ) == {"state": "finished", "return_code": 0}
             else:
@@ -915,8 +916,7 @@ def test_merged_stream_is_opened_and_delivered_only_once(tmp_path, notification_
         other = str(tmp_path / "subdir" / ".." / "merged") if alias else str(path)
         out, err = io.BytesIO(), io.BytesIO()
         assert await controlled_named_files(
-            _completed({"state": "finished", "return_code": 0}),
-            out, err, stdout_path=path, stderr_path=other,
+            _completed({"state": "finished", "return_code": 0}), emit_to(out, err), stdout_path=path, stderr_path=other,
             output=True, poll_interval=.02,
         ) == {"state": "finished", "return_code": 0}
         assert out.getvalue() == b"merged output"
@@ -994,7 +994,7 @@ def test_named_observation_rejects_invalid_cursor_before_native_wait(tmp_path, o
     async def check():
         with pytest.raises(ValueError, match="Invalid out output offset"):
             await controlled_named_files(
-                completion(), io.BytesIO(), None, stdout_path=tmp_path / "output",
+                completion(), emit_to(io.BytesIO(), None), stdout_path=tmp_path / "output",
                 stdout_offset=offset, output=output,
             )
 
@@ -1058,7 +1058,7 @@ def test_unsubscribe_invalidates_concurrent_reader_drain_confirmation(tmp_path, 
 
         monkeypatch.setattr("kkrunner.support.growing_file_tail.follow_growing_files", reader)
         task = asyncio.create_task(controlled_named_files(
-            completion, io.BytesIO(), None, stdout_path=tmp_path / "out",
+            completion, emit_to(io.BytesIO(), None), stdout_path=tmp_path / "out",
             control=control, output=True, poll_interval=.2,
         ))
         try:
@@ -1091,7 +1091,7 @@ def test_file_observer_only_reads_control_while_observing(client_completion):
 
     async def check():
         result = await controlled_named_files(
-            None if client_completion else facts, None, None,
+            None if client_completion else facts, emit_to(None, None),
             control=Control(), output=False,
         )
         assert result == ({"output_drained": False} if client_completion else dict(facts, output_drained=False))
@@ -1123,7 +1123,7 @@ def test_known_uncontrolled_replay_needs_no_tasks_or_futures(tmp_path, monkeypat
             patch.setattr(asyncio.get_running_loop(), "create_future", unexpected)
             patch.setattr("kkrunner.support.growing_file_tail.output_notifications", unexpected)
             observed = await controlled_named_files(
-                completion, sink, None, stdout_path=path,
+                completion, emit_to(sink, None), stdout_path=path,
                 output=output, poll_interval=.2,
             )
         assert observed is facts
@@ -1150,7 +1150,7 @@ def test_uncontrolled_native_wait_without_output_needs_no_wait_set(tmp_path, mon
             patch.setattr(asyncio, "create_task", unexpected)
             patch.setattr("kkrunner.support.growing_file_tail.output_notifications", unexpected)
             observed = await controlled_named_files(
-                completion, None, None,
+                completion, emit_to(None, None),
                 stdout_path=None if output else tmp_path / "out",
                 output=output,
             )
@@ -1192,7 +1192,7 @@ def test_interrupted_reader_preserves_confirmed_completion(tmp_path, interruptio
                 await asyncio.Future()
 
         task = asyncio.create_task(controlled_named_files(
-            completion, Sink(), None, stdout_path=str(path), control=control,
+            completion, emit_to(Sink(), None), stdout_path=str(path), control=control,
         ))
         try:
             await asyncio.wait_for(entered.wait(), 2)
@@ -1226,7 +1226,7 @@ def test_terminal_empty_or_missing_stream_validates_cursor(tmp_path, present, of
 
     async def check():
         reply = await controlled_named_files(
-            facts, sink, None, stdout_path=path, stdout_offset=offset,
+            facts, emit_to(sink, None), stdout_path=path, stdout_offset=offset,
             control=asyncio.StreamReader(),
         )
         assert reply["state"] == "finished"

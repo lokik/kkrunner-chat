@@ -9,41 +9,17 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from kkrunner.backends.contracts import decode_job_status
 from kkrunner.files.streams import _close_distinct, deliver_output, open_new_output, validate_offsets
 from kkrunner.support.durability import fsync_directory
 from kkrunner.support.growing_file_tail import read_output_chunks
 from kkrunner.remote.stream import (
-    MAX_CHUNK as _CHUNK, STREAM_MAGIC, StreamProtocolError, encode_frame, read_frames,
+    MAX_CHUNK as _CHUNK, STREAM_MAGIC, encode_frame, read_magic,
 )
 
 CANCEL_ACK = b'{"accepted":true}\n'
 _HIGH = 512 * 1024
 _LOW = 128 * 1024
 _MAX_REQUEST = 4096
-
-
-class SupervisorConnectionError(ConnectionError):
-    """Socket I/O failed, independently of the client's output consumer."""
-
-
-async def receive(reader):
-    """Receive supervisor frames, distinguishing a lost socket from invalid data."""
-    frames = read_frames(reader)
-    try:
-        async for kind, offset, payload in frames:
-            if kind == "started":
-                raise StreamProtocolError("Unexpected supervisor start frame")
-            yield kind, offset, payload
-            if kind == "terminal":
-                return
-        raise SupervisorConnectionError("Supervisor stream ended without terminal frame")
-    except StreamProtocolError as exc:
-        raise ValueError(str(exc)) from exc
-    except (asyncio.IncompleteReadError, BrokenPipeError, ConnectionResetError, ConnectionAbortedError) as exc:
-        raise SupervisorConnectionError(str(exc)) from exc
-    finally:
-        await frames.aclose()
 
 
 @dataclass(eq=False)
@@ -318,24 +294,19 @@ class SupervisorStreams:
         _close_distinct(self._spools.values())
 
 
-async def follow_socket(path, offsets, stdout, stderr, *, paths,
-                        connection=None, output=True, control=None):
-    """Deliver FOLLOW output and commit its cursors after successful writes."""
-    sinks = {"out": stdout, "err": stderr}
+async def relay_observation(path, offsets, write, *, connection=None, output=True, control=None):
+    """Own the supervisor socket while the invocation forwards its body."""
     try:
         reader, writer = await asyncio.open_unix_connection(path, sock=connection)
     except (FileNotFoundError, ConnectionRefusedError, ConnectionResetError,
-            ConnectionAbortedError, BrokenPipeError) as exc:
-        raise SupervisorConnectionError(str(exc)) from exc
-    relay = terminal = None
+            ConnectionAbortedError, BrokenPipeError):
+        return None
+    relay = None
     try:
         if connection is None:
-            try:
-                request = {"command": "observe", "offsets": offsets, "output": output}
-                writer.write(json.dumps(request).encode() + b"\n")
-                await writer.drain()
-            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError) as exc:
-                raise SupervisorConnectionError(str(exc)) from exc
+            request = {"command": "observe", "offsets": offsets, "output": output}
+            writer.write(json.dumps(request).encode() + b"\n")
+            await writer.drain()
         if control is not None:
             async def forward_control():
                 try:
@@ -345,35 +316,14 @@ async def follow_socket(path, offsets, stdout, stderr, *, paths,
                 finally:
                     writer.close()
             relay = asyncio.create_task(forward_control())
-        frames = receive(reader)
-        try:
-            while True:
-                try:
-                    kind, offset, data = await frames.__anext__()
-                except SupervisorConnectionError:
-                    # A normally returned relay means control EOF. Its task
-                    # already records the distinction from a failed relay.
-                    if (relay is None or not relay.done() or relay.cancelled()
-                            or relay.exception() is not None):
-                        raise
-                    # We deliberately closed this observation. It establishes
-                    # neither successful execution nor a terminal receipt.
-                    from kkrunner.backends.support.messages import status_reply
-                    from kkrunner.execution import RunState
-                    return status_reply(RunState.UNKNOWN)
-                if kind == "terminal":
-                    if control is None:
-                        data.pop("output_drained", None)
-                    terminal = data
-                    return terminal
-                previous = offsets[kind]
-                if (previous is not None and offset != previous
-                        and not (control is not None and paths[kind] is None and offset > previous)):
-                    raise ValueError("Supervisor FOLLOW offset mismatch")
-                await deliver_output(sinks[kind], data)
-                offsets[kind] = offset + len(data)
-        finally:
-            await frames.aclose()
+        # An inherited connection follows the initial acceptance message,
+        # so only that socket's greeting has already been sent to the caller.
+        if connection is not None:
+            await read_magic(reader)
+        while chunk := await reader.read(_CHUNK):
+            await write(chunk)
+    except (asyncio.IncompleteReadError, ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+        return None
     finally:
         if relay is not None:
             relay.cancel()
@@ -388,7 +338,3 @@ async def follow_socket(path, offsets, stdout, stderr, *, paths,
             pass
         except OSError:
             logging.getLogger(__name__).warning("Supervisor socket cleanup failed", exc_info=True)
-        except asyncio.CancelledError:
-            if terminal is None or not decode_job_status(terminal).state.is_terminal:
-                raise
-            logging.getLogger(__name__).warning("Supervisor socket cleanup interrupted after native receipt")

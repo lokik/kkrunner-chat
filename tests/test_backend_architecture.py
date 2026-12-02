@@ -1,5 +1,7 @@
 """Behavioral checks for backend/location independence and portable direct I/O."""
 
+from tests._helpers import capture_stream
+
 from tests._helpers import execution_configuration, configured_run
 from kkrunner.client.backend_execution import status_executions
 
@@ -115,7 +117,7 @@ def test_cancel_stops_calculation_while_remote_output_is_blocked(tmp_path, descr
     )
     command = operation_command(
         Operation.for_backend(DirectBackend, "stream"),
-        python=(sys.executable, "-I"), submitting=True,
+        python=(sys.executable, "-I"), live=True,
     )
     payload = operation_payload(({
         "argv": [sys.executable, "-u", "-c", code], "directory": str(tmp_path), "detached": False,
@@ -176,7 +178,7 @@ def test_local_direct_preserves_client_streams_and_working_directory(tmp_path):
     output, error = BytesIO(), BytesIO()
 
     async def execute():
-        return await DirectBackend.stream(
+        return await capture_stream(DirectBackend.stream,
             {"argv": [sys.executable, "-c", "print('local')"], "directory": str(tmp_path), "detached": False},
             stdout=output, stderr=error, control=asyncio.StreamReader(),
         )
