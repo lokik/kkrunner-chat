@@ -6,7 +6,6 @@ Live and historical callers own their resources and storage boundaries.
 
 from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState, RunState
 from kkrunner.files.transport import requires_file_transfer
-from kkrunner.runs.records import _has_record_changes
 
 
 def collection_failure_phase(target, files, file_state=RunFileState.COLLECTING):
@@ -19,11 +18,10 @@ def collection_failure_phase(target, files, file_state=RunFileState.COLLECTING):
 def skipped_collection_fields(target, files, *, preprocessing_error=None):
     """Settle unused outputs, retaining a preparation error or an existing file failure."""
     files = files.with_outputs(files.outputs.publish_results(pending=("skipped", None)))
-    failed = files.outputs.first_failed_file
     phase, message = None, None
     if preprocessing_error is not None:
         phase, message = FailurePhase.PREPROCESSING, preprocessing_error
-    elif failed:
+    elif (failed := files.outputs.first_failed_file):
         phase = collection_failure_phase(target, files)
         message = failed.availability_message or "File collection failed"
     return dict(files=files, file_state=RunFileState.FAILED if phase is not None else RunFileState.DONE,
@@ -31,7 +29,7 @@ def skipped_collection_fields(target, files, *, preprocessing_error=None):
 
 
 def collection_fields(record, *, files=None, collection_error=None):
-    """Classify committed producer facts and optional new file progress."""
+    """Classify a completed decision, or return None while collection is pending."""
     producer_error = record.file_message if record.file_failure_phase == FailurePhase.OUTPUT else None
     if files is None:
         files = record.files
@@ -51,11 +49,10 @@ def collection_fields(record, *, files=None, collection_error=None):
         phase = collection_failure_phase(target, files, record.file_state)
         message = failed.availability_message or "File collection failed"
         files = files.with_outputs(files.outputs.publish_results(pending=("failed", message)))
-    elif files.outputs.captured_at is None:
-        state = record.file_state
-    else:
-        # The record decides whether captured files require application processing.
+    elif files.outputs.captured_at is not None:
         state = RunFileState.READY
+    else:
+        return None
     return dict(files=files, file_state=state, file_failure_phase=phase, file_message=message)
 
 
@@ -160,14 +157,7 @@ def complete_processing(record, process_result, *, publish=None):
         result, error = None, exc
     else:
         fields = dict(file_state=RunFileState.POSTPROCESSED)
-    return publish_file_fields(record, fields, publish=publish), result, error
-
-
-def publish_file_fields(record, fields, *, publish=None):
-    """Publish changed file facts through either owner, never a no-op transaction."""
-    if not _has_record_changes(record, fields):
-        return record
-    return (publish or record.update_files)(**fields)
+    return (publish or record.update_files)(**fields), result, error
 
 
 def finish_files(record, *, publish=None, close_error=None, collect=True, retrieve_ended=True):
@@ -186,15 +176,17 @@ def finish_files(record, *, publish=None, close_error=None, collect=True, retrie
         # A late cancellation of an already captured result is the only
         # remaining completion work outside discovery and collection.
         if close_error is None and record.file_completion_pending:
-            record = publish_file_fields(record, dict(file_state=RunFileState.DONE), publish=publish)
+            record = (publish or record.update_files)(file_state=RunFileState.DONE)
         return record, close_error if record.is_active else None
 
     error = close_error
     files, target = record.files, record.execution.target
     fields = collection_fields(record, collection_error=error)
-    if collect and fields["file_state"].is_finalizing and target.available and (
-        retrieve_ended or not requires_file_transfer(target, shared_filesystem=files.shared_filesystem)
-    ):
+    if fields is None:
+        if not collect or not target.available or (
+            not retrieve_ended and requires_file_transfer(target, shared_filesystem=files.shared_filesystem)
+        ):
+            return record, None
         try:
             validate_collection(target, files)
         except (OSError, SubprocessError, RuntimeError, ValueError) as exc:
@@ -214,9 +206,7 @@ def finish_files(record, *, publish=None, close_error=None, collect=True, retrie
             except Exception as exc:
                 files, error = None, exc
             if error is None:
-                record = publish_file_fields(
-                    record, dict(files=files, file_state=RunFileState.COLLECTING), publish=publish,
-                )
+                record = (publish or record.update_files)(files=files, file_state=RunFileState.COLLECTING)
                 files = record.files
             elif not isinstance(error, Exception):
                 raise error
@@ -231,13 +221,14 @@ def finish_files(record, *, publish=None, close_error=None, collect=True, retrie
             except Exception as exc:
                 files, error = None, exc
             if error is not None and not isinstance(error, Exception):
-                publish_file_fields(record, dict(files=files, file_state=RunFileState.COLLECTING), publish=publish)
+                if files is not record.files:
+                    (publish or record.update_files)(files=files, file_state=RunFileState.COLLECTING)
                 raise error
         fields = collection_fields(record, files=files, collection_error=error)
-        if fields["file_state"].is_finalizing:
+        if fields is None:
             raise RuntimeError("Successful file collection did not capture its files")
 
-    record = publish_file_fields(record, fields, publish=publish)
+    record = (publish or record.update_files)(**fields)
     if record.file_state == RunFileState.FAILED and (
             error is None or record.file_failure_phase == FailurePhase.OUTPUT):
         error = OSError(record.file_message if record.file_message is not None else "Run file processing failed")
