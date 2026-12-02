@@ -1789,13 +1789,13 @@ def test_download_retry_rejects_unrelated_file_failure_before_reservation(tmp_pa
     from kkrunner.runs import FailurePhase
 
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = RunRecord.new(directory=tmp_path, target=SshTarget("cluster"), remote_directory="/remote",
+    record = RunRecord.new(store=manager.store, directory=tmp_path, target=SshTarget("cluster"), remote_directory="/remote",
         files=FileManifest(mapping=FileMapping(tmp_path, "/remote"),
             outputs=named_outputs(stdout=FileEntry(tmp_path / "run.out", "/remote/run.out"))))
     bad = save_snapshot(manager.store.save(record), state=RunState.FAILED, return_code=17,
         failure_phase=FailurePhase.EXECUTION, file_state=RunFileState.FAILED,
         file_failure_phase=FailurePhase.FILES)
-    competing = RunRecord.new(directory=tmp_path, target=record.execution.target,
+    competing = RunRecord.new(store=manager.store, directory=tmp_path, target=record.execution.target,
         remote_directory="/remote", files=record.files)
     with manager.store.observation_lock(competing):
         reserved = manager.reserve(competing)

@@ -553,7 +553,7 @@ def test_output_exclusion_without_relevant_declarations_needs_no_alias_lookup(tm
 @pytest.mark.parametrize("required, excluded, expected", [
     (True, False, "failed"),
     (False, False, "skipped"),
-    (True, "uncollected", "skipped"),
+    (True, "input", "skipped"), (True, "uncollected", "skipped"),
 ])
 def test_local_pattern_without_collectable_members(tmp_path, required, excluded, expected):
     pattern = str(tmp_path / "result-*.dat")
@@ -561,8 +561,9 @@ def test_local_pattern_without_collectable_members(tmp_path, required, excluded,
     if excluded:
         path.write_bytes(b"input")
     manifest = FileManifest(
+        input_declarations=(FileEntry(str(path)),) if excluded == "input" else (),
         outputs=OutputFiles(declarations=(FileEntry(pattern, kind="pattern", optional=not required, availability_state="pending"),),
-                            uncollected=(FileEntry(str(path)),) if excluded else ()))
+                            uncollected=(FileEntry(str(path)),) if excluded == "uncollected" else ()))
     found = discover_result_files(manifest)
     assert (found.outputs.declarations is None) and not ordinary_outputs(found.outputs)
     if expected == "failed":

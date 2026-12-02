@@ -1004,14 +1004,15 @@ def test_collection_keeps_native_outcome_and_existing_file_diagnostics(tmp_path,
     files = FileManifest(outputs=named_outputs(stdout=FileEntry(
         path, "/remote/run.out" if remote else None, availability_state="pending")),
         mapping=FileMapping(tmp_path, "/remote", shared_filesystem=route == "shared_failure") if remote else None)
-    if remote:
-        files = files.with_outputs(files.outputs.publish_results({
-            str(path): {"availability": ("failed", "file observation failed")}}))
     record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path,
         target=client.target, backend=client.backend, remote_directory="/remote" if remote else None,
         files=files, processing_required=not remote))
     record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
                            execution=record.execution.submitted("native-job"))
+    if remote:
+        files = files.with_outputs(files.outputs.publish_results({
+            str(path): {"availability": ("failed", "file observation failed")}}))
+        record = save_snapshot(record, files=files)
 
     def call(target, operation, identity):
         assert operation.method == "acknowledge" and identity == "native-job"

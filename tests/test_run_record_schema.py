@@ -354,6 +354,6 @@ def test_record_persists_immutable_json_metadata(tmp_path):
     ({"nested": [float("nan")]}, ValueError, "Out of range"),
     ({"nested": [float("inf")]}, ValueError, "Out of range"),
 ])
-def test_metadata_rejects_non_json_values_and_keys(value, exception, message):
+def test_metadata_rejects_non_json_values_and_keys(tmp_path, value, exception, message):
     with pytest.raises(exception, match=message):
-        RunRecord.new(metadata=value)
+        RunRecord.new(directory=tmp_path, metadata=value)
