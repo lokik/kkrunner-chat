@@ -112,8 +112,6 @@ class FileVersion:
         if expected is not None:
             if previous is not None:
                 raise ValueError("Capture accepts previous or expected, not both")
-            if expected.digest is None and expected.fingerprint is None:
-                raise FileVersionCaptureError(f"No observed identity for {path}")
             previous = expected
             digest = digest or expected.digest is not None
         strict = require_digest or expected is not None
@@ -124,9 +122,15 @@ class FileVersion:
             if fingerprint is None:
                 fingerprint = file_fingerprint(resolved)
             content_digest = None
+            if expected is not None and expected.digest is None and expected.fingerprint is None:
+                raise FileVersionCaptureError(f"No observed identity for {path}")
             if not stat_module.S_ISREG(fingerprint.mode):
                 if strict:
                     raise FileVersionCaptureError(f"Expected file at {resolved}")
+            elif expected is not None and expected.fingerprint is not None and (
+                    fingerprint.size != expected.fingerprint.size
+                    or expected.digest is None and fingerprint != expected.fingerprint):
+                raise FileVersionCaptureError(f"File identity changed before capture: {resolved}")
             elif (digest and previous is not None and fingerprint == previous.fingerprint
                     and (not strict or previous.digest is not None)):
                 return previous
@@ -180,25 +184,15 @@ class FileVersion:
 
     def state(self, path: str | Path) -> FileState:
         """Return the current relationship of a path to the captured version."""
-        path = Path(normalized_local_path(path))
         try:
-            before = file_fingerprint(path)
-            if not stat_module.S_ISREG(before.mode):
-                return FileState.OVERWRITTEN
-            if self.fingerprint is not None:
-                if before == self.fingerprint:
-                    return FileState.CURRENT
-                if before.size != self.fingerprint.size:
-                    return FileState.OVERWRITTEN
-            if self.digest is None:
-                return FileState.OVERWRITTEN
-
-            _, digest = observe_file_contents(path, before)
+            self.capture(path, expected=self, digest=self.digest is not None)
         except FileNotFoundError:
             return FileState.MISSING
+        except FileVersionCaptureError:
+            return FileState.OVERWRITTEN
         except OSError:
             return FileState.UNAVAILABLE
-        return FileState.CURRENT if digest == self.digest else FileState.OVERWRITTEN
+        return FileState.CURRENT
 
 
 __all__ = [
