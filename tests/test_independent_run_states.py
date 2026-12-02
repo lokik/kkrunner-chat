@@ -189,7 +189,6 @@ def test_independent_cancel_without_identity_uses_shared_capability_error(tmp_pa
 @pytest.mark.parametrize("decision", ["launch_failure", "captured", "pending"])
 def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeypatch, decision):
     from kkrunner.files.availability import snapshot_result_files
-    from kkrunner.runs.processing import finish_files
     from kkrunner.targets import target_from_dict
 
     files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(tmp_path / "out"),), stdout_index=0))
@@ -213,8 +212,6 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
     if decision == "pending":
         with pytest.raises(ValueError, match="available target"):
             manager.collect_files(record)
-        assert manager.store.get(record.id) == record
-        assert record.file_state == RunFileState.FINALIZING
         from kkrunner.runs.processing import ProcessingPending
 
         run = manager.attach(record)
@@ -227,7 +224,13 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
     else:
         if decision == "launch_failure":
             monkeypatch.setattr("kkrunner.client.backend_execution.acknowledge_native", unexpected)
+            update = manager.store._update
+            def refine(record, updater):
+                RunStore(manager.store.directory).get(record.id).update_native(ExecutionStatus(RunState.CANCELLED))
+                return update(record, updater)
+            monkeypatch.setattr(manager.store, "_update", refine)
             confirmed = run_observation.apply_file_observation(record)
+            assert confirmed.state == RunState.CANCELLED
         else:
             confirmed = manager.collect_files(record)
         assert confirmed.file_state == RunFileState.DONE

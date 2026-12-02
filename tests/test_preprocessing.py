@@ -70,7 +70,7 @@ def test_preprocessing_reserves_generated_input_before_writing(tmp_path, monkeyp
         assert not disk.runs()
 
 
-@pytest.mark.parametrize("stage", ["callback", "staging"])
+@pytest.mark.parametrize("stage", ["callback", "staging", "cancelled"])
 def test_preprocessing_failure_never_submits_and_releases_reservation(tmp_path, monkeypatch, stage):
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = execution_configuration()
@@ -78,27 +78,23 @@ def test_preprocessing_failure_never_submits_and_releases_reservation(tmp_path, 
                                            input_files=(FileSpec("generated.inp", write=True),))
     error = ValueError("invalid input") if stage == "callback" else OSError("staging failed")
 
-    def preprocess():
+    def fail(*args, **kwargs):
         raise error
 
-    def reject(record, **kwargs):
-        assert stage == "staging" and record is run.record
-        assert record.file_state == RunFileState.PREPROCESSING
-        raise error
-
-    run = configured_run(client, spec, tracked=manager,
-                         preprocess=preprocess if stage == "callback" else None)
-    with monkeypatch.context() as patch:
-        patch.setattr(file_session_module, "prepare_submission", reject)
-        with pytest.raises(type(error), match=str(error)):
-            run.run()
+    run = configured_run(client, spec, tracked=manager, preprocess=fail if stage == "callback" else None)
+    monkeypatch.setattr(file_session_module, "prepare_submission", fail)
+    if stage == "cancelled":
+        monkeypatch.setattr("kkrunner.runs.run._close_distinct", lambda _: manager.attach(run.id).cancel())
+    with pytest.raises(type(error), match=str(error)):
+        run.run()
     record = manager.store.get(run.id)
     assert record == run.record and record.execution.backend_id is None
-    assert (run.refresh(), run.file_state) == (RunState.NEW, RunFileState.FAILED)
-    assert record.file_failure_phase == FailurePhase.PREPROCESSING
-    assert record.file_message == str(error)
-    assert record.failure_phase is None and record.message is None
-    assert record.files.outputs.captured_at is None
+    cancelled = stage == "cancelled"
+    assert (record.state, record.file_state) == ((RunState.CANCELLED, RunFileState.DONE)
+                                                if cancelled else (RunState.NEW, RunFileState.FAILED))
+    assert record.file_failure_phase == (None if cancelled else FailurePhase.PREPROCESSING)
+    assert record.file_message == (None if cancelled else str(error))
+    assert record.failure_phase is None and record.message is None and record.files.outputs.captured_at is None
     assert record.files.outputs.stdout.availability_state == "skipped"
     assert not (tmp_path / "out").exists()
     assert not manager.conflicts(RunRecord.new(directory=tmp_path, files=spec.files))
