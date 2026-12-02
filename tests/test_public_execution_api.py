@@ -66,6 +66,10 @@ def test_reused_target_and_named_streams(tmp_path, capsys):
     (True, "error", True),
 ])
 def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked, kind, callback_fails, caplog):
+    from threading import get_ident
+    from kkrunner.client.output import OutputObserverWarning
+
+    caller, threads, seen, accepted = get_ident(), {}, [], []
     delivered = []
     notified_records = []
     captured = []
@@ -76,6 +80,7 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked
     error = ValueError("parser failed")
 
     def process(outcome):
+        threads['process'] = get_ident()
         current = manager.store.get(run.id) if tracked else run.record
         assert current.files.outputs.captured_at is not None
         if manager:
@@ -86,6 +91,7 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked
         return "parsed" if kind == "parsed" else None
 
     def completed(result):
+        threads['complete'] = get_ident()
         delivered.append(result)
         if manager is not None:
             notified_records.append(manager.store.get(run.id))
@@ -96,18 +102,36 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked
         if callback_fails:
             raise RuntimeError("completion callback failed")
 
+    def receive(text, kind):
+        threads['output'] = get_ident()
+        seen.append(text)
+
+    def broken(*args):
+        raise ValueError('observer failed')
+
+    def submitted(current):
+        threads['accepted'] = get_ident()
+        accepted.append(current)
+
     run = Run.create(
         ExecutionSpec.from_declarations((sys.executable, "-c", "print('result')"), directory=tmp_path, output_file=output),
         tracked=manager if tracked else False,
         process_result=None if kind == "raw" else process,
-        callback=completed,
+        callback=completed, output_listener=broken,
     )
-    if kind == "error":
-        with pytest.raises(ValueError) as caught:
-            run.run()
-        assert caught.value is error
-    else:
-        assert run.run() is run.result
+    run.add_output_listener(receive)
+    options = dict(on_submitted=submitted, validate_inputs=lambda _: threads.update(validate=get_ident()))
+    with pytest.warns(OutputObserverWarning, match='observer failed'):
+        if kind == 'error':
+            with pytest.raises(ValueError) as caught:
+                run.run(**options)
+            assert caught.value is error
+        else:
+            assert run.run(**options) is run.result
+    assert accepted == [run]
+    assert ''.join(seen) == output.read_text() == 'result\n'
+    assert threads.pop('output') != caller
+    assert threads == dict.fromkeys(('accepted', 'validate', 'complete') + (() if kind == 'raw' else ('process',)), caller)
     result, exception, record = run.result, run.exception, run.record
     with pytest.raises(RuntimeError, match="observation already completed"):
         run.run()
@@ -155,71 +179,6 @@ def test_explicit_store_and_default_policy(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "other-state"))
     assert RunManager.get_default().store.directory == tmp_path / "other-state" / "kkrunner" / "runs"
     assert default.store.directory == tmp_path / "state" / "kkrunner" / "runs"
-
-
-def test_untracked_record_metadata_does_not_require_tracking():
-    identity = dated_id("standalone")
-    run = Run.create("program", tracked=False, run_id=identity,
-                     metadata={"test": {"name": "example"}})
-    try:
-        assert run.id == identity
-        assert run.record.metadata["test"]["name"] == "example"
-        assert run.record.store is None
-        assert run.manager is None
-    finally:
-        run.close()
-    with pytest.raises(ValueError, match="Project membership"):
-        Run.create("program", project_id="project")
-
-
-def test_run_callbacks_use_caller_thread_except_live_output(tmp_path):
-    import threading
-    from kkrunner.client.output import OutputObserverWarning
-    seen = []
-    caller = threading.current_thread()
-
-    threads = {}
-
-    def output(text, kind):
-        threads["output"] = threading.current_thread()
-        seen.append(text)
-
-    def process(outcome):
-        threads["process"] = threading.current_thread()
-        return outcome
-
-    def broken(*args):
-        raise ValueError("observer failed")
-
-    run = configured_run(execution_configuration(),
-        ExecutionSpec.from_declarations((sys.executable, "-c", "print('caller')"),
-                                        directory=tmp_path, output_file="out"),
-        process_result=process, output_listener=broken,
-    )
-    run.add_output_listener(output)
-    accepted = []
-    def validate(files):
-        threads["validate"] = threading.current_thread()
-
-    run.callback = lambda result: threads.update(complete=threading.current_thread())
-    def submitted(current):
-        threads["accepted"] = threading.current_thread()
-        accepted.append(current)
-
-    with pytest.warns(OutputObserverWarning, match="observer failed"):
-        result = run.run(on_submitted=submitted, validate_inputs=validate)
-
-    assert result.return_code == 0
-    assert threads["validate"] is caller
-    assert threads["accepted"] is caller
-    assert threads["complete"] is caller
-    assert "".join(seen) == (tmp_path / "out").read_text() == "caller\n"
-    assert accepted == [run]
-    assert run.result == result
-    assert threads['output'] is not caller
-    assert threads['process'] is caller
-    assert threads['output'] is not threads['process']
-
 
 
 @pytest.mark.parametrize("old_store", ["same", "disk", "memory"])
@@ -347,9 +306,13 @@ def test_untracked_custom_target_needs_no_persistent_representation(tmp_path, me
     target = CustomTarget()
     client = execution_configuration(target=target)
     spec = ExecutionSpec.from_declarations((sys.executable, "-c", "pass"),directory=tmp_path)
-    run = configured_run(client, spec)
+    identity = dated_id("standalone")
+    run = configured_run(client, spec, run_id=identity, metadata={"test": {"name": "example"}})
     assert run.record.execution.target is target
-    assert run.record.store is None
+    assert run.id == identity and run.record.metadata["test"]["name"] == "example"
+    assert run.record.store is None and run.manager is None
+    with pytest.raises(ValueError, match="Project membership"):
+        Run.create("program", project_id="project")
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     with pytest.raises(TypeError, match="Persistent runs require"):
         store.save(run.record)
