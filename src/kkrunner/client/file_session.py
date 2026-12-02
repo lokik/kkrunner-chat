@@ -181,26 +181,24 @@ def _stage_inputs(endpoint, manifest, plan, input_targets, *, sync, digest_input
         # Only NEVER leaves input identities to be observed after staging.
         # Other policies already obtained every requested digest.
         observation_paths = [target for target in input_targets if plan[target].kind == "file"] if verify else ()
-        digest = digests if verify else {}
         if outputs.caches and manifest.output_sync != FileSyncPolicy.NEVER:
             requests = dict.fromkeys((entry.remote_path, entry.kind) for entry in outputs.caches)
-            cache_requests = tuple(requests)
-            requests.update(dict.fromkeys((path, "file") for path in observation_paths))
-            observations = observe_members(requests, target=endpoint, root=manifest.mapping.remote_root, digest=digest)
-            outputs = replace(outputs, cache_baselines=tuple(
-                (path, observations[path]["fingerprint"]) for path in dict.fromkeys(
-                    path for request in cache_requests for path, _ in requests[request])))
-            if verify:
-                for entry in outputs.caches:
-                    if entry.kind == "tree":
-                        for _ in select_members(plan, entry, requests[entry.remote_path, entry.kind],
-                                                required=False, remote=True, by_target=True,
-                                                map_other=manifest.mapping.map_remote, availability="pending"):
-                            pass
-        else:
+            requests.update(((path, "file"), None) for path in observation_paths)
+            observations = observe_members(requests, target=endpoint, root=manifest.mapping.remote_root,
+                                           digest=digests if verify else {})
+            baselines = {}
+            for entry in outputs.caches:
+                members = requests[entry.remote_path, entry.kind]
+                baselines.update((path, observations[path]["fingerprint"]) for path, _ in members)
+                if verify and entry.kind == "tree":
+                    for _ in select_members(plan, entry, members, required=False, remote=True, by_target=True,
+                                            map_other=manifest.mapping.map_remote, availability="pending"):
+                        pass
+            outputs = replace(outputs, cache_baselines=tuple(baselines.items()))
+        elif observation_paths:
             observations = file_transport.query_target_files(
-                endpoint, observation_paths, digest=True if len(digest) == len(observation_paths) else digest or False,
-            ) if observation_paths else {}
+                endpoint, observation_paths, digest=True if len(digests) == len(observation_paths) else digests or False,
+            )
         for path in observation_paths:
             item = observations.get(path)
             if item is not None and item["status"] == "ok" and stat.S_ISREG(item["fingerprint"].mode):
@@ -209,8 +207,8 @@ def _stage_inputs(endpoint, manifest, plan, input_targets, *, sync, digest_input
             else:
                 del plan[path]
         selected = (
-            (plan[target], FileVersion(fingerprint=None, digest=digests[target])
-             if digests.get(target) is not None else None)
+            (plan[target], FileVersion(fingerprint=None, digest=digest)
+             if (digest := digests.get(target)) is not None else None)
             for target in input_targets if target in plan
         )
 
