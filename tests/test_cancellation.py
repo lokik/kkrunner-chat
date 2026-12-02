@@ -136,24 +136,30 @@ def test_prelaunch_cancellation_preserves_application_input(tmp_path, monkeypatc
     assert path.read_text() == "data"
 
 
-def test_cancellation_during_preprocessing_leaves_cleanup_to_submission(tmp_path):
+@pytest.mark.parametrize("stage", ["preprocess", "validate"])
+def test_cancellation_during_preparation_leaves_cleanup_to_submission(tmp_path, stage):
     from concurrent.futures import ThreadPoolExecutor
 
     entered, release = Event(), Event()
     path = tmp_path / "input"
 
-    def preprocess():
+    if stage == "validate":
         path.write_text("data")
+
+    def checkpoint(*_):
+        if stage == "preprocess":
+            path.write_text("data")
         entered.set()
         assert release.wait(5)
         assert path.read_text() == "data"
 
-    run = configured_run(execution_configuration(), 
+    run = configured_run(execution_configuration(),
         ExecutionSpec.from_declarations(
-            ("true",),directory=tmp_path, input_file=FileSpec(path, write=True)), preprocess=preprocess,
+            ("true",),directory=tmp_path, input_file=FileSpec(path, write=True)),
+        preprocess=checkpoint if stage == "preprocess" else None,
     )
     with ThreadPoolExecutor(max_workers=1) as pool:
-        outcome = pool.submit(run.run)
+        outcome = pool.submit(run.run, validate_inputs=checkpoint if stage == "validate" else None)
         try:
             assert entered.wait(5)
             assert run.cancel() is None
