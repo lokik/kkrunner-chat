@@ -12,35 +12,21 @@ from tests._helpers import native_call_run
 @pytest.mark.parametrize("accepted", [False, True])
 def test_warning_promoted_to_exception_preserves_submission_certainty(accepted):
     import warnings
+    from kkrunner.backends.contracts import confirm_submission
     from kkrunner.execution import MpiNotFoundWarning
 
-    class Call:
-        async def wait(self, *, acceptance=False):
-            assert acceptance
-            if accepted:
-                return {"state": "running", "remote_id": "accepted", "mpi_warning": "without MPI"}, None
-            return {"state": "failed", "failure_phase": "launch", "error": "cannot launch",
-                                 "mpi_warning": "without MPI"}, None
-
-    class Target(TransportTarget):
-        async def open_call(self, *args, **kwargs):
-            return Call()
-
-    def exercise():
-        binding = native_call_run(configured_backend("direct"), Target())
-        options = dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None)
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", MpiNotFoundWarning)
-            expected = ObservationUnavailable if accepted else SubmissionNotStarted
-            with pytest.raises(expected) as error:
-                binding._submit_native(binding.record, {}, follow_options=options)
-        if accepted:
-            assert error.value.backend_id == "accepted"
-            assert isinstance(error.value.__cause__, MpiNotFoundWarning)
-        else:
-            assert str(error.value) == "cannot launch"
-
-    exercise()
+    facts = ({"state": "running", "remote_id": "accepted"} if accepted
+             else {"state": "failed", "failure_phase": "launch", "error": "cannot launch"})
+    facts["mpi_warning"] = "without MPI"
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", MpiNotFoundWarning)
+        with pytest.raises(ObservationUnavailable if accepted else SubmissionNotStarted) as error:
+            confirm_submission(facts)
+    if accepted:
+        assert error.value.backend_id == "accepted"
+        assert isinstance(error.value.__cause__, MpiNotFoundWarning)
+    else:
+        assert str(error.value) == "cannot launch"
 
 
 @pytest.mark.parametrize("backend, stage", [("direct", "open"), ("kkrunner", "acceptance")])
@@ -101,46 +87,6 @@ def test_interrupted_live_wait_preserves_accepted_native_reply(monkeypatch):
     assert identity == "accepted"
     assert status == decode_job_status({"state": "running"})
     assert deferred is interrupt
-
-
-@pytest.mark.parametrize("outcome", ["accepted", "rejected", "pending"])
-def test_interruption_preserves_only_already_received_submission_facts(outcome):
-    import asyncio
-    from kkrunner.targets.calls import Call
-
-    async def exercise():
-        release = asyncio.Event()
-        facts = ({"state": "running", "remote_id": "accepted"} if outcome == "accepted"
-                 else {"state": "failed", "failure_phase": "launch"})
-
-        async def invoke(emit):
-            await release.wait()
-            if outcome == "accepted":
-                await emit("started", facts)
-            waiter.cancel()
-            if outcome == "rejected":
-                await emit("terminal", facts)
-            else:
-                await asyncio.Future()
-
-        call = Call(invoke, None)
-        waiter = asyncio.create_task(call.wait(acceptance=True))
-        try:
-            await asyncio.sleep(0)
-            release.set()
-            if outcome == "pending":
-                with pytest.raises(asyncio.CancelledError):
-                    await waiter
-            else:
-                reply = await waiter
-                if outcome == "accepted":
-                    assert reply == (facts, None)
-                else:
-                    assert reply == ({}, decode_job_status(facts))
-        finally:
-            await call.close()
-
-    asyncio.run(exercise())
 
 
 @pytest.mark.parametrize("facts, certainty", [

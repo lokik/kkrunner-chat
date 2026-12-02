@@ -509,25 +509,32 @@ def test_interrupted_follow_keeps_only_confirmed_exit(terminal, interruption):
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("outcome, forward", [("finished", False), ("failed", True), ("pending", True)])
-def test_interrupted_wait_preserves_only_received_outcomes(outcome, forward):
+@pytest.mark.parametrize("acceptance, outcome, forward", [
+    (True, "accepted", False), (True, "rejected", False), (True, "pending", False),
+    (False, "finished", False), (False, "failed", True), (False, "pending", True),
+])
+def test_interrupted_wait_preserves_only_received_outcomes(acceptance, outcome, forward):
     async def exercise():
         release = asyncio.Event()
         facts = {"state": "finished", "return_code": 0}
+        started = {"state": "running", "remote_id": "accepted"}
+        rejected = {"state": "failed", "failure_phase": "launch"}
         failure = OSError("native failure")
 
         async def invoke(emit):
             await release.wait()
+            if outcome == "accepted":
+                await emit("started", started)
             waiter.cancel()
-            if outcome == "pending":
+            if outcome in ("pending", "accepted"):
                 await asyncio.Future()
             if outcome == "failed":
                 raise failure
-            await emit("terminal", facts)
+            await emit("terminal", rejected if outcome == "rejected" else facts)
 
         completion = asyncio.get_running_loop().create_future()
-        call = Call(invoke, None, submitting=False)
-        waiter = asyncio.create_task(call.wait(completion=completion if forward else None))
+        call = Call(invoke, None, submitting=acceptance)
+        waiter = asyncio.create_task(call.wait(acceptance=acceptance, completion=completion if forward else None))
         try:
             await asyncio.sleep(0)
             await asyncio.sleep(0)
@@ -540,7 +547,9 @@ def test_interrupted_wait_preserves_only_received_outcomes(outcome, forward):
                     await waiter
                 assert caught.value is failure
             else:
-                assert await waiter == decode_reply(facts)
+                expected = ((started, None) if outcome == "accepted" else
+                            ({}, decode_reply(rejected)[0]) if outcome == "rejected" else decode_reply(facts))
+                assert await waiter == expected
             assert not completion.done()
         finally:
             completion.cancel()
