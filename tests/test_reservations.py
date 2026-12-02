@@ -1,5 +1,4 @@
 from kkrunner import RunState
-from kkrunner.runs.stores import file_ownership, resolve_record
 from tests._helpers import named_outputs
 from kkrunner.runs.records import RunRecord
 from tests._helpers import reserve_submitting
@@ -17,7 +16,7 @@ import pytest
 
 from tests._helpers import capture_output_fixture
 from kkrunner import RunFileState
-from kkrunner.runs import DuplicateSubmissionError
+from kkrunner.runs import DuplicateSubmissionError, FailurePhase
 from kkrunner import ExecutionSpec, RunManager, RunStore
 from kkrunner.files import FileEntry, FileManifest, FileMapping, OutputFiles
 from kkrunner.targets import SshTarget
@@ -83,10 +82,11 @@ def test_reservations_lock_the_instance_that_writes_history(tmp_path, monkeypatc
     primary = RunStore(tmp_path / "runs")
     owner = RunStore(primary.directory)
     manager = RunManager(primary)
-    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(tmp_path / "out"),), stdout_index=0))
     historical = owner.save(replace(
-        RunRecord.new(store=owner, directory=tmp_path, files=files),
+        RunRecord.new(store=owner, directory=tmp_path, processing_required=True),
         state=RunState.FINISHED, return_code=0, file_state=RunFileState.FAILED,
+        file_failure_phase=FailurePhase.POSTPROCESSING,
+        files=capture_output_fixture(FileManifest()),
     ))
     acquired = []
 
@@ -103,11 +103,9 @@ def test_reservations_lock_the_instance_that_writes_history(tmp_path, monkeypatc
 
     observe(primary)
     observe(owner)
-    with file_ownership(historical) as (store, owned):
-        assert owned
-        published = manager._reactivate_file_reservation(resolve_record(historical, store), RunFileState.COLLECTING)
+    assert manager.retry_postprocessing(historical, lambda outcome: outcome.return_code) == 0
     assert acquired == [owner]
-    assert published.store is owner
+    assert owner.get(historical.id).file_state == RunFileState.POSTPROCESSED
 
     acquired.clear()
     fresh = RunRecord.new(store=owner, directory=tmp_path)

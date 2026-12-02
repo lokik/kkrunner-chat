@@ -194,8 +194,10 @@ class RunManager:
         with self._scoped_reservation(scope, owner=owner):
             yield
 
-    def _reactivate_file_reservation(self, record, file_state):
-        """Check the new phase's footprint and publish it under the same reservation locks."""
+    def _claim_file_phase(self, record, file_state):
+        """Retain an active reservation or atomically admit its new footprint."""
+        if record.is_active:
+            return record.update_files(file_state=file_state)
         with self._reservation_transaction(record.store) as check:
             def update(latest):
                 candidate = latest._with_files(file_state=file_state)
@@ -218,7 +220,7 @@ class RunManager:
             if not current.file_completion_pending:
                 if not current.collection_retry_required():
                     return current
-                current = self._reactivate_file_reservation(current, RunFileState.COLLECTING)
+                current = self._claim_file_phase(current, RunFileState.COLLECTING)
             current = run_observation.finish_observed_files(current, ownership, retrieve_ended=True)
             if current.file_state.is_finalizing:
                 raise ValueError("File collection requires an available target")
@@ -232,10 +234,7 @@ class RunManager:
             record = resolve_record(run, store)
             if record.state == RunState.CANCELLED:
                 raise ValueError("Cancelled calculations cannot be postprocessed")
-            if record.is_active:
-                claimed = record.update_files(file_state=RunFileState.POSTPROCESSING)
-            else:
-                claimed = self._reactivate_file_reservation(record, RunFileState.POSTPROCESSING)
+            claimed = self._claim_file_phase(record, RunFileState.POSTPROCESSING)
             # Purely local processing; receipt cleanup, if still needed,
             # belongs to explicit acknowledgement reconciliation.
             return complete_processing(claimed, process_result)[1]
