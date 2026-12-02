@@ -298,10 +298,21 @@ class RunRecord:
                     file_message=None):
         """Compute the file transition without publishing it."""
         changes = {}
+        if file_state == RunFileState.COLLECTING and self.file_state == RunFileState.FAILED:
+            if not self.state.is_terminal or not self.execution.target.available:
+                raise ValueError("File collection requires a confirmed exit and an available target")
+            if self.file_failure_phase == FailurePhase.DISCOVERY:
+                raise ValueError("Result discovery failed; there is no download plan to retry")
+            if (self.file_failure_phase != FailurePhase.DOWNLOAD
+                    or self.files.outputs.captured_at is not None):
+                raise ValueError("Only failed downloads of ended jobs can be retried")
+            files = self.files.with_outputs(self.files.outputs.publish_results(retry_failed=True))
         if files is not None and self.files.outputs.captured_at is None:
             changes["files"] = files
         if file_state is not None:
-            if file_state == RunFileState.POSTPROCESSING:
+            if file_state == RunFileState.READY and not self.processing_required:
+                file_state = RunFileState.DONE
+            elif file_state == RunFileState.POSTPROCESSING:
                 if not self.processing_required or not self.state.is_terminal:
                     raise ValueError("Processing requires an ended calculation and a declared processor")
                 if not (self.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
@@ -309,10 +320,10 @@ class RunRecord:
                             and self.file_failure_phase == FailurePhase.POSTPROCESSING)):
                     raise ValueError("Only ready, failed or interrupted postprocessing can be retried")
                 if self.files.outputs.captured_at is None:
-                    raise ValueError("Postprocessing requires captured artifacts")
+                    raise ValueError("Postprocessing requires captured files")
             if (file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
                     and self.state == RunState.CANCELLED):
-                # Settle cancellation against the native facts at publication.
+                # Decide cancellation against the latest native facts.
                 file_state = RunFileState.DONE
             changes.update(file_state=file_state, file_failure_phase=file_failure_phase,
                            file_message=file_message)

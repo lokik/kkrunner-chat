@@ -106,7 +106,14 @@ def test_native_exit_evidence_is_merged_independently_of_storage(tmp_path, stora
 
 
 @pytest.mark.parametrize("memory", [False, True])
-def test_owned_collection_preserves_materialized_inputs_and_native_facts(tmp_path, memory):
+@pytest.mark.parametrize("processing_required, native, expected", [
+    (False, RunState.FINISHED, RunFileState.DONE),
+    (True, RunState.FINISHED, RunFileState.READY),
+    (True, RunState.CANCELLED, RunFileState.DONE),
+])
+def test_owned_collection_preserves_materialized_inputs_and_native_facts(
+    tmp_path, memory, processing_required, native, expected,
+):
     from kkrunner import MemoryRunStore
     from kkrunner.files import FileEntry, FileManifest, FileVersion
     from tests._helpers import capture_output_fixture
@@ -122,7 +129,8 @@ def test_owned_collection_preserves_materialized_inputs_and_native_facts(tmp_pat
     manifest = FileManifest(input_declarations=None,
         input_path=source, input_members=(FileEntry(source, version=baseline),),
         outputs=OutputFiles(declarations=(FileEntry(output),)))
-    record = store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=manifest))
+    record = store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=manifest,
+                                      processing_required=processing_required))
     record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DISCOVERING)
 
     with store.observation_lock(record):
@@ -130,10 +138,10 @@ def test_owned_collection_preserves_materialized_inputs_and_native_facts(tmp_pat
         source.write_text("new input")
         captured = capture_output_fixture(owned.files)
         # Another client can refine native facts but cannot collect files.
-        native = owned.update_native(ExecutionStatus(RunState.FINISHED, return_code=7))
-        assert native.return_code == 7
-        published = owned.update_files(files=captured, file_state=RunFileState.DONE)
-        assert published.return_code == 7
+        owned.update_native(ExecutionStatus(native, return_code=7))
+        published = owned.update_files(files=captured, file_state=RunFileState.READY)
+        assert published.state == native and published.return_code == 7
+        assert published.file_state == expected
         assert published.files == captured
         assert owned.update_native(ExecutionStatus(RunState.RUNNING)).files == captured
         assert input_versions(published.files)[0].fingerprint == baseline.fingerprint

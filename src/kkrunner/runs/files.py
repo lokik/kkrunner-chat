@@ -1,7 +1,7 @@
 """File versions, snapshots and verified retrieval for tracked runs.
 
-Operations use an explicitly resolved record and its target. RunManager owns
-history lookup and lifecycle transitions.
+Operations use an explicitly resolved record and its target, under the
+caller's file ownership.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from kkrunner.client.file_access import download_result_files, plan_result_downl
 from kkrunner.files.transport import requires_file_transfer
 from kkrunner.files.queries import ensure_directories
 from kkrunner.files.versions import FileState, directory_state
-from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState, RunState
+from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState
 from kkrunner.runs.conflicts import FileReference, FileReservation, filesystem_namespace
 from kkrunner.runs.records import _changed_record
 

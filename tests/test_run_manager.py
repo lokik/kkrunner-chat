@@ -23,18 +23,14 @@ def _manager(tmp_path):
     return RunManager(RunStore(tmp_path / "runs"))
 
 
-@pytest.mark.parametrize("file_state", [
-    RunFileState.READY, RunFileState.POSTPROCESSING, RunFileState.FAILED,
-])
-def test_cancelled_history_rejects_processing_retry(tmp_path, file_state):
+def test_cancelled_history_rejects_processing_retry(tmp_path):
     from dataclasses import replace
     manager = _manager(tmp_path)
     record = RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True)
     record = manager.store.save(replace(
-        record, state=RunState.CANCELLED, file_state=file_state,
+        record, state=RunState.CANCELLED, file_state=RunFileState.FAILED,
         files=capture_output_fixture(record.files),
-        file_failure_phase=(FailurePhase.POSTPROCESSING
-                            if file_state == RunFileState.FAILED else None),
+        file_failure_phase=FailurePhase.POSTPROCESSING,
     ))
     processed = []
     with pytest.raises(ValueError, match="Cancelled calculations"):
@@ -446,8 +442,8 @@ def test_settles_cancelled_processing_only_after_owner_releases(
 
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unexpected)
     monkeypatch.setattr("kkrunner.client.file_session.validate_collection", unexpected)
-    monkeypatch.setattr("kkrunner.runs.processing.verify_processing_files", unexpected)
-    monkeypatch.setattr("kkrunner.runs.files.acknowledge_receipts", unexpected)
+    monkeypatch.setattr("kkrunner.runs.processing.read_captured_files", unexpected)
+    monkeypatch.setattr("kkrunner.client.backend_execution.acknowledge_native", unexpected)
 
     def settle():
         if operation == "collect":
@@ -513,7 +509,9 @@ def test_refresh_settles_cancellation_observed_after_concurrent_capture(tmp_path
         # is in flight. Its liveness-only exit can subsequently be refined.
         with manager.store.observation_lock(stale):
             ended = stale.update_native(ExecutionStatus(RunState.FINISHED))
-            ended.update_files(files=captured, file_state=phase)
+            ready = ended.update_files(files=captured, file_state=RunFileState.READY)
+            if phase == RunFileState.POSTPROCESSING:
+                ready.update_files(file_state=phase)
         return [{"state": "cancelled"}]
 
     def unexpected(*args, **kwargs):
@@ -521,7 +519,7 @@ def test_refresh_settles_cancellation_observed_after_concurrent_capture(tmp_path
 
     monkeypatch.setattr(type(client.target), "call", status)
     monkeypatch.setattr("kkrunner.client.file_session.validate_collection", unexpected)
-    monkeypatch.setattr("kkrunner.runs.processing.verify_processing_files", unexpected)
+    monkeypatch.setattr("kkrunner.runs.processing.read_captured_files", unexpected)
     settled, = manager.refresh((stale,))
     assert len(calls) == 1
     assert settled.state == RunState.CANCELLED

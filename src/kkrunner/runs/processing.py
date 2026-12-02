@@ -54,8 +54,8 @@ def collection_fields(record, *, files=None, collection_error=None):
     elif files.outputs.captured_at is None:
         state = record.file_state
     else:
-        state = (RunFileState.READY if record.processing_required and record.state != RunState.CANCELLED
-                 else RunFileState.DONE)
+        # The record decides whether captured files require application processing.
+        state = RunFileState.READY
     return dict(files=files, file_state=state, file_failure_phase=phase, file_message=message)
 
 
@@ -182,69 +182,63 @@ def finish_files(record, *, publish=None, close_error=None, collect=True, retrie
 
     if not record.state.is_terminal:
         raise ValueError("Completion requires a confirmed terminal execution state")
-    if not record.is_active:
-        return record, None
-    if record.file_state == RunFileState.WAITING or (
-            close_error is not None and not record.file_state.is_finalizing):
-        # Observer cleanup cannot settle unconfirmed producer publication
-        # or fail an application processing attempt that it did not run.
-        return record, close_error
+    if not record.file_state.is_finalizing:
+        # A late cancellation of an already captured result is the only
+        # remaining completion work outside discovery and collection.
+        if close_error is None and record.file_completion_pending:
+            record = publish_file_fields(record, dict(file_state=RunFileState.DONE), publish=publish)
+        return record, close_error if record.is_active else None
 
     error = close_error
-    if record.file_state not in (RunFileState.READY, RunFileState.POSTPROCESSING):
-        files, target = record.files, record.execution.target
-        fields = collection_fields(record, collection_error=error)
-        if collect and fields["file_state"].is_finalizing and target.available and (
-            retrieve_ended or not requires_file_transfer(target, shared_filesystem=files.shared_filesystem)
-        ):
+    files, target = record.files, record.execution.target
+    fields = collection_fields(record, collection_error=error)
+    if collect and fields["file_state"].is_finalizing and target.available and (
+        retrieve_ended or not requires_file_transfer(target, shared_filesystem=files.shared_filesystem)
+    ):
+        try:
+            validate_collection(target, files)
+        except (OSError, SubprocessError, RuntimeError, ValueError) as exc:
+            files, error = None, exc
+
+        if error is None and record.file_state == RunFileState.DISCOVERING:
+            stream_decision = None
+            if record.failure_phase in (FailurePhase.FILES, FailurePhase.OUTPUT):
+                stream_decision = "failed", record.message or "Output publication failed"
+            elif record.state == RunState.FAILED and record.failure_phase != FailurePhase.EXECUTION:
+                stream_decision = "skipped", None
             try:
-                validate_collection(target, files)
-            except (OSError, SubprocessError, RuntimeError, ValueError) as exc:
+                files, error = discover_results(
+                    target, files, require_outputs=record.state == RunState.FINISHED and record.return_code == 0,
+                    local_stream_decision=stream_decision,
+                )
+            except Exception as exc:
                 files, error = None, exc
+            if error is None:
+                record = publish_file_fields(
+                    record, dict(files=files, file_state=RunFileState.COLLECTING), publish=publish,
+                )
+                files = record.files
+            elif not isinstance(error, Exception):
+                raise error
 
-            if error is None and record.file_state == RunFileState.DISCOVERING:
-                stream_decision = None
-                if record.failure_phase in (FailurePhase.FILES, FailurePhase.OUTPUT):
-                    stream_decision = "failed", record.message or "Output publication failed"
-                elif record.state == RunState.FAILED and record.failure_phase != FailurePhase.EXECUTION:
-                    stream_decision = "skipped", None
-                try:
-                    files, error = discover_results(
-                        target, files, require_outputs=record.state == RunState.FINISHED and record.return_code == 0,
-                        local_stream_decision=stream_decision,
-                    )
-                except Exception as exc:
-                    files, error = None, exc
-                if error is None:
-                    record = publish_file_fields(
-                        record, dict(files=files, file_state=RunFileState.COLLECTING), publish=publish,
-                    )
-                    files = record.files
-                elif not isinstance(error, Exception):
-                    raise error
+        # A newly confirmed no-producer outcome must not start transfer.
+        if error is None and record.failure_phase not in NO_EXECUTION_FAILURES:
+            try:
+                files, error = collect_results(
+                    target, files, sync=record.durable,
+                    digest_regular_files=record.requires_file_digests,
+                )
+            except Exception as exc:
+                files, error = None, exc
+            if error is not None and not isinstance(error, Exception):
+                publish_file_fields(record, dict(files=files, file_state=RunFileState.COLLECTING), publish=publish)
+                raise error
+        fields = collection_fields(record, files=files, collection_error=error)
+        if fields["file_state"].is_finalizing:
+            raise RuntimeError("Successful file collection did not capture its files")
 
-            # A newly confirmed no-producer outcome must not start transfer.
-            if error is None and record.failure_phase not in NO_EXECUTION_FAILURES:
-                try:
-                    files, error = collect_results(
-                        target, files, sync=record.durable,
-                        digest_regular_files=record.requires_file_digests,
-                    )
-                except Exception as exc:
-                    files, error = None, exc
-                if error is not None and not isinstance(error, Exception):
-                    publish_file_fields(record, dict(files=files, file_state=RunFileState.COLLECTING), publish=publish)
-                    raise error
-            fields = collection_fields(record, files=files, collection_error=error)
-            if fields["file_state"].is_finalizing:
-                raise RuntimeError("Successful file collection did not capture its files")
-
-        record = publish_file_fields(record, fields, publish=publish)
-        if record.file_state == RunFileState.FAILED and (
-                error is None or record.file_failure_phase == FailurePhase.OUTPUT):
-            error = OSError(record.file_message if record.file_message is not None else "Run file processing failed")
-        if error is not None or record.file_state != RunFileState.READY:
-            return record, error
-    if record.state == RunState.CANCELLED:
-        record = publish_file_fields(record, dict(file_state=RunFileState.DONE), publish=publish)
-    return record, None
+    record = publish_file_fields(record, fields, publish=publish)
+    if record.file_state == RunFileState.FAILED and (
+            error is None or record.file_failure_phase == FailurePhase.OUTPUT):
+        error = OSError(record.file_message if record.file_message is not None else "Run file processing failed")
+    return record, error

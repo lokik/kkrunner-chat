@@ -524,13 +524,14 @@ def test_processing_rejects_changed_captured_output(tmp_path, monkeypatch, route
             else:
                 output.write_text("changed after capture")
         exception, message = ((RuntimeError, "changed during postprocessing") if during_callback else
-                              (ValueError, "unchanged captured artifacts"))
+                              (ValueError, "unchanged captured files"))
         with pytest.raises(exception, match=message):
             manager.retry_postprocessing(record.id, process)
         saved = manager.store.get(record.id)
         assert saved.state == RunState.FINISHED
         assert saved.files == record.files
-        assert saved.file_state == (RunFileState.FAILED if during_callback else RunFileState.POSTPROCESSING)
+        assert saved.file_state == RunFileState.FAILED
+        assert saved.file_failure_phase == FailurePhase.POSTPROCESSING
         return
     run = configured_run(execution_configuration(), spec, tracked=manager, process_result=process)
     if not during_callback:
@@ -547,7 +548,7 @@ def test_processing_rejects_changed_captured_output(tmp_path, monkeypatch, route
 
         monkeypatch.setattr(run, "_set_file_state", change_after_capture)
     exception, message = ((RuntimeError, "changed during postprocessing") if during_callback
-                          else (ValueError, "unchanged captured artifacts"))
+                          else (ValueError, "unchanged captured files"))
     with pytest.raises(exception, match=message):
         run.run()
     assert run.file_state == RunFileState.FAILED
