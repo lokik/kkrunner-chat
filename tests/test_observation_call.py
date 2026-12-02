@@ -48,7 +48,7 @@ def test_target_follow_settles_real_call_and_preserves_confirmed_facts(observati
         class TestTarget(Target):
             async def open_call(self, operation, identity, on_output, **options):
                 assert identity == "saved"
-                assert options == dict(submitting=False, observe_only=True, output=False)
+                assert options == dict(submitting=False, output=False)
                 call = Call(invoke, send, retire=retire, **options)
                 subscription.add(lambda *_: None)
                 return call
@@ -73,8 +73,8 @@ async def emit_terminal(emit, terminal):
     await emit("terminal", await terminal)
 
 
-@pytest.mark.parametrize("observe_only, write_fails", [(True, False), (False, False), (False, True)])
-def test_cancel_control_respects_call_ownership(observe_only, write_fails):
+@pytest.mark.parametrize("write_fails", [False, True])
+def test_cancel_control_write_does_not_retire_invocation(write_fails):
     async def exercise():
         release = asyncio.Event()
         facts = {"state": "finished"}
@@ -84,13 +84,9 @@ def test_cancel_control_respects_call_ownership(observe_only, write_fails):
             await emit("terminal", facts)
 
         send = AsyncMock(side_effect=OSError("closed") if write_fails else None)
-        call = Call(invoke, send, observe_only=observe_only)
+        call = Call(invoke, send)
         try:
-            if observe_only:
-                with pytest.raises(RuntimeError, match="Observation-only"):
-                    await call.cancel()
-                send.assert_not_awaited()
-            elif write_fails:
+            if write_fails:
                 with pytest.raises(OSError, match="closed"):
                     await call.cancel()
                 send.assert_awaited_once_with(b"cancel")

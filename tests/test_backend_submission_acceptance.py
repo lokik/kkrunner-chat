@@ -210,7 +210,6 @@ def test_submission_dispatch_preserves_confirmation_and_request_ownership(backen
     class Target(TransportTarget):
         async def open_call(self, op, request, on_output, **options):
             assert get_ident() != caller and op.method == "stream"
-            assert options["observe_only"] is (backend != "direct")
             assert options["output"] is (not submit_only)
             assert not {"files", "stdin"} & options.keys()
             verify(op, request)
@@ -245,11 +244,11 @@ def test_submission_dispatch_preserves_confirmation_and_request_ownership(backen
         assert run._close_call() == (None, None)
 
 
-@pytest.mark.parametrize("observe_only, detached, write_fails", [
-    (True, False, False), (False, False, False),
-    (False, True, False), (False, True, True),
+@pytest.mark.parametrize("backend, detached, write_fails", [
+    ("kkrunner", False, False), ("direct", False, False),
+    ("direct", True, False), ("direct", True, True),
 ])
-def test_call_ownership_controls_cancellation_and_retirement(observe_only, detached, write_fails):
+def test_backend_controls_cancellation_and_retirement(backend, detached, write_fails):
     import asyncio
     from kkrunner.execution import RunState
     from kkrunner.targets.calls import Call
@@ -275,19 +274,15 @@ def test_call_ownership_controls_cancellation_and_retirement(observe_only, detac
                 requests.append((operation.method, identity))
                 return facts
 
-        # Use the opposite backend shape to ensure that ownership belongs
-        # to the actual live invocation, not a second backend method probe.
-        backend = "direct" if observe_only else "kkrunner"
         run = native_call_run(configured_backend(backend), Target(), backend_id="accepted", detached=detached)
         async def invoke(emit):
             await emit("terminal", await terminal)
 
-        call = Call(invoke, send, retire=retire,
-                    observe_only=observe_only, submitting=False)
+        call = Call(invoke, send, retire=retire)
         run._call = call
         cancel = asyncio.create_task(asyncio.to_thread(run._cancel_native, run.record))
         try:
-            if observe_only:
+            if backend == "kkrunner":
                 status, error, interrupted = await asyncio.wait_for(cancel, 5)
                 assert requests == [("cancel", "accepted")] and not controls
             else:
@@ -298,7 +293,7 @@ def test_call_ownership_controls_cancellation_and_retirement(observe_only, detac
                     terminal.set_result(facts)
                 status, error, interrupted = await asyncio.wait_for(cancel, 5)
             assert error is interrupted is None
-            if detached or observe_only:
+            if detached or backend == "kkrunner":
                 assert status.state == RunState(facts["state"])
                 assert status.return_code == facts["return_code"]
             else:

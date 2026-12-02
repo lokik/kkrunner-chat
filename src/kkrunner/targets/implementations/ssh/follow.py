@@ -7,7 +7,7 @@ from kkrunner.remote.stream import StreamProtocolError, receive_frames
 from kkrunner.backends.contracts import ObservationUnavailable
 
 
-def open_framed_call(process, on_output, *, observe_only=False, output=True, submitting=True):
+def open_framed_call(process, on_output, *, output=True, submitting=True):
     from ...calls import Call
 
     async def send(command):
@@ -28,7 +28,7 @@ def open_framed_call(process, on_output, *, observe_only=False, output=True, sub
     async def invoke(emit):
         await follow_framed_command(process, emit)
 
-    return Call(invoke, send, on_output=on_output, retire=retire, observe_only=observe_only,
+    return Call(invoke, send, on_output=on_output, retire=retire,
                 output=output, submitting=submitting)
 
 
