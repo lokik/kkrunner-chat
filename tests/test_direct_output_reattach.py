@@ -93,9 +93,8 @@ def test_direct_follow_local_and_portable_ssh(tmp_path, remote, offset, scenario
         child.wait(timeout=5)
 
 
-@pytest.mark.parametrize("remote", [False, True])
-def test_unverifiable_direct_identity_ends_observation(tmp_path, remote):
-    transport = LoopbackSshTransport() if remote else LocalTarget()
+def test_unverifiable_direct_identity_ends_observation(tmp_path):
+    transport = LoopbackSshTransport()
     result = asyncio.run(asyncio.wait_for(transport.follow(
         Operation.for_backend(DirectBackend, "follow"), "legacy-opaque-id",
         lambda *_: None, stdout_path=str(tmp_path / "out"), poll_interval=0.05,

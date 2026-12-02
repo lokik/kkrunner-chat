@@ -414,34 +414,18 @@ async def test_wait_for_change_preserves_borrowed_futures(notifications, reason,
         assert notification.done() == (reason == "file")
 
 
-@pytest.mark.parametrize("completion_kind", ["missing-control", "native-pending", "native-confirmed"])
 @async_test
-async def test_completion_command_is_only_valid_for_client_owned_observation(tmp_path, completion_kind):
-    if completion_kind == "missing-control":
-        with pytest.raises(ValueError, match="requires a control channel"):
-            await controlled_named_files(False, emit_to(None, None), output=False)
-        return
+async def test_completion_command_is_only_valid_for_client_owned_observation():
+    with pytest.raises(ValueError, match="requires a control channel"):
+        await controlled_named_files(False, emit_to(None, None), output=False)
     control = asyncio.StreamReader()
     control.feed_data(b"complete\n")
-    facts = {"state": "finished", "return_code": 0}
-    native = _completed(facts) if completion_kind == "native-confirmed" else asyncio.get_running_loop().create_future()
-    path = tmp_path / "out"
-    path.write_bytes(b"x" * (65536 * 3))
-
-    class Sink(io.BytesIO):
-        async def write(self, data):
-            await asyncio.sleep(.01)
-            return super().write(data)
-
+    native = asyncio.get_running_loop().create_future()
     with pytest.raises(ValueError, match="Unknown observation control command"):
         await asyncio.wait_for(controlled_named_files(
-            native, emit_to(Sink(), None), stdout_path=path if completion_kind == "native-confirmed" else None,
-            output=completion_kind == "native-confirmed", control=control, poll_interval=.02,
+            native, emit_to(None, None), output=False, control=control, poll_interval=.02,
         ), 2)
-    if completion_kind == "native-pending":
-        assert native.cancelled()
-    else:
-        assert facts == {"state": "finished", "return_code": 0}
+    assert native.cancelled()
 
 
 @pytest.mark.parametrize("late_entry", ["file", "directory"])

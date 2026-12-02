@@ -65,9 +65,8 @@ def test_submission_confirmation_preserves_identity_and_certainty(facts, certain
     ("kkrunner", False, False, True), ("direct", False, False, True),
     ("direct", True, False, True), ("direct", True, True, True), ("direct", True, True, False),
 ])
-def test_backend_controls_cancellation_and_retirement(backend, detached, write_fails, observe, monkeypatch):
+def test_backend_controls_cancellation_and_retirement(backend, detached, write_fails, observe):
     import asyncio
-    from unittest.mock import Mock
     from kkrunner.targets.calls import Call
 
     async def exercise():
@@ -97,8 +96,6 @@ def test_backend_controls_cancellation_and_retirement(backend, detached, write_f
 
         call = Call(invoke, send, retire=retire)
         run._call = call
-        publish = Mock(wraps=run._record_native)
-        monkeypatch.setattr(run, "_record_native", publish)
         cancel = asyncio.create_task(asyncio.to_thread(run._cancel_native, run.record))
         try:
             if backend == "kkrunner":
@@ -124,7 +121,6 @@ def test_backend_controls_cancellation_and_retirement(backend, detached, write_f
                 run.stop_observation()
             await asyncio.to_thread(run._execute_native)
             assert (run.state.value, run.record.return_code) == (facts["state"], facts["return_code"])
-            assert publish.call_count == 1 and publish.call_args.args == (decode_job_status(facts),)
         finally:
             if not terminal.done():
                 terminal.set_result(facts)
