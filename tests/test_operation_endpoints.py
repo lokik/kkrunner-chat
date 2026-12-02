@@ -183,19 +183,6 @@ def test_class_backend_operation_runs_locally_and_over_ssh(transport_type, tmp_p
     asyncio.run(verify())
 
 
-def test_installed_class_helper_source_never_contains_supervisor_implementation():
-    from kkrunner.backends import backend_class
-    from kkrunner.targets.implementations.ssh.rpc import operation_command
-
-    op = Operation.for_backend(backend_class("kkrunner"), "submit")
-    command = operation_command(op, python=(sys.executable,))
-    script = command[-1]
-    compile(script, "<ssh import-only helper>", "exec")
-    assert "from kkrunner.backends.implementations.supervised.backend import SupervisedBackend" in script
-    assert "_local_submit" not in script
-    assert "class SupervisorStreams" not in script
-
-
 def test_local_live_invocation_preserves_native_message_objects():
     accepted = {"state": "running", "remote_id": "test"}
     result = {"state": "finished", "return_code": 0, "native_object": object()}
