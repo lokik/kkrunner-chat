@@ -229,6 +229,21 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
         path.unlink()
     assert manager.refresh((abandoned,))[0].file_state == RunFileState.FAILED
     previous_history = disk.runs()
+    check = manager._check_conflicts
+
+    def interrupt(*args):
+        check(*args)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(manager, "_check_conflicts", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            manager.retrieve_result_files(record)
+    assert disk.runs() == previous_history
+    assert not path.exists()
+    owner = disk.observation_lock(record)
+    assert owner.acquire(blocking=False)
+    owner.release()
     downloading, release = Event(), Event()
     original_stream = SshTarget.call_stream
 
@@ -246,6 +261,7 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
     independent = RunManager(RunStore(tmp_path / "independent"))
     writer = RunRecord.new(directory=work, files=FileManifest(outputs=named_outputs(stdout=FileEntry(path))))
     reader = RunRecord.new(directory=work, files=FileManifest(input_declarations=(FileEntry(path),)))
+    assert not manager.conflicts(writer)
 
     def remote_run(role, filesystem="cluster-fs"):
         root = tmp_path / ("remote-" + role + "-" + filesystem)
@@ -992,32 +1008,6 @@ def test_interrupted_history_publication_commits_completed_members(tmp_path, mon
     restored = manager.retrieve_result_files(current)
     assert all(entry.availability_state == "available" for entry in ordinary_outputs(restored.files.outputs))
     assert [entry.version for entry in ordinary_outputs(restored.files.outputs)] == [entry.version for entry in entries]
-
-
-def test_interrupted_historical_restore_releases_reserved_files(tmp_path, monkeypatch):
-    manager, record = _one_result_history(tmp_path)
-    path = Path(record.files.outputs.stdout.local_path)
-    proposed = RunRecord.new(store=manager.store, directory=path.parent,
-        files=FileManifest(outputs=named_outputs(stdout=FileEntry(path))))
-    check = manager._check_conflicts
-
-    def interrupt(*args):
-        check(*args)
-        raise KeyboardInterrupt
-
-    with monkeypatch.context() as patch:
-        patch.setattr(manager, "_check_conflicts", interrupt)
-        with pytest.raises(KeyboardInterrupt):
-            manager.retrieve_result_files(record)
-    assert manager.store.get(record.id) == record
-    assert not path.exists()
-    owner = manager.store.observation_lock(record)
-    assert owner.acquire(blocking=False)
-    owner.release()
-    assert not manager.conflicts(proposed)
-    restored = manager.retrieve_result_files(record)
-    assert restored.files.outputs.stdout.availability_state == "available"
-    assert path.read_text() == "result.out"
 
 
 def test_download_retry_rejects_unrelated_file_failure_before_reservation(tmp_path):

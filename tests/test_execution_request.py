@@ -45,30 +45,25 @@ def mapped_request(spec, *, selected_entries=(), **options):
     return project_request(spec, directory, files, selected={entry.remote_path: entry for entry in selected_entries}, **options)
 
 
-def test_named_file_is_mapped_without_flushing_or_modifying_spec(tmp_path):
-    source = tmp_path / "stdout.log"
+@pytest.mark.parametrize("selection", [(), ("input.dat", "restart.dat")])
+def test_remote_request_maps_only_selected_inputs_and_protects_declarations(tmp_path, selection):
+    source = tmp_path / "output.dat"
     with source.open("wb") as stream:
         stream.write(b"before submission")
-        spec = ExecutionSpec.from_declarations(("true",),directory=str(tmp_path), output_file=stream)
-        result = mapped_request(spec)
-        assert result["output_file"] == "/remote/job/stdout.log"
-        assert result["directory"] == "/remote/job"
-        assert spec.stdout is stream
+        _check_remote_request(tmp_path, selection, stream)
         assert source.read_bytes() == b""
-        assert json.loads(json.dumps(result)) == result
         stream.flush()
         assert source.read_bytes() == b"before submission"
 
 
-@pytest.mark.parametrize("selection", [(), ("input.dat", "restart.dat")])
-def test_remote_request_maps_only_selected_inputs_and_protects_declarations(tmp_path, selection):
+def _check_remote_request(tmp_path, selection, stream):
     spec = ExecutionSpec.from_declarations(
         ("program", "input.dat", "restart.dat", "unmapped.dat"),
         mpi_argv=("parallel", str(tmp_path / "input.dat")),
         mpi=16, mpi_uses_stdin=False,
         directory=tmp_path, input_file="input.dat",
         input_files=("*.dat", FileSpec("absent.dat", optional=True),
-                     FileSpec("absent[1]", kind="directory", optional=True)), output_file="output.dat",
+                     FileSpec("absent[1]", kind="directory", optional=True)), output_file=stream,
         cache_files=("restart*", FileSpec("cache[1]", kind="directory")),
     )
     selected = (FileEntry(tmp_path / name, "/remote/job/" + name) for name in selection)
@@ -82,6 +77,7 @@ def test_remote_request_maps_only_selected_inputs_and_protects_declarations(tmp_
     assert not {"staging", "local_root", "client_sync"} & request.keys()
     assert request["directory"] == "/remote/job"
     assert request["output_file"] == "/remote/job/output.dat"
+    assert spec.stdout is stream
     assert request["argv"] == ["program", *(
         "/remote/job/" + name if name in selection else name
         for name in ("input.dat", "restart.dat", "unmapped.dat"))]
@@ -378,9 +374,12 @@ def test_named_file_role_rejects_explicit_pattern(tmp_path, role):
                                         **{role: FileSpec("*.dat", kind="pattern")})
 
 
-@pytest.mark.parametrize("role", ["literal", "both", "stdout", "input"])
-def test_literal_and_pattern_cleanup_and_discovery_keep_distinct_roles(tmp_path, role):
-    from kkrunner.files.availability import prepare_target_outputs
+@pytest.mark.parametrize("role, matched", [
+    ("literal", True), ("both", True), ("stdout", True),
+    ("stdout", False), ("input", True),
+])
+def test_literal_and_pattern_cleanup_and_discovery_keep_distinct_roles(tmp_path, role, matched):
+    from kkrunner.files.availability import prepare_target_outputs, discover_result_files
 
     literal, member = tmp_path / "result[1].dat", tmp_path / "result1.dat"
     pattern = FileSpec(literal, kind="pattern")
@@ -406,6 +405,25 @@ def test_literal_and_pattern_cleanup_and_discovery_keep_distinct_roles(tmp_path,
         assert literal.read_text() == "stale"
     if role == "literal":
         assert member.read_text() == "stale"
+    if role == "stdout":
+        if matched:
+            member.write_text("output")
+        found, _ = discover_result_files(spec.files)
+        assert found.outputs.stdout.availability_state == "available"
+        if matched:
+            output, = ordinary_outputs(found.outputs)
+            assert not found.outputs.failed_declarations
+            assert output.local_path == str(member)
+            assert output.kind == "file"
+            assert found.outputs.availability_state == "available"
+        else:
+            assert not ordinary_outputs(found.outputs)
+            output, = found.outputs.failed_declarations
+            assert output.kind == "pattern"
+            assert output.availability_state == "failed"
+            assert found.outputs.first_failed_file is output
+            assert found.outputs.availability_state == "failed"
+            assert found.outputs.availability_message == output.availability_message
 
 
 @pytest.mark.parametrize("present, named", [(False, False), (False, True), (True, True)])
