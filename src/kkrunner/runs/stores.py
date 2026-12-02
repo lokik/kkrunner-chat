@@ -4,7 +4,7 @@ from __future__ import annotations
 from contextlib import AbstractContextManager, contextmanager
 from typing import Callable, Iterable, Protocol
 
-from kkrunner.runs.records import RunRecord, retain_target, validate_record_identity
+from kkrunner.runs.records import RunRecord, resolve_reference
 
 
 class RunLock(Protocol):
@@ -40,8 +40,7 @@ def resolve_record(run, default):
     if store is None:
         raise RuntimeError("No run store is configured")
     current = store.get(run if isinstance(run, str) else run.id)
-    validate_record_identity(current, run)
-    return retain_target(current, run)
+    return resolve_reference(current, run)
 
 
 def claim_file_ownership(record, default, *, required=True, busy_error=None):
