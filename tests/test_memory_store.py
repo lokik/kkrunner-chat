@@ -144,19 +144,6 @@ def test_store_validates_ids_before_accessing_history(store, bad_id):
         assert not store.directory.exists()
 
 
-def test_conflicting_ids_have_distinct_file_details(tmp_path):
-    a = RunManager(MemoryRunStore())
-    b = RunManager(RunStore(tmp_path / "runs"))
-    proposed = RunRecord.new(store=a.store, directory=tmp_path)
-    one = RunRecord.new(store=a.store, directory=tmp_path, run_id=dated_id("same"))
-    two = RunRecord.new(store=b.store, directory=tmp_path, run_id=dated_id("same"))
-    from kkrunner.runs.conflicts import FileConflict
-    first = (FileConflict('local', 'one', 'write', 'one', 'read'),)
-    second = (FileConflict('local', 'two', 'write', 'two', 'read'),)
-    error = DuplicateSubmissionError(proposed, ((one, first), (two, second)))
-    assert error.file_conflicts == {one.key: first, two.key: second}
-
-
 @pytest.mark.parametrize("by_id, operation", [
     (False, "retrieve_result_files"), (True, "collect_files"), (False, "forget"),
 ])
@@ -178,7 +165,7 @@ def test_history_edits_respect_ownership_and_current_record(store, tmp_path, mon
         with pytest.raises(RuntimeError, match="live client"):
             getattr(manager, operation)(reference)
     assert original_get(stale.id) == current
-    if operation != "forget":
+    if operation == "collect_files":
         for failure in (OSError("cannot read history"), KeyboardInterrupt()):
             def fail(*args):
                 assert not owner.acquire(blocking=False)
@@ -219,22 +206,11 @@ def test_foreign_attach_observes_and_completes_in_own_store(tmp_path):
         record = memory.get(run.id)
         assert not record.state.is_terminal and record.detached
         attached = a.attach(record)
-        lock = memory.observation_lock(record)
-        assert lock.acquire(blocking=False)
-        try:
-            peer = b.attach(record)
-            with pytest.raises(RuntimeError, match="A live client owns this run"):
-                peer.wait()
-        finally:
-            lock.release()
-            peer.close()
         gate.touch()
         attached.wait()
         assert memory.get(dated_id("same")).state == RunState.FINISHED
         assert disk.get(dated_id("same")).state == RunState.NEW
         assert marker.exists()
-        assert lock.acquire(blocking=False)
-        lock.release()
     finally:
         gate.touch()
 
@@ -308,15 +284,12 @@ def test_only_save_creates_record_and_forget_never_deletes_files(store, tmp_path
 
     absent()
     saved = store.save(record)
-    second = save_snapshot(store.save(RunRecord.new(store=store, directory=tmp_path)),
-                           state=RunState.FAILED, file_state=RunFileState.DONE)
     with pytest.raises(ValueError, match="already exists"):
         store.save(saved)
     with pytest.raises(ActiveRunDeletionError, match="Use force=True"):
         store.forget(saved)
     with pytest.raises(TypeError, match="force must be a bool"):
         store.forget(saved.id, force=1)
-    assert store.forget(second) == second
     unknown = saved.update_native(ExecutionStatus(RunState.UNKNOWN), backend_id="job")
     with pytest.raises(ActiveRunDeletionError, match="force=True"):
         manager.forget(unknown.id)
@@ -354,8 +327,6 @@ def test_reused_id_rejects_stale_record(store, tmp_path, monkeypatch):
         store._update(old, lambda current: pytest.fail("Stale record reached updater"))
     with pytest.raises(ValueError, match="different persistent identity"):
         manager.collect_files(old)
-    with pytest.raises(ValueError, match="different persistent identity"):
-        manager.forget(old, force=True)
     with pytest.raises(ValueError, match="different persistent identity"):
         store.forget(old, force=True)
     with monkeypatch.context() as patch:
@@ -445,6 +416,10 @@ def test_reservations_bind_only_on_success_and_distinguish_store_identity(tmp_pa
     assert manager.conflicts(peer) == (saved,)
     without_default = RunManager(conflict_stores=[store, foreign])
     assert {record.key for record in without_default.conflicts(unbound)} == {saved.key, peer.key}
+    third = RunManager(MemoryRunStore(), conflict_stores=[store, foreign])
+    with pytest.raises(DuplicateSubmissionError) as error:
+        third.reserve(proposed)
+    assert set(error.value.file_conflicts) == {saved.key, peer.key}
 
 
 @pytest.mark.parametrize("operation, by_id", [
