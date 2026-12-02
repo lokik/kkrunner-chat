@@ -93,18 +93,25 @@ def test_remote_mapping_does_not_commit_rejected_or_cancelled_submission(tmp_pat
             assert manager.store.get(reserved.id) == reserved
 
 
-def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkeypatch):
+@pytest.mark.parametrize("home", [False, True])
+def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkeypatch, home):
     from kkrunner.runs.records import resolve_reference
     from .transfer_helpers import LoopbackSshTransport
     import sys
 
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
+    root, target = tmp_path / "local", tmp_path / "remote"
+    local, remote = root / "work", target / "work"
+    local.mkdir(parents=True)
     (local / "input").write_text("data")
+    (local / "extra.dat").write_text("auxiliary")
+    monkeypatch.chdir(root)
+    monkeypatch.setenv("HOME", str(root))
     monkeypatch.setattr(SshTarget, "_command", LoopbackSshTransport._command)
     client = execution_configuration(target=SshTarget("loopback", python_command=(sys.executable, "-I", "-S")))
-    spec = ExecutionSpec.from_declarations(("unused",), directory=local, input_file="input", output_file="out",
-                                           mapping=FileMapping(local, remote))
+    spec = ExecutionSpec.from_declarations(("unused",), directory="~/work" if home else "work",
+        input_file="~/work/input" if home else "input", stdin="input", input_files=("extra.dat",),
+        output_file="out", error_file="err", output_files=("result-*.dat",), cache_files=("cache.dat",),
+        mapping=FileMapping(".", target))
 
     class ReloadingStore(RunStore):
         def save(self, record, **kwargs):
@@ -112,15 +119,21 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
 
     manager = RunManager(ReloadingStore(tmp_path / "runs"))
     run = configured_run(client, spec, tracked=manager)
+    monkeypatch.chdir(tmp_path)
 
     def stop(*args, **kwargs):
         saved = manager.store.get(run.id)
         assert saved.state == RunState.SUBMITTING and saved.execution.backend_id is None
-        assert saved.execution.directory.remote == str(remote)
+        assert saved.execution.directory.local == str(local) and saved.execution.directory.remote == str(remote)
+        assert saved.files.mapping.local_root == str(root) and saved.files.mapping.remote_root == str(target)
         assert saved.files.input_declarations is None
+        expected = ("input", "extra.dat", "out", "err", "result-*.dat", "cache.dat")
+        assert {entry.local_path for entry in saved.files.namespace_entries()} == {str(local / name) for name in expected}
+        assert {entry.remote_path for entry in saved.files.namespace_entries()} == {str(remote / name) for name in expected}
         assert saved.files.input.remote_path == str(remote / "input")
         assert saved.files.outputs.stdout.remote_path == str(remote / "out")
         assert (remote / "input").read_text() == "data"
+        assert (remote / "extra.dat").read_text() == "auxiliary"
         raise SubmissionNotStarted("stop before native execution")
 
     monkeypatch.setattr(run, "_submit_native", stop)
