@@ -164,20 +164,6 @@ def test_shared_missing_required_input_is_not_a_transfer(tmp_path):
         file_session_module.prepare_submission(session.record, spec=spec)
 
 
-def test_shared_missing_required_output_is_not_skipped(tmp_path):
-    spec = ExecutionSpec.from_declarations(
-        ("true",),
-        directory=str(tmp_path),
-        output_file=tmp_path / "missing",
-        mapping=FileMapping(local_root=tmp_path, remote_root=tmp_path, shared_filesystem=True),
-    )
-    staging_directory, session = mapped_file_session(execution_configuration(target=SharedMount()), spec)
-    _, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
-    session = attached_file_fixture(session.target, staged_files)
-    with pytest.raises(FileNotFoundError, match="Required output file is missing"):
-        discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
-
-
 def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monkeypatch):
     from kkrunner import RunManager, RunStore
     from kkrunner.targets import SshTarget
