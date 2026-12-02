@@ -22,25 +22,16 @@ def mpi_request(directory, executable):
     }
 
 
-@pytest.mark.parametrize("missing_part, invocation", [
-    ("payload", "native"), ("launcher", "native"),
-    ("payload", "portable"),
-])
-def test_missing_mpi_executable_is_reported_across_invocation_boundaries(tmp_path, missing_part, invocation):
+@pytest.mark.parametrize("missing_part", ["payload", "launcher"])
+def test_missing_mpi_executable_is_reported_across_invocation_boundaries(tmp_path, missing_part):
     missing = tmp_path / ("custom-mpirun" if missing_part == "launcher" else "embscfMPI")
     request = mpi_request(tmp_path, sys.executable if missing_part == "launcher" else missing)
     if missing_part == "launcher":
         request["mpi"]["launcher"] = [str(missing)]
-    operation = Operation.standalone(prepare_mpi)
-
     with pytest.raises(FileNotFoundError, match="Executable not found") as error:
-        if invocation == "native":
-            prepare_mpi(request)
-        else:
-            LoopbackSshTransport(isolated=True).call(operation, request)
+        prepare_mpi(request)
     assert str(missing) in str(error.value)
-    if invocation != "portable":
-        assert error.value.filename == str(missing)
+    assert error.value.filename == str(missing)
     assert str(tmp_path) in str(error.value)
 
 

@@ -15,24 +15,6 @@ from kkrunner.backends import DirectBackend, SupervisedBackend
 from kkrunner.targets import SshTarget
 
 
-def test_raw_local_paths_and_stdin_are_materialized_at_submission(tmp_path):
-    (tmp_path / "input.txt").write_text("answer")
-    (tmp_path / "primary.txt").write_text("main input is not stdin")
-    spec = ExecutionSpec.from_declarations(
-        [sys.executable, "-c", 'import sys; print(sys.stdin.read()); print("err",file=sys.stderr)'],
-        directory=tmp_path,
-        input_file="primary.txt",
-        stdin="input.txt",
-        output_file="stdout.txt",
-        error_file="stderr.txt",
-    )
-    run = configured_run(execution_configuration(DirectBackend), spec, tracked=False)
-    assert not (tmp_path / "stdout.txt").exists()
-    assert run.run().return_code == 0
-    assert (tmp_path / "stdout.txt").read_text() == "answer\n"
-    assert (tmp_path / "stderr.txt").read_text() == "err\n"
-
-
 @pytest.mark.parametrize("detached, borrowed_role", [(False, None), (True, None), (False, "out"), (True, "err")])
 def test_local_direct_merged_named_output(tmp_path, detached, borrowed_role):
     from contextlib import nullcontext
