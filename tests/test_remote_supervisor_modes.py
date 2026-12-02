@@ -462,8 +462,8 @@ def test_preconnected_supervisor_launch_and_output_policy(tmp_path, monkeypatch,
         marker = tmp_path / "started"
         spec = _spec(tmp_path, wr, detached=detached, argv=[
             sys.executable, "-c",
-            "from pathlib import Path; import sys; print('first', flush=True); "
-            ("print('warning', file=sys.stderr, flush=True); "
+            ("from pathlib import Path; import sys; print('first', flush=True); "
+             "print('warning', file=sys.stderr, flush=True); "
              + ("sys.stdout.buffer.write(b'x' * 1048576); sys.stdout.buffer.flush(); " if not output else "")
              + "Path('started').touch()"),
         ])
