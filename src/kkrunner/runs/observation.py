@@ -92,12 +92,7 @@ def follow_record(record, on_output, *, from_start=False):
 
     stdout, stderr = record.files.outputs.stream_paths(remote=not execution.target.is_local)
     return backend_execution.follow_saved_execution(
-        execution, on_output,
-        follow_options=dict(
-            stdout_path=stdout, stderr_path=stderr,
-            stdout_offset=0 if from_start and stdout is not None else None,
-            stderr_offset=0 if from_start and stderr is not None else None,
-        ),
+        execution, on_output, from_start=from_start, stdout_path=stdout, stderr_path=stderr,
     )
 
 

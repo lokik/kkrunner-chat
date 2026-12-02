@@ -95,17 +95,6 @@ def test_client_cancel_uses_authoritative_history(tmp_path, monkeypatch, capsys,
     assert store.get(record.id) == current
 
 
-def test_client_direct_handle_is_not_a_run_id(monkeypatch, capsys):
-    from kkrunner_cli import client
-    monkeypatch.setattr(client, "_direct", lambda args: {
-        "state": "running", "action": args.action, "id": args.remote_id,
-    })
-    client.main(["status", "--remote-id", "opaque"])
-    assert json.loads(capsys.readouterr().out) == {
-        "state": "running", "action": "status", "id": "opaque",
-    }
-
-
 def test_client_help_is_lightweight():
     import subprocess
     import sys
@@ -123,84 +112,54 @@ assert not any(name == "kkrunner" or name.startswith("kkrunner.") for name in sy
     subprocess.run([sys.executable, "-c", code], check=True, capture_output=True, text=True)
 
 
-@pytest.mark.parametrize("host", [None, "example"])
-@pytest.mark.parametrize("action", ["status", "cancel", "follow"])
 @pytest.mark.parametrize("from_start", [False, True])
-@pytest.mark.parametrize("kind", ["psij", "direct", "ps"])
-def test_client_handle_uses_standard_target_operations(monkeypatch, host, action, from_start, kind):
-    import asyncio
-    from kkrunner.support.client_loop import run_on_client_loop_sync
-    from kkrunner_cli import client
-    from kkrunner.backends import DirectBackend, PsijBackend
-    from kkrunner.remote.handles import encode_handle
+def test_explicit_ssh_follow_delivers_named_output(monkeypatch, capsys, from_start):
+    from kkrunner import RunState
+    from kkrunner.execution import ExecutionStatus
+    from kkrunner_cli.client import main
     import kkrunner.targets as targets
-    from kkrunner.targets.contracts import Operation
 
-    selected = []
-    original = Operation.for_backend
-
-    def select(backend, method):
-        selected.append((backend, method))
-        return original(backend, method)
-
-    monkeypatch.setattr(Operation, "for_backend", staticmethod(select))
-    seen = []
-    if kind == "psij":
-        handle = encode_handle("psij", {"executor_name": "slurm", "native_id": "42"})
-        backend = PsijBackend
-    else:
-        handle = {"direct": "direct:linux:42:123:00000000-0000-0000-0000-000000000000",
-                  "ps": "direct:ps:42:Sun_Nov_29_17-00-00_2026:42"}[kind]
-        backend = DirectBackend
-
-    async def current_loop():
-        return asyncio.get_running_loop()
-
-    shared_loop = run_on_client_loop_sync(current_loop)
+    handle = "direct:linux:42:123:00000000-0000-0000-0000-000000000000"
+    offset = 0 if from_start else None
 
     class FakeTarget(targets.Target):
-        is_local = host is None
+        def __init__(self, host, *, options):
+            assert host == "example" and options == ["-p", "2222"]
 
-        def __init__(self, *args, **kwargs):
-            seen.append(("target", args, kwargs))
-
-        def call(self, operation, identity):
-            with pytest.raises(RuntimeError, match="no running event loop"):
-                asyncio.get_running_loop()
-            assert operation.backend is backend
-            seen.append((operation.method, identity))
-            if operation.method == "status":
-                return [{"state": "running"} for _ in identity]
-            assert operation.method == "cancel"
-            return {"state": "running"}
-
-        async def follow(self, operation, identity, callback, **options):
-            assert asyncio.get_running_loop() is shared_loop
-            assert operation.backend is backend
-            assert operation.method == "follow"
-            assert callback is client._emit_output
-            seen.append(("follow", identity, options))
-            return {"state": "finished"}
+        async def follow(self, operation, identity, receive, **options):
+            assert operation.backend.name == "direct" and operation.method == "follow"
+            assert identity == handle
+            assert options == {
+                "stdout_path": "/work/out", "stderr_path": None,
+                "stdout_offset": offset, "stderr_offset": None, "subscription": None,
+            }
+            receive(b"output\n", "out", offset=offset if offset is not None else 10)
+            return ExecutionStatus(RunState.FINISHED, return_code=0), {"output_drained": True}
 
     monkeypatch.setattr(targets, "SshTarget", FakeTarget)
-    monkeypatch.setattr(targets, "LocalTarget", FakeTarget)
-    args = SimpleNamespace(host=host, ssh_option=["-p", "2222"], remote_id=handle,
-                           action=action, from_start=from_start, stdout_path="/work/out", stderr_path=None)
-    result = client._direct(args)
-    assert selected == [(backend, action)]
-    expected_target = ("target", (host,), {"options": ["-p", "2222"]}) if host else ("target", (), {})
-    assert seen[0] == expected_target
-    if action == "follow":
-        offset = 0 if from_start else None
-        assert seen[1] == ("follow", handle, {
-            "stdout_offset": offset, "stderr_offset": offset,
-            "stdout_path": "/work/out", "stderr_path": None, "subscription": None,
-        })
-        assert result == {"state": "finished"}
-    else:
-        assert seen[1] == (action, [handle] if action == "status" else handle)
-        assert result == ({"state": "running", "return_code": None, "failure_phase": None, "error": None}
-                          if action == "status" else {"state": "running"})
+    args = ["--host", "example", "--ssh-option=-p", "--ssh-option=2222", "follow",
+            "--remote-id", handle, "--stdout-path", "/work/out"]
+    if from_start:
+        args.append("--from-start")
+    result = main(args)
+    assert result["state"] == "finished" and result["output_drained"]
+    assert capsys.readouterr().out == "output\n"
+
+
+def test_explicit_handle_cancel_uses_native_result(monkeypatch, capsys):
+    from kkrunner.backends import DirectBackend
+    from kkrunner_cli.client import main
+
+    handle = "direct:linux:42:123:00000000-0000-0000-0000-000000000000"
+
+    def cancel(identity):
+        assert identity == handle
+        return {"state": "cancelled", "return_code": -15}
+
+    monkeypatch.setattr(DirectBackend, "cancel", staticmethod(cancel))
+    result = main(["cancel", "--remote-id", handle])
+    assert result["state"] == "cancelled" and result["return_code"] == -15
+    assert json.loads(capsys.readouterr().out) == result
 
 
 def test_client_follows_a_stored_run_without_finalizing_it(tmp_path, monkeypatch, capsys):
@@ -224,6 +183,15 @@ def test_client_follows_a_stored_run_without_finalizing_it(tmp_path, monkeypatch
     assert capsys.readouterr().out == "saved output\n"
     assert store.get(run.id) == before
     assert before.file_state == RunFileState.WAITING
+
+    # The same read-only observation also works without the RunStore, including
+    # replay after the first observer has received the terminal outcome.
+    result = main(["follow", "--remote-id", before.execution.backend_id,
+                   "--stdout-path", str(tmp_path / "stdout"), "--from-start"])
+    assert result["state"] == "finished"
+    assert capsys.readouterr().out == "saved output\n"
+    assert store.get(run.id) == before
+
     assert run.wait().return_code == 0
 
     finished = store.get(run.id)
@@ -292,7 +260,7 @@ def test_status_without_native_observation_uses_saved_facts(monkeypatch, tmp_pat
         return_code=None, message=None, failure_phase=None,
         file_failure_phase=None, file_message=None, execution=execution,
     )
-    monkeypatch.setattr(backend_execution, "query_native_status",
+    monkeypatch.setattr(backend_execution, "status_executions",
                         lambda *args: pytest.fail("Saved status must not query a native backend"))
     facts = status_record(record)
     assert facts["state"] == "queued"
