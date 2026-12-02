@@ -564,10 +564,16 @@ class RunStore:
     def _layout_marker(self):
         return self.directory / ".dated-id-layout"
 
-    def _ensure_layout(self):
-        if not self._layout_marker.is_file():
-            with self.submission_lock():
-                pass
+    def _check_layout(self):
+        # A concurrent initializer publishes the marker before any record.
+        if (not self._layout_marker.is_file()
+                and ((self.directory / ".active-layout").exists()
+                     or any(self._active_directory.glob("*.json")) or any(self._day_directories()))
+                and not self._layout_marker.is_file()):
+            raise CorruptRunRecord(
+                self.directory, "Unsupported unmarked run store; finish or recover existing "
+                "runs with their original KKRunner version and archive the old store", store=self,
+            )
 
     def _path(self, record):
         directory = (self.directory / _run_day(record.id)
@@ -619,9 +625,7 @@ class RunStore:
             if record.is_active and shard != "active":
                 raise ValueError("Active run in dated history; finish or recover it using its original KKRunner version")
             return record
-        except CorruptRunRecord:
-            raise
-        except (json.JSONDecodeError, UnicodeDecodeError, TypeError, ValueError, KeyError) as exc:
+        except (UnicodeDecodeError, TypeError, ValueError, KeyError) as exc:
             raise CorruptRunRecord(path, str(exc), store=self) from exc
 
     def _write_unlocked(self, record, *, data, previous_path=None):
@@ -639,17 +643,12 @@ class RunStore:
 
     @contextmanager
     def submission_lock(self):
-        durable_mkdir(self.directory)
+        # The marker follows durable creation of the store root.
+        if not self._layout_marker.is_file():
+            durable_mkdir(self.directory)
         with FileLock(self.directory / ".submit.lock"):
             if not self._layout_marker.is_file():
-                if ((self.directory / ".active-layout").exists()
-                        or any(self._active_directory.glob("*.json"))
-                        or any(self._day_directories())):
-                    raise CorruptRunRecord(
-                        self.directory, "Unsupported unmarked run store; finish or recover existing "
-                        "runs with their original KKRunner version and archive the old store",
-                        store=self,
-                    )
+                self._check_layout()
                 durable_write_text(self._layout_marker, "1\n")
             yield
 
@@ -659,8 +658,8 @@ class RunStore:
         data = record.to_dict()
         if check is not None:
             check()
-        self._ensure_layout()
-        with FileLock(self._run_lock_path(record.id)):
+        lock = FileLock(self._run_lock_path(record.id))
+        with (nullcontext() if self._layout_marker.is_file() else self.submission_lock()), lock:
             try:
                 self._path_for_id(record.id)
             except FileNotFoundError:
@@ -669,8 +668,8 @@ class RunStore:
 
     def _update(self, record: RunRecord, updater):
         """Apply an internal transition to an existing record under its lock."""
-        self._ensure_layout()
         with self._locked_record(record.id) as (previous_path, latest):
+            self._check_layout()
             latest = resolve_reference(latest, record)
             updated = updater(latest)
             if updated is latest:
@@ -745,8 +744,7 @@ class RunStore:
 
     def active_records(self, *, on_error=None):
         """Enumerate active reservations without ordering or retaining history."""
-        if self.directory.is_dir():
-            self._ensure_layout()
+        self._check_layout()
         return (record for record in self._records_in_directory(self._active_directory, on_error=on_error)
                 if record.is_active)
 
