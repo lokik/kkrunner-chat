@@ -90,12 +90,12 @@ def test_lifecycle_moves_single_record_and_preserves_history_order(tmp_path, mon
     with monkeypatch.context() as patch:
         patch.setattr(records_module, "durable_write_json", interrupt)
         with peer.submission_lock(), pytest.raises(OSError, match="interrupted reopening"):
-            peer._update(finished, lambda current: replace(current, file_state=RunFileState.COLLECTING))
+            peer._update(finished, lambda current: replace(current, file_state=RunFileState.FINALIZING))
     assert peer.get(finished.id) == finished
     assert peer.runs(active=True) == ()
     assert peer.runs(active=False) == (finished, newer)
     with peer.submission_lock():
-        resumed = peer._update(finished, lambda current: replace(current, file_state=RunFileState.COLLECTING))
+        resumed = peer._update(finished, lambda current: replace(current, file_state=RunFileState.FINALIZING))
     assert active_path.is_file()
     assert not history_path.exists()
     assert resumed.store is peer

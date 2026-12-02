@@ -470,7 +470,8 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     def download(target, operation, *args, **kwargs):
         if operation.function is send_archive:
             saved = manager.store.get(record.id)
-            assert saved.file_state == RunFileState.COLLECTING
+            assert saved.file_state == RunFileState.FINALIZING
+            assert saved.files.outputs.declarations is None
             assert {Path(entry.local_path).name for entry in saved.files.outputs.entries
                     if entry.kind == "file" and entry.availability_state != "skipped"} == set(names)
             attempts.append(set(Path(name).name for name in kwargs["files"]))
@@ -572,7 +573,7 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
         mapping=FileMapping(local, remote)), require_outputs=False)
     files = files.with_outputs(files.outputs.publish_results(
         {str(local / "stdout"): {"availability": ("failed", "original failure")}}))
-    manager, record = _history(tmp_path, files, state=RunState.CANCELLED, file_state=RunFileState.COLLECTING)
+    manager, record = _history(tmp_path, files, state=RunState.CANCELLED, file_state=RunFileState.FINALIZING)
 
     def unexpected(*args, **kwargs):
         pytest.fail("Captured results must not query or transfer remote files")
@@ -652,7 +653,7 @@ def test_ended_collection_retry_keeps_published_members(
 
     monkeypatch.setattr(file_transport, "query_target_files", exact_queries_only)
     fail_publication = False
-    confirmed, error = finish_files(replace(record.update_native(status), file_state=RunFileState.COLLECTING, files=partial.with_outputs(partial.outputs.publish_results(retry_failed=True))))
+    confirmed, error = finish_files(replace(record.update_native(status), files=partial.with_outputs(partial.outputs.publish_results(retry_failed=True))))
     completed = confirmed.files
     if rewrite and kind == "output":
         assert isinstance(error, OSError)
@@ -663,7 +664,7 @@ def test_ended_collection_retry_keeps_published_members(
         assert not first.is_current(local / retained)
         # A second retry must still reject the changed bytes.
         confirmed, error = finish_files(
-            replace(record.update_native(status), file_state=RunFileState.COLLECTING, files=completed.with_outputs(completed.outputs.publish_results(retry_failed=True))),
+            replace(record.update_native(status), files=completed.with_outputs(completed.outputs.publish_results(retry_failed=True))),
         )
         assert isinstance(error, OSError)
         assert confirmed.files.outputs.captured_at is None
@@ -1003,8 +1004,7 @@ def test_collection_preserves_previous_identity(tmp_path, case):
             outputs=named_outputs(stdout=stdout, stderr=stderr, concrete=True),
             mapping=FileMapping(local, remote), output_sync=FileSyncPolicy.CHANGED if case == "retained" else FileSyncPolicy.ALWAYS),
     )
-    record = replace(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)),
-                     file_state=RunFileState.COLLECTING)
+    record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
     confirmed, error = finish_files(record)
     outputs = confirmed.files.outputs
     if case == "same":

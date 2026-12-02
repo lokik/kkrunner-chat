@@ -199,7 +199,7 @@ def test_local_refresh_uses_current_history_without_native_observation(tmp_path,
             ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH),
         )
         assert snapshot.execution.backend_id is None
-        assert snapshot.file_state == RunFileState.DISCOVERING
+        assert snapshot.file_state == RunFileState.FINALIZING
         current = snapshot if owned else snapshot.update_files(file_state=RunFileState.DONE)
     elif source != "empty":
         ready = store.save(replace(
@@ -387,8 +387,8 @@ def test_refresh_settles_cancellation_observed_after_concurrent_capture(tmp_path
 @pytest.mark.parametrize("tracked, backend, phase", [
     (True, "kkrunner", RunFileState.WAITING),
     (False, "direct", RunFileState.WAITING),
-    (False, "kkrunner", RunFileState.DISCOVERING),
-    (True, "direct", RunFileState.DISCOVERING),
+    (False, "kkrunner", RunFileState.FINALIZING),
+    (True, "direct", RunFileState.FINALIZING),
     (True, "kkrunner", RunFileState.DONE),
 ])
 def test_refresh_needs_native_publication_not_return_code(tmp_path, monkeypatch, tracked, phase, backend):

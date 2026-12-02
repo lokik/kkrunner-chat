@@ -55,10 +55,8 @@ class RunFileState(str, Enum):
     NEW = "new"
     PREPROCESSING = "preprocessing"
     WAITING = "waiting"
-    # The producer has published its final output decision. Resolve the file set.
-    DISCOVERING = "discovering"
-    # The selected file set has been committed; no more expansion is permitted.
-    COLLECTING = "collecting"
+    # The producer decision is confirmed; the manifest owns discovery progress.
+    FINALIZING = "finalizing"
     READY = "ready"
     POSTPROCESSING = "postprocessing"
     POSTPROCESSED = "postprocessed"
@@ -71,7 +69,7 @@ class RunFileState(str, Enum):
 
     @property
     def is_finalizing(self):
-        return self in (self.DISCOVERING, self.COLLECTING)
+        return self is self.FINALIZING
 
 
 class FailurePhase(str, Enum):

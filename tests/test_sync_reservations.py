@@ -18,10 +18,10 @@ from kkrunner.targets import SshTarget
     ("separate", "never", RunFileState.NEW, False),
     ("separate", "changed", RunFileState.NEW, False),
     ("separate", "never", RunFileState.NEW, True),
-    ("local", "never", RunFileState.DISCOVERING, False),
-    ("shared", "changed", RunFileState.COLLECTING, True),
-    ("separate", "never", RunFileState.DISCOVERING, True),
-    ("separate", "changed", RunFileState.COLLECTING, False),
+    ("local", "never", RunFileState.FINALIZING, False),
+    ("shared", "changed", RunFileState.FINALIZING, True),
+    ("separate", "never", RunFileState.FINALIZING, True),
+    ("separate", "changed", RunFileState.FINALIZING, False),
 ])
 def test_reservations_follow_phase_role_and_filesystem(tmp_path, filesystem, policy, phase, explicit):
     remote = filesystem != "local"

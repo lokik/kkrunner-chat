@@ -220,7 +220,7 @@ class RunManager:
             if not current.file_completion_pending:
                 if not current.collection_retry_required():
                     return current
-                current = self._claim_file_phase(current, RunFileState.COLLECTING)
+                current = self._claim_file_phase(current, RunFileState.FINALIZING)
             current = run_observation.finish_observed_files(current, ownership, retrieve_ended=True)
             if current.file_state.is_finalizing:
                 raise ValueError("File collection requires an available target")

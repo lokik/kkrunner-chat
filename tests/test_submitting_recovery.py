@@ -276,7 +276,8 @@ def test_refresh_collects_recovered_remote_completion_according_to_policy(
         assert target == client.target
         saved = manager.store.get(record.id)
         assert saved.state == RunState.FINISHED
-        assert saved.file_state == RunFileState.COLLECTING
+        assert saved.file_state == RunFileState.FINALIZING
+        assert saved.files.outputs.declarations is None
         assert saved.files == files
         calls.append("collect")
         output.write_text("result")
@@ -296,7 +297,8 @@ def test_refresh_collects_recovered_remote_completion_according_to_policy(
         expected += ["collect", "acknowledge"]
         assert recovered.file_state == RunFileState.DONE
     else:
-        assert recovered.file_state == RunFileState.DISCOVERING
+        assert recovered.file_state == RunFileState.FINALIZING
+        assert recovered.files.outputs.declarations is not None
         assert not output.exists()
         assert recovered.files.outputs.captured_at is None
         assert calls == expected

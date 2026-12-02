@@ -101,7 +101,7 @@ def test_read_only_confirmed_follow_needs_no_native_backend(monkeypatch, from_st
     from kkrunner.runs.observation import follow_record, record_facts
 
     record = _run(None, backend="old-backend")
-    record = replace(record, state=RunState.FINISHED, return_code=0, file_state=RunFileState.COLLECTING,
+    record = replace(record, state=RunState.FINISHED, return_code=0, file_state=RunFileState.FINALIZING,
         files=replace(record.files, outputs=named_outputs(
             concrete=True, stdout=FileEntry(local_path="/local/case/out", remote_path="/work/case/out"),
         )))

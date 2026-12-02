@@ -81,7 +81,7 @@ def test_update_only_persists_supplied_status(tmp_path, monkeypatch):
     monkeypatch.setattr(SshTarget, "call", unexpected)
     updated = record.update_native(ExecutionStatus(RunState.FINISHED))
     assert updated.state == RunState.FINISHED
-    assert updated.file_state == RunFileState.DISCOVERING
+    assert updated.file_state == RunFileState.FINALIZING
     assert updated.files == record.files
     assert manager.store.get(record.id) == updated
     assert not local.exists()
@@ -157,7 +157,7 @@ def test_direct_status_recovers_liveness_and_collects_without_exit_code(process,
             reserve_submitting(manager, competing)
     if remote:
         pending, = manager.refresh((pending,))
-        assert pending.file_state == RunFileState.DISCOVERING
+        assert pending.file_state == RunFileState.FINALIZING
         assert not (local / "out.log").exists() and not (local / "result.dat").exists()
     completed, = manager.refresh((pending,), retrieve_ended=True)
     assert completed == manager.store.get(record.id)

@@ -492,7 +492,7 @@ def test_failed_follow_observes_native_publication_once(initial, monkeypatch, ca
     assert queried == ["existing"]
     assert result.state is RunState.FINISHED
     assert result.return_code == 0
-    assert result.file_state == RunFileState.DISCOVERING
+    assert result.file_state == RunFileState.FINALIZING
     assert "Output observation interrupted: follow connection lost" in caplog.messages
 
 

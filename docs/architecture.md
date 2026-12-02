@@ -407,9 +407,9 @@ The owning `Run` drives native operations and records their replies; backends
 never manufacture client handles. `Run` also owns client completion and
 exceptions. Its output decoder/listener registry has no lifecycle policy.
 The native observation atomically records the outcome and final producer decision.
-WAITING means the final decision is not yet known; COLLECTING means the decision
-is known (including a possible OUTPUT failure), but the file reservation is still
-active. Only the file owner can finalize that phase and release the reservation.
+WAITING means the final decision is not yet known; FINALIZING means it is known
+but the file reservation is still active. The manifest determines whether discovery
+or collection remains. Only the file owner can finalize and release the reservation.
 
 `BackendCapability.REATTACH` explicitly describes native reattachment. Manager
 checks this capability rather than inferring support from the presence of a
