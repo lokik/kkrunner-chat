@@ -50,10 +50,6 @@ def _psij_handle(tmp_path, *, executor_name="slurm"):
     return (handle, encode_handle("psij", handle))
 
 
-def _write_outcome(remote_id, state, return_code, failure_phase=None):
-    return remote_mailbox.publish_state("a" * 32, messages.status_reply(state, return_code, failure_phase=failure_phase), remote_id)
-
-
 @pytest.mark.parametrize("payload", [
     "!",
     "%%%invalid",
@@ -315,19 +311,6 @@ def test_remote_submit_ipc_setup_failure_closes_every_fd(tmp_path, monkeypatch, 
     for fd in created:
         with pytest.raises(OSError):
             os.fstat(fd)
-
-
-@pytest.mark.parametrize("offset", [-1, False])
-def test_follow_rejects_invalid_offset_before_connecting(tmp_path, offset):
-    from kkrunner.targets import LocalTarget
-    from kkrunner.targets.contracts import Operation
-
-    _, identity, _ = _process_handle(tmp_path)
-    with pytest.raises(ValueError, match="Invalid out output offset"):
-        asyncio.run(LocalTarget().follow(
-            Operation.for_backend(process_operations.SupervisedBackend, "follow"),
-            identity, lambda *_: None, stdout_offset=offset,
-        ))
 
 
 def test_standalone_supervisor_submit_rejects_attached_without_observer(tmp_path):

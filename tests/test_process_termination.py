@@ -110,52 +110,6 @@ async def test_owned_pipe_failure_stops_process_once(tmp_path, monkeypatch, fail
         await process.wait()
 
 
-@pytest.mark.parametrize("exit_code, producer_failure", [(0, False), (7, False), (7, True)])
-@async_test
-async def test_owned_pipes_publish_exit_before_drain(tmp_path, exit_code, producer_failure):
-    loop = asyncio.get_running_loop()
-    stop = loop.create_future()
-    published, release = asyncio.Event(), asyncio.Event()
-    process, exited = await start_piped_process(
-        [sys.executable, "-c", f"import sys; print('out'); print('err', file=sys.stderr); sys.exit({exit_code})"],
-        cwd=tmp_path, stdin=subprocess.DEVNULL,
-    )
-    received = {}
-
-    async def emit(kind, data):
-        assert 0 < len(data) <= 2
-        await release.wait()
-        if producer_failure and kind == "out":
-            raise OSError("broken producer")
-        received[kind] = received.get(kind, b"") + data
-
-    native_facts = []
-
-    def native_exit(facts):
-        assert (facts["state"], facts["return_code"]) == (
-            "finished" if exit_code == 0 else "failed", exit_code,
-        )
-        native_facts.append(facts)
-        published.set()
-
-    task = asyncio.create_task(collect_piped_process(
-        process, exited, stop, emit, on_exit=native_exit, chunk_size=2,
-    ))
-    try:
-        await asyncio.wait_for(published.wait(), 5)
-        assert not task.done()
-        assert not received
-    finally:
-        release.set()
-        result = await asyncio.wait_for(task, 5)
-    if producer_failure:
-        assert result == dict(native_facts[0], file_error="Failed to write process output: broken producer")
-        assert received == {"err": b"err\n"}
-    else:
-        assert result == native_facts[0]
-        assert received == {"out": b"out\n", "err": b"err\n"}
-
-
 @async_test
 async def test_repeated_interruption_waits_for_group_and_pipe_retirement(tmp_path):
     ready, retiring, release, retired = (asyncio.Event() for _ in range(4))

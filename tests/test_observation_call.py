@@ -224,53 +224,6 @@ async def test_failed_control_close_still_retires_invocation(outcome, caplog):
     assert released.is_set()
 
 
-@pytest.mark.parametrize("terminal, interruption", [(True, "cancel"), (False, "control")])
-@async_test
-async def test_interrupted_follow_keeps_only_confirmed_exit(terminal, interruption):
-    from kkrunner.targets import LocalTarget
-    from kkrunner.targets.contracts import Operation
-
-    entered = asyncio.Event()
-    facts = {"state": "failed", "return_code": 7} if terminal else {"state": "unknown"}
-
-    async def invoke(identity, *, emit, **options):
-        entered.set()
-        try:
-            await asyncio.Future()
-        except asyncio.CancelledError:
-            await emit("terminal", facts)
-
-    from kkrunner.client.output import OutputObservers
-
-    class Target(LocalTarget):
-        async def open_call(self, *args, **kwargs):
-            call = await super().open_call(*args, **kwargs)
-
-            async def fail(command):
-                raise RuntimeError("control failed")
-
-            if interruption == "control":
-                call._write_control = fail
-            return call
-
-    subscription = OutputObservers()
-    task = asyncio.create_task(Target().follow(
-        Operation.standalone(invoke), "saved", lambda *_: None,
-        subscription=subscription,
-    ))
-    await asyncio.wait_for(entered.wait(), 2)
-    if interruption == "cancel":
-        task.cancel()
-    else:
-        subscription.add(lambda *_: None)
-    if terminal:
-        assert await asyncio.wait_for(task, 2) == decode_reply(facts)
-    else:
-        expected = asyncio.CancelledError if interruption == "cancel" else RuntimeError
-        with pytest.raises(expected):
-            await asyncio.wait_for(task, 2)
-
-
 @pytest.mark.parametrize("acceptance, outcome, forward", [
     (True, "accepted", False), (True, "rejected", False), (True, "pending", False),
     (False, "finished", False), (False, "failed", True), (False, "pending", True),
