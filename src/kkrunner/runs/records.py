@@ -268,21 +268,19 @@ class RunRecord:
             return "status"
         return "recover" if self.is_active and self.state == RunState.SUBMITTING else None
 
-    @property
-    def file_completion_pending(self):
-        return self.state.is_terminal and (
+    def collection_phase(self, *, explicit=False):
+        """Return the pending phase, a phase to reopen on explicit retry, or None."""
+        if self.state.is_terminal and (
             self.file_state.is_finalizing or (
                 self.state == RunState.CANCELLED
                 and self.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
             )
-        )
-
-    def collection_retry_required(self):
-        """For an explicit request without pending completion, decide whether to reopen files."""
-        if self.file_state == RunFileState.DONE or self.files.outputs.captured_at is not None:
-            return False
+        ):
+            return self.file_state
+        if not explicit or self.file_state == RunFileState.DONE or self.files.outputs.captured_at is not None:
+            return None
         if self.file_state == RunFileState.FAILED:
-            return True
+            return RunFileState.FINALIZING
         if not self.state.is_terminal:
             raise ValueError("File collection requires a confirmed exit")
         raise ValueError("Backend output has not been confirmed ready for collection")
@@ -316,18 +314,25 @@ class RunRecord:
         return dict(files=files, file_state=RunFileState.FAILED, file_failure_phase=phase, file_message=message)
 
     def update_files(self, *, files=None, file_state=None, file_failure_phase=None,
-                     file_message=None):
+                     file_message=None, check=None):
         """Publish the complete file snapshot produced under exclusive file ownership.
 
         The caller derives it from the current owned manifest (or prepares
         the initial submission). Native observations may update independently.
         Once captured, file evidence is immutable; historical restoration
-        updates availability separately under its own ownership.
+        updates availability separately under its own ownership. If supplied,
+        check admits the computed active candidate before it is committed.
         """
-        return self._update(lambda latest: latest._with_files(
-            files=None if files is self.files else files, file_state=file_state,
-            file_failure_phase=file_failure_phase, file_message=file_message,
-        ))
+        def update(latest):
+            candidate = latest._with_files(
+                files=None if files is self.files else files, file_state=file_state,
+                file_failure_phase=file_failure_phase, file_message=file_message,
+            )
+            if check is not None and candidate.is_active:
+                check(candidate)
+            return candidate
+
+        return self._update(update)
 
     def _with_files(self, *, files=None, file_state=None, file_failure_phase=None,
                     file_message=None):

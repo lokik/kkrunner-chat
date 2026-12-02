@@ -241,7 +241,7 @@ class Run:
             except Exception as exc:
                 file_error = exc
             record = self._record
-            if record.file_completion_pending:
+            if record.collection_phase():
                 collecting = record.file_state.is_finalizing
                 record, file_error = finish_files(
                     record, publish=self._set_file_state, close_error=file_error,
@@ -826,7 +826,7 @@ class Run:
                 return
             if status is not None:
                 self._commit_record(RunRecord.update_native, status, before=before, recover_unobserved=idle)
-            if idle and self._record.file_completion_pending:
+            if idle and self._record.collection_phase():
                 run_observation.finish_observed_files(self._record, collect=collect, publish=self._set_file_state)
 
     def cancel(self):
