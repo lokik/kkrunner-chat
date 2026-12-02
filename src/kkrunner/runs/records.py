@@ -43,15 +43,15 @@ class CorruptRunRecord(RuntimeError):
         super().__init__(f"Corrupt run record {self.path}: {message}")
 
 
+def _run_day(run_id):
+    return f"{run_id[:4]}-{run_id[4:6]}-{run_id[6:8]}"
+
+
 def validate_run_id(run_id):
-    """Validate a dated run ID and return its sole permitted history bucket."""
-    match = re.fullmatch(r"([0-9]{4})([0-9]{2})([0-9]{2})-[A-Za-z0-9_-]+", run_id) if isinstance(run_id, str) else None
-    if match is not None:
-        try:
-            return date(*(int(part) for part in match.groups())).isoformat()
-        except ValueError:
-            pass
-    raise ValueError("Run id must be a dated filename component (YYYYMMDD-<suffix>)")
+    """Validate an external ID and return its date shard."""
+    if not isinstance(run_id, str) or not re.fullmatch(r"[0-9]{8}-[A-Za-z0-9_-]+", run_id):
+        raise ValueError("Run id must be a dated filename component (YYYYMMDD-<suffix>)")
+    return date.fromisoformat(_run_day(run_id)).isoformat()
 
 
 @dataclass(frozen=True)
@@ -547,7 +547,7 @@ class RunStore:
                 pass
 
     def _path(self, record):
-        directory = (self.directory / validate_run_id(record.id)
+        directory = (self.directory / _run_day(record.id)
                      if not record.is_active else self._active_directory)
         return directory / f"{record.id}.json"
 
@@ -567,7 +567,7 @@ class RunStore:
         """Locate the identity under its per-ID lock without enumerating history."""
         filename = f"{run_id}.json"
         active = self._active_directory / filename
-        historical = self.directory / validate_run_id(run_id) / filename
+        historical = self.directory / _run_day(run_id) / filename
         if active.is_file():
             if historical.is_file():
                 raise CorruptRunRecord(active, "duplicate run identity in active and dated history", store=self)
@@ -590,12 +590,10 @@ class RunStore:
             with path.open() as file:
                 data = json.load(file)
             record = RunRecord.from_dict(data, store=self)
-            if record.id != path.stem or (
-                path.parent.name != "active"
-                and validate_run_id(record.id) != path.parent.name
-            ):
+            shard = path.parent.name
+            if record.id != path.stem or shard not in ("active", _run_day(record.id)):
                 raise ValueError("Run identity does not match its persistent location")
-            if record.is_active and path.parent.name != "active":
+            if record.is_active and shard != "active":
                 raise ValueError("Active run in dated history; finish or recover it using its original KKRunner version")
             return record
         except CorruptRunRecord:
@@ -776,7 +774,7 @@ class RunStore:
         for record in self._records_in_directory(
             self._active_directory, on_error=on_error,
         ):
-            by_day.setdefault(validate_run_id(record.id), {})[record.id] = record
+            by_day.setdefault(_run_day(record.id), {})[record.id] = record
         days = {day.name: day for day in self._day_directories()}
         records = []
         for name in sorted(days.keys() | by_day.keys(), reverse=newest):
