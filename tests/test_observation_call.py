@@ -205,7 +205,9 @@ async def test_cancelled_wait_does_not_retire_invocation(acceptance_wait):
         await emit("started", acceptance)
         await emit("terminal", outcome)
 
-    call = Call(invoke, AsyncMock())
+    retire = AsyncMock()
+    call = Call(invoke, AsyncMock(), retire=retire)
+    completion = asyncio.get_running_loop().create_future()
     subscription = None if acceptance_wait else OutputObservers(lambda *_: None)
     try:
         waiting = asyncio.create_task(call.wait(subscription, acceptance=acceptance_wait))
@@ -214,33 +216,32 @@ async def test_cancelled_wait_does_not_retire_invocation(acceptance_wait):
         waiting.cancel()
         with pytest.raises(asyncio.CancelledError):
             await waiting
-        second = asyncio.create_task(call.wait(subscription, acceptance=acceptance_wait))
+        second = asyncio.create_task(call.wait(subscription, acceptance=acceptance_wait,
+                                              completion=None if acceptance_wait else completion))
         await asyncio.sleep(0)
         await asyncio.sleep(0)
         release.set()
-        assert await second == ((acceptance, None) if acceptance_wait else decode_reply(outcome))
+        assert await asyncio.wait_for(second, 1) == ((acceptance, None) if acceptance_wait else decode_reply(outcome))
+        if acceptance_wait:
+            assert await call.wait() == decode_reply(outcome)
+        assert not completion.done()
+        await call.close()
+        await call.close()
+        retire.assert_awaited()
         assert await call.wait(acceptance=True) == (acceptance, None)
         assert await call.wait() == decode_reply(outcome)
     finally:
+        completion.cancel()
         await call.close()
 
 
-@pytest.mark.parametrize("outcome", ["finished", "failed", "cancelled"])
+@pytest.mark.parametrize("outcome", ["failed", "cancelled"])
 @async_test
 async def test_completed_invocation_can_be_read_after_close(outcome):
     terminal = asyncio.get_running_loop().create_future()
     retire = AsyncMock()
     call = Call(lambda emit: emit_terminal(emit, terminal), AsyncMock(), retire=retire)
-    if outcome == "finished":
-        from kkrunner.client.output import OutputObservers
-        completion = asyncio.get_running_loop().create_future()
-        waiting = asyncio.create_task(call.wait(OutputObservers(lambda *_: None), completion=completion))
-        await asyncio.sleep(0)
-        terminal.set_result({"state": "finished"})
-        assert await asyncio.wait_for(waiting, 1) == decode_reply({"state": "finished"})
-        assert not completion.done()
-        completion.cancel()
-    elif outcome == "failed":
+    if outcome == "failed":
         terminal.set_exception(RuntimeError("native failure"))
     else:
         terminal.cancel()
@@ -248,11 +249,8 @@ async def test_completed_invocation_can_be_read_after_close(outcome):
     await call.close()
     await call.close()
     retire.assert_awaited()
-    if outcome == "finished":
-        assert await call.wait() == decode_reply({"state": "finished"})
-    else:
-        with pytest.raises(RuntimeError if outcome == "failed" else asyncio.CancelledError):
-            await call.wait()
+    with pytest.raises(RuntimeError if outcome == "failed" else asyncio.CancelledError):
+        await call.wait()
 
 
 @pytest.mark.parametrize("outcome", ["absent", "unknown", "invalid", "terminal"])

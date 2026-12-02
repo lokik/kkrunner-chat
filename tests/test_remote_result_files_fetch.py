@@ -531,13 +531,20 @@ def test_ended_file_collection_does_not_need_original_backend(tmp_path):
     assert confirmed.files.outputs.stdout.version.is_current(local / "stdout")
 
 
-@pytest.mark.parametrize("role, policy", [("output", "always"), ("cache", "always"), ("cache", "missing")])
-def test_ended_collection_retry_keeps_published_members(tmp_path, role, policy):
+@pytest.mark.parametrize("role, policy, scenario", [
+    ("output", "always", "changed"), ("cache", "always", "changed"),
+    ("cache", "missing", "changed"), ("output", "always", "required"),
+    ("output", "always", "optional"),
+])
+def test_frozen_collection_preserves_published_members_and_requirements(tmp_path, role, policy, scenario):
+    from kkrunner.files.versions import FileVersionCaptureError
+
     local, remote = paired_directories(tmp_path)
     first, second = local / "first-1.dat", local / "second-1.dat"
     for path in (first, second):
         (remote / path.name).write_text(path.name)
-    patterns = tuple(FileEntry(local / pattern, remote / pattern, kind="pattern")
+    patterns = tuple(FileEntry(local / pattern, remote / pattern, kind="pattern",
+                               optional=scenario == "optional")
                      for pattern in ("*-1.dat", "second-*.dat"))
     files = FileManifest(outputs=OutputFiles(
         declarations=patterns if role == "output" else (),
@@ -545,28 +552,50 @@ def test_ended_collection_retry_keeps_published_members(tmp_path, role, policy):
         mapping=FileMapping(local, remote), output_sync=FileSyncPolicy(policy))
     session = file_fixture(LoopbackFileTransfer(), files)
     frozen = discover_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0))
-    first.write_text(first.name)
-    version = FileVersion.capture(first) if role == "output" else None
-    partial = frozen.outputs.publish_results({
-        str(first): {"availability": ("available", None), "version": version},
-        str(second): {"availability": ("failed", "earlier transfer failed")}})
-    session.files = frozen.with_outputs(partial.publish_results(retry_failed=True))
-    first.write_text("another producer")
-    if role == "cache":
+    version = None
+    if scenario != "required":
+        first.write_text(first.name)
+        version = FileVersion.capture(first) if role == "output" else None
+        progress = {str(first): {"availability": ("available", None), "version": version}}
+        if scenario == "changed":
+            progress[str(second)] = {"availability": ("failed", "earlier transfer failed")}
+        session.files = frozen.with_outputs(frozen.outputs.publish_results(progress).publish_results(retry_failed=True))
+    else:
         (remote / first.name).unlink()
+    if scenario == "changed":
+        first.write_text("another producer")
+        if role == "cache":
+            (remote / first.name).unlink()
+    else:
+        (remote / second.name).unlink()
     (remote / "second-later.dat").write_text("not selected")
-    if role == "output":
-        from kkrunner.files.versions import FileVersionCaptureError
+    if scenario == "required":
+        for retry in (False, True):
+            if retry:
+                session.files = session.files.with_outputs(session.files.outputs.publish_results(retry_failed=True))
+            with pytest.raises(FileNotFoundError, match="disappeared"):
+                collect_fixture(session, sync=False)
+            assert session.files.outputs.captured_at is None
+            assert all(entry.availability_state == "failed" for entry in session.files.outputs.entries)
+    elif scenario == "changed" and role == "output":
         with pytest.raises(FileVersionCaptureError):
             collect_fixture(session, sync=False)
         assert session.files.outputs.captured_at is None
-        assert session.files.outputs.versions_by_path()[str(first)] == version
     else:
         completed = collect_fixture(session, sync=False)
         assert completed.outputs.captured_at is not None
-        assert all(entry.availability_state == "available" for entry in completed.outputs.caches)
-    assert first.read_text() == "another producer"
-    assert second.read_text() == second.name
+        if role == "cache":
+            assert all(entry.availability_state == "available" for entry in completed.outputs.caches)
+        else:
+            assert [entry.availability_state for entry in completed.outputs.entries] == ["available", "skipped"]
+    versions = session.files.outputs.versions_by_path()
+    if version is not None:
+        assert versions[str(first)] == version
+    if scenario != "changed":
+        assert versions == ({str(first): version} if version is not None else {})
+    if scenario == "changed":
+        assert first.read_text() == "another producer"
+        assert second.read_text() == second.name
     assert not (local / "second-later.dat").exists()
 
 
@@ -777,51 +806,6 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
     assert outputs[literal.local_path].availability_state == ("available" if include_outputs else "pending")
     assert outputs[pending.local_path].availability_state == ("available" if history == "uncaptured" else "pending")
     assert outputs[missing.local_path].availability_state == ("failed" if history == "uncaptured" else "pending")
-
-
-@pytest.mark.parametrize("published, optional", [(False, False), (True, True)])
-def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, optional):
-    from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
-
-    local, remote = paired_directories(tmp_path)
-    pattern = local / "result-*.dat"
-    first, second = local / "result-1.dat", local / "result-2.dat"
-    for path in (first, second):
-        (remote / path.name).write_text(path.name)
-    files = FileManifest(
-        outputs=OutputFiles(declarations=(FileEntry(pattern, remote / pattern.name, kind="pattern", optional=optional,
-                           availability_state="pending"),)),
-        mapping=FileMapping(local, remote), output_sync=FileSyncPolicy.ALWAYS)
-    session = file_fixture(_OperationLoopbackTransport(), files)
-    frozen = discover_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0))
-    versions = {}
-    if published:
-        first.write_text(first.name)
-        versions = {str(first): FileVersion.capture(first, strict=True)}
-        session.files = frozen.with_outputs(frozen.outputs.publish_results({
-            str(first): {"availability": ("available", None), "version": versions[str(first)]},
-        }))
-    else:
-        (remote / first.name).unlink()
-    (remote / second.name).unlink()
-    (remote / "result-later.dat").write_text("not selected")
-    if optional:
-        result = collect_fixture(session, sync=False)
-        assert result.outputs.captured_at is not None
-        assert result.outputs.entries[-1].availability_state == "skipped"
-    else:
-        with pytest.raises(FileNotFoundError, match="disappeared"):
-            collect_fixture(session, sync=False)
-        assert session.files.outputs.captured_at is None
-        assert session.files.outputs.entries[-1].availability_state == "failed"
-        session.files = session.files.with_outputs(session.files.outputs.publish_results(retry_failed=True))
-        with pytest.raises(FileNotFoundError, match="disappeared"):
-            collect_fixture(session, sync=False)
-    assert session.files.outputs.entries[0].availability_state == (
-        "available" if published else "skipped" if optional else "failed"
-    )
-    assert session.files.outputs.versions_by_path() == versions
-    assert not (local / "result-later.dat").exists()
 
 
 @pytest.mark.parametrize("case", ["same", "changed", "metadata-only", "retained"])
