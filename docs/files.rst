@@ -24,7 +24,9 @@ for a file elsewhere.
   Regular remote caches are collected when their filesystem fingerprint changes
   relative to the pre-run observation; this does not require reading their contents.
   A directory cache uses the same per-file fingerprints for its discovered
-  members; directory entries record existence only.
+  members; directory entries record existence only. Cache directories are
+  discovered again after execution, including newly created members. Pre-run
+  observations are synchronization evidence, not membership or deletion rights.
 
 .. testcode::
 

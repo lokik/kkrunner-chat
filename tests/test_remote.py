@@ -386,7 +386,8 @@ def test_remote_output_policies_for_files_trees_and_caches(tmp_path, policy, tra
         for member in ("value", "obsolete"):
             (local / name / member).write_text("old")
     code.extend(("Path('modified-cache/value').write_text('new')",
-                 "Path('modified-cache/obsolete').unlink()", "print('done')"))
+                 "Path('modified-cache/obsolete').unlink()",
+                 "Path('unchanged-cache/created').write_text('created')", "print('done')"))
     executor, spec, _, _ = _text_run(
         tmp_path, Observed(), declared_output_files=tuple(outputs),
         declared_cache_files=tuple(caches), output_files=policy, code="; ".join(code),
@@ -432,6 +433,17 @@ def test_remote_output_policies_for_files_trees_and_caches(tmp_path, policy, tra
     assert (local / "modified-cache/value").read_text() == ("new" if cache_download else "old")
     assert (local / "modified-cache/obsolete").read_text() == "old"
     assert (local / "unchanged-cache/value").read_text() == "old"
+    created = "unchanged-cache/created"
+    assert (remote / created).read_text() == "created"
+    if policy != FileSyncPolicy.NEVER:
+        expected_downloads.append((remote / created, local / created))
+        assert (local / created).read_text() == "created"
+    else:
+        assert not (local / created).exists()
+    cache_members = {entry.remote_path for entry in runner.record.files.outputs.caches}
+    assert str(remote / created) in cache_members
+    assert str(remote / "unchanged-cache/value") in cache_members
+    assert str(remote / "modified-cache/obsolete") not in cache_members
     assert sorted(transfer_log.downloads) == sorted(expected_downloads)
 
 
