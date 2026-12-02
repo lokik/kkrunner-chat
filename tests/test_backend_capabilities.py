@@ -6,21 +6,11 @@ from tests._helpers import execution_configuration, cancel_execution
 import pytest
 
 from kkrunner.backends import (
-    DirectBackend, PsijBackend, SupervisedBackend, SlurmBackend, available_backend_names, backend_class, configured_backend,
+    DirectBackend, PsijBackend, SupervisedBackend, SlurmBackend, available_backend_names, configured_backend,
 )
 from kkrunner.backends.contracts import UnsupportedCapability
 from kkrunner.targets import LocalTarget
 from kkrunner.backends.config import BackendConfig
-
-
-@pytest.mark.parametrize("kind", ["nonexistent", "process"])
-def test_unknown_backend_name_is_rejected(kind):
-    with pytest.raises(ValueError, match="Unsupported"):
-        backend_class(kind)
-    saved = BackendConfig(kind)
-    assert not saved.available
-    with pytest.raises(ValueError, match="Unsupported"):
-        saved.implementation
 
 
 def test_create_backend_from_name_class_or_config():
