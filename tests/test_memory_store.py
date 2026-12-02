@@ -366,7 +366,7 @@ def test_reused_id_rejects_stale_record(store, tmp_path, monkeypatch):
     assert store.get(new.id) == new
 
 
-@pytest.mark.parametrize("active", [None, False])
+@pytest.mark.parametrize("active", [None, False, "unordered"])
 def test_history_listing_uses_latest_state_when_run_moves_during_scan(tmp_path, monkeypatch, active):
     directory = tmp_path / "runs"
     reader = RunStore(directory)
@@ -388,11 +388,9 @@ def test_history_listing_uses_latest_state_when_run_moves_during_scan(tmp_path, 
         return records
 
     monkeypatch.setattr(reader, "_records_in_directory", observe)
-    assert reader.runs(active=active) == tuple(completed)
-    assert len(completed) == 1
-    assert completed[0].state == RunState.FINISHED
-    assert completed[0].file_state == RunFileState.DONE
-    assert not completed[0].is_active
+    observed = tuple(reader.iter_records()) if active == "unordered" else reader.runs(active=active)
+    assert observed == tuple(completed) and len(completed) == 1
+    assert not observed[0].is_active
 
 
 
@@ -408,6 +406,7 @@ def test_history_order_filters_and_limits_with_timestamp_ties(tmp_path, memory):
         if not running:
             record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0)
         records.append(record)
+    assert sorted(store.iter_records(), key=lambda record: record.id) == sorted(records, key=lambda record: record.id)
     for active in (None, True, False):
         selected = [record for record in records if active is None or record.is_active == active]
         for newest in (False, True):

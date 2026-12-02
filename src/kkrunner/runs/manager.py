@@ -71,7 +71,7 @@ class RunManager:
         appear as another run referencing the files it is mutating.
         """
         return tuple(record for store in self._reservation_stores()
-                     for record in store.runs())
+                     for record in store.iter_records())
 
     def retrieve_result_files(self, run):
         """Restore missing results, verifying captured digests before replacement."""
