@@ -725,7 +725,7 @@ def test_failed_wait_keeps_original_error_when_backend_status_is_unavailable(tmp
         from kkrunner.execution import ExecutionStatus
         run._record_native(ExecutionStatus(RunState.RUNNING))
         on_submitted()
-        run._observation_lost("original execution failure")
+        run._commit_record(RunRecord.observation_lost, message="original execution failure")
         raise ValueError("original execution failure")
     monkeypatch.setattr(run, "_execute_native", fail_run)
     with pytest.raises(ValueError, match="original execution failure"):
@@ -746,14 +746,15 @@ def test_unknown_native_outcome_never_calls_processor(tmp_path, monkeypatch):
                         lambda *args, **kwargs: ("native", ExecutionStatus(RunState.QUEUED), None))
 
     async def observe(*args, **kwargs):
-        return ExecutionStatus(RunState.UNKNOWN), None, None
+        return ExecutionStatus(RunState.RUNNING, message="last observation", file_error="output unavailable"), {}
 
-    monkeypatch.setattr(runner, "_observe_native", observe)
+    monkeypatch.setattr("kkrunner.client.backend_execution.follow_native", observe)
     outcome = runner.run()
     assert outcome.return_code is None and outcome.files is None
     assert outcome.input_file is outcome.output_file is outcome.error_file is None
     assert runner.state == RunState.UNKNOWN and runner.result is outcome
     assert runner.record.failure_phase is None and not processed
+    assert (runner.record.message, runner.record.file_message) == ("last observation", "output unavailable")
 
 
 @pytest.mark.parametrize("route, state, code", [

@@ -244,13 +244,16 @@ class RunRecord:
 
         return self._update(update)
 
-    def observation_lost(self, message, *, before=None, backend_id=None):
-        """Keep uncertain submissions recoverable without changing publication evidence."""
+    def observation_lost(self, status=None, *, message=None, before=None, backend_id=None):
+        """Merge the last facts when observation ends without confirmed termination."""
         if self.state.is_terminal:
-            return self
+            return self if status is None else self.update_native(status, before=before)
         return self.update_native(ExecutionStatus(
             RunState.SUBMITTING if self.submission_recovery_pending and backend_id is None else RunState.UNKNOWN,
-            message=message, file_error=self.file_message if self.file_failure_phase == FailurePhase.OUTPUT else None,
+            return_code=None if status is None else status.return_code,
+            message=message if status is None else status.message or "Observation ended without terminal backend status",
+            file_error=(self.file_message if self.file_failure_phase == FailurePhase.OUTPUT else None)
+            if status is None else status.file_error,
         ), before=before, backend_id=backend_id)
 
     @property
