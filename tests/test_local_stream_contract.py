@@ -98,46 +98,14 @@ async def test_attached_direct_short_producer_write_reports_file_error(tmp_path)
     assert observed.getvalue() == b""
 
 
-def test_attached_direct_flushes_named_output_before_async_delivery(tmp_path):
-    path = tmp_path / "out"
-    delivered = bytearray()
-    before = (os.getcwd(), sys.stdout, sys.stderr, os.get_blocking(1), os.get_blocking(2))
-
-    class Sink:
-        async def write(self, data):
-            assert path.read_bytes() == bytes(delivered) + data
-            await asyncio.sleep(0)
-            delivered.extend(data)
-
-        def flush(self):
-            assert path.read_bytes() == bytes(delivered)
-
-    async def check():
-        import io
-
-        facts = await capture_stream(DirectBackend.stream,
-            {
-                "directory": str(tmp_path),
-                "argv": [sys.executable, "-c", "print('output')"],
-                "output_file": str(path),
-                "detached": False,
-            },
-            stdout=Sink(), stderr=io.BytesIO(), control=asyncio.StreamReader(),
-        )
-        assert facts["state"] == "finished", facts
-        assert facts["return_code"] == 0
-        assert bytes(delivered) == path.read_bytes() == b"output\n"
-
-    asyncio.run(check())
-    assert (os.getcwd(), sys.stdout, sys.stderr, os.get_blocking(1), os.get_blocking(2)) == before
-
-
 @pytest.mark.parametrize("exit_code, interruption", [(0, "cancel"), (7, "delivery_failure"), (7, "retire")])
 @async_test
 async def test_direct_late_cancel_during_output_drain_preserves_native_exit(tmp_path, monkeypatch, exit_code, interruption):
     from io import BytesIO
     from kkrunner.backends.implementations.direct import backend
 
+    path = tmp_path / "out"
+    before = (os.getcwd(), sys.stdout, sys.stderr, os.get_blocking(1), os.get_blocking(2))
     entered, release, cancel_read = asyncio.Event(), asyncio.Event(), asyncio.Event()
     confirmed = asyncio.Event()
     original = backend.collect_piped_process
@@ -153,6 +121,7 @@ async def test_direct_late_cancel_during_output_drain_preserves_native_exit(tmp_
 
     class Sink(BytesIO):
         async def write(self, data):
+            assert path.read_bytes() == self.getvalue() + data
             entered.set()
             await release.wait()
             if interruption == "delivery_failure":
@@ -170,7 +139,7 @@ async def test_direct_late_cancel_during_output_drain_preserves_native_exit(tmp_
     task = asyncio.create_task(capture_stream(DirectBackend.stream,
         {"directory": str(tmp_path), "argv": [sys.executable, "-c",
          f"print('output'); raise SystemExit({exit_code})"], "detached": False,
-         "output_file": str(tmp_path / "out")},
+         "output_file": str(path)},
         stdout=sink, stderr=BytesIO(), control=control,
     ))
     try:
@@ -193,12 +162,13 @@ async def test_direct_late_cancel_during_output_drain_preserves_native_exit(tmp_
         else:
             assert "file_error" not in facts
             assert facts.get("output_error") == ("receiver unavailable" if interruption == "delivery_failure" else None)
-        assert (tmp_path / "out").read_bytes() == b"output\n"
+        assert path.read_bytes() == b"output\n"
     finally:
         release.set()
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+    assert (os.getcwd(), sys.stdout, sys.stderr, os.get_blocking(1), os.get_blocking(2)) == before
 
 
 @pytest.mark.parametrize("explicit", [False, True])
