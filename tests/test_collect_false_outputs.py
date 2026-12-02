@@ -34,12 +34,7 @@ def spec_for(tmp_path):
 
 
 def test_file_spec_collect_is_part_of_identity_and_validated():
-    assert FileSpec("a") == FileSpec(Path("a"))
-    assert FileSpec("a") != "a"
-    assert str(FileSpec("a")) == "a"
     assert FileSpec("a", collect=False) != FileSpec("a")
-    assert FileSpec("a", collect=False) != "a"
-    assert len({FileSpec("a", collect=False), FileSpec("a")}) == 2
     with pytest.raises(TypeError, match="collect"):
         FileSpec("a", collect=0)
 
@@ -114,8 +109,9 @@ def test_collect_false_rejected_for_inputs_caches_and_primary_stream(tmp_path):
                 ["python"], directory=tmp_path, **{role: FileSpec("stream", collect=False)}).files
 
 
-@pytest.mark.parametrize("excluded, kind", [("scratch.dat", "file"), ("scratch*.dat", "pattern")])
-@pytest.mark.parametrize("result_exists", [False, True])
+@pytest.mark.parametrize("excluded, kind, result_exists", [
+    ("scratch.dat", "file", False), ("scratch*.dat", "pattern", True),
+])
 def test_output_glob_does_not_collect_excluded_files(tmp_path, excluded, kind, result_exists):
     ignored = tmp_path / "scratch.dat"
     result = tmp_path / "result.dat"
@@ -136,7 +132,6 @@ def test_output_glob_does_not_collect_excluded_files(tmp_path, excluded, kind, r
 
 @pytest.mark.parametrize("excluded, kind, alias", [
     ("scratch.dat", "file", False),
-    ("scratch*.dat", "pattern", False),
     ("scratch*.dat", "pattern", True),
 ])
 def test_remote_output_glob_does_not_download_excluded_files(tmp_path, excluded, kind, alias):

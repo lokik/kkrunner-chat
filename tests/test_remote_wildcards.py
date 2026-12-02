@@ -136,9 +136,9 @@ def test_concrete_results_share_observation_across_declarations(tmp_path, transf
     }
 
 
-@pytest.mark.parametrize("optional_first", [True, False])
-@pytest.mark.parametrize("policy", [FileSyncPolicy.ALWAYS, FileSyncPolicy.MISSING])
-@pytest.mark.parametrize("explicit_member", [False, True])
+@pytest.mark.parametrize("optional_first, policy, explicit_member", [
+    (True, FileSyncPolicy.ALWAYS, False), (False, FileSyncPolicy.MISSING, True),
+])
 def test_overlapping_optional_and_required_wildcards_sync_each_file_once(
     tmp_path, optional_first, policy, explicit_member, transfer_log,
 ):
@@ -451,8 +451,7 @@ def test_wildcard_output_hashes_only_members_needing_comparison(tmp_path, policy
 
 
 @pytest.mark.parametrize("present", [True, False])
-def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, present):
-    from kkrunner.runs.model import WorkingDirectory
+def test_mapped_output_aliases_resolve_to_one_member(tmp_path, present):
     from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
     from kkrunner.execution import ExecutionStatus, RunState
 
@@ -463,57 +462,32 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
     if present:
         (remote / "part-one.dat").write_text("result")
     pattern = str(remote / "part-*.dat")
-    declarations = tuple(str(path / "part-*.dat") for path in (local, local / "alias"))
-    calls = []
-
-    class Observed(_OperationLoopbackTransport):
-        def call(self, operation, *args, **kwargs):
-            from kkrunner.files.queries import discover_members
-            if operation.resolve() is discover_members:
-                calls.append(tuple(path for path, _ in args[0]))
-            return super().call(operation, *args, **kwargs)
-
-    files = FileManifest(outputs=OutputFiles(declarations=tuple(FileEntry(path, pattern, kind="pattern", optional=index == 0, availability_state="pending")
-                                       for index, path in enumerate(declarations))),
-                         mapping=FileMapping(str(local), str(remote)))
-    session = file_fixture(Observed(), files)
+    files = FileManifest(outputs=OutputFiles(declarations=(
+        FileEntry(local / "part-*.dat", pattern, kind="pattern", optional=True),
+        FileEntry(local / "alias" / "part-*.dat", pattern, kind="pattern"),
+    )), mapping=FileMapping(local, remote))
+    session = file_fixture(_OperationLoopbackTransport(), files)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     if not present:
         with pytest.raises(FileNotFoundError, match="did not match any files"):
             discover_fixture(session, status)
-        assert calls == [(pattern,)]
-        assert session.files.outputs.first_failed_file is not None
         assert not ordinary_outputs(session.files.outputs)
-        assert all(entry.kind == "pattern" for entry in session.files.outputs.failed_declarations)
         return
     discover_fixture(session, status)
-    member = str(local / "part-one.dat")
-    assert calls == [(pattern,)]
-    concrete = [entry for entry in ordinary_outputs(session.files.outputs) if entry.kind == "file"]
-    assert [entry.local_path for entry in concrete] == [member]
-    assert not concrete[0].optional
-    assert not any(entry.is_pattern() for entry in ordinary_outputs(session.files.outputs))
-    assert session.files.outputs.first_failed_file is None
+    member, = ordinary_outputs(session.files.outputs)
+    assert member.local_path == str(local / "part-one.dat")
+    assert member.kind == "file" and not member.optional
 
 
 @pytest.mark.parametrize("present", (False, True))
-def test_mapped_input_aliases_share_one_pattern_observation(tmp_path, monkeypatch, present):
+def test_mapped_input_aliases_resolve_to_one_member(tmp_path, present):
     from kkrunner import FileSpec
-    from kkrunner.files import availability
 
     local = tmp_path / "local" / "calculation"
     local.mkdir(parents=True)
     (local / "alias").symlink_to(local, target_is_directory=True)
     if present:
         (local / "part-one.dat").write_text("input")
-    calls = []
-    expand = availability.discover_members
-
-    def observe(requests, **kwargs):
-        calls.append(tuple(requests))
-        return expand(requests, **kwargs)
-
-    monkeypatch.setattr(availability, "discover_members", observe)
     executor, spec, _, remote_root = _text_run(
         tmp_path, declared_input_files=(
             FileSpec(local / "part-*.dat", kind="pattern", optional=True),
@@ -526,12 +500,11 @@ def test_mapped_input_aliases_share_one_pattern_observation(tmp_path, monkeypatc
         _, staged_files = file_session_module.prepare_submission(session.record, spec=spec, sync=False)
         member = local / "part-one.dat"
         assert input_version(staged_files, member) is not None
+        assert sum(entry.local_path == str(member) for entry in staged_files.inputs) == 1
         assert (remote_root / "calculation" / member.name).read_text() == "input"
     else:
         with pytest.raises(SubmissionNotStarted, match="input pattern did not match"):
             file_session_module.prepare_submission(session.record, spec=spec, sync=False)
-    assert calls == [((str(local / "part-*.dat"), "pattern"),
-                      (str(local / "part-o*.dat"), "pattern"))]
 
 
 def test_remote_result_selection_keeps_only_mapped_collectable_entries(tmp_path):

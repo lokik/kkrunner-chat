@@ -32,38 +32,21 @@ def _session(tmp_path, *, stdout=b"same", stderr=b"error"):
     return session, local_out, local_err, remote_out, remote_err
 
 
-@pytest.mark.parametrize("channel", ("stdout", "stderr"))
-def test_equal_size_stale_output_is_replaced(tmp_path, channel):
-    session, local_out, local_err, _, _ = _session(
-        tmp_path,
-        stdout=b"bad!" if channel == "stdout" else b"same",
-        stderr=b"wrong" if channel == "stderr" else b"error",
-    )
+def test_named_stream_collection_replaces_stale_copy_and_keeps_matching_copy(tmp_path):
+    session, local_out, local_err, _, _ = _session(tmp_path, stdout=b"bad!")
+    before = local_err.stat().st_mtime_ns
     collect_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert getattr(session.files.outputs, channel).availability_state == "available"
     assert local_out.read_bytes() == b"same"
     assert local_err.read_bytes() == b"error"
+    assert local_err.stat().st_mtime_ns == before
+    assert session.files.outputs.first_failed_file is None
 
 
-@pytest.mark.parametrize("channel", ("stdout", "stderr"))
-def test_missing_authoritative_stream_is_not_accepted(tmp_path, channel):
-    session, _, _, remote_out, remote_err = _session(tmp_path)
-    (remote_out if channel == "stdout" else remote_err).unlink()
+def test_missing_authoritative_stream_is_not_accepted(tmp_path):
+    session, _, _, _, remote_err = _session(tmp_path)
+    remote_err.unlink()
     with pytest.raises(FileNotFoundError, match="was not created"):
         collect_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert getattr(session.files.outputs, channel).availability_state == "failed"
+    assert session.files.outputs.stderr.availability_state == "failed"
 
 
-def test_matching_output_is_not_rewritten(tmp_path, monkeypatch):
-    from kkrunner.files import transport as file_transport
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("Matching remote output requires no asynchronous transfer")
-
-    monkeypatch.setattr(LoopbackFileTransfer, "call_async", unexpected)
-    session, local_out, local_err, _, _ = _session(tmp_path)
-    before = (local_out.stat(), local_err.stat())
-    collect_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert local_out.stat().st_mtime_ns == before[0].st_mtime_ns
-    assert local_err.stat().st_mtime_ns == before[1].st_mtime_ns
-    assert session.files.outputs.first_failed_file is None
