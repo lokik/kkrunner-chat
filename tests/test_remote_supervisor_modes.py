@@ -475,12 +475,13 @@ async def _wait_for_pending_exit(receipt_id):
     return await asyncio.wait_for(pending(), 5)
 
 
-@pytest.mark.parametrize("scenario", ["cancel", "disconnect", "natural_exit", "acknowledged", "spool_failure"])
+@pytest.mark.parametrize("scenario", ["cancel", "disconnect", "natural_exit", "acknowledged", "spool_failure", "eof", "detached_eof", "interrupt"])
 @async_test
 async def test_supervisor_completion_with_backpressured_observer(tmp_path, monkeypatch, scenario, _spec):
     spool_failure = scenario == "spool_failure"
     cancelled = scenario in ("cancel", "disconnect")
-    detached = scenario == "acknowledged"
+    interrupted = scenario == "interrupt"
+    detached = scenario in ("acknowledged", "detached_eof", "interrupt")
     size = 8 * 1024 * 1024 if cancelled else 4 * 1024 * 1024 if detached else 540 * 1024
     expected = "failed" if spool_failure else "cancelled" if cancelled else "finished"
 
@@ -499,6 +500,14 @@ async def test_supervisor_completion_with_backpressured_observer(tmp_path, monke
         command = ("import os, threading, time; "
                    "threading.Thread(target=lambda: os.write(2, b'x' * (8 * 1024 * 1024)), daemon=True).start(); "
                    "time.sleep(.2); os.write(1, b'fail'); time.sleep(20)")
+    reported, entered = [], asyncio.Event()
+    if interrupted:
+        async def hold_output(self, kind, data):
+            entered.set()
+            await asyncio.Future()
+        monkeypatch.setattr(SupervisorStreams, "publish", hold_output)
+        _mock_terminal_publication(monkeypatch, lambda *args: reported.append(args))
+        command = "print('output', flush=True)"
     spec = _spec(tmp_path, None, detached=detached, argv=[sys.executable, "-c", command])
     key = "backpressured-run"
     spec["receipt_id"] = mailbox.receipt_id_for_submission(key)
@@ -535,6 +544,16 @@ async def test_supervisor_completion_with_backpressured_observer(tmp_path, monke
             finally:
                 writer.close()
                 await writer.wait_closed()
+        if interrupted:
+            await asyncio.wait_for(entered.wait(), 5)
+            native = await _wait_for_pending_exit(spec["receipt_id"])
+            assert native["state"] == "finished" and native["return_code"] == 0
+            assert not task.done()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 5)
+            assert not reported and not Path(_socket_path(spec)).exists()
+            return
         native = (await asyncio.wait_for(completed(), 5) if detached
                   else await _wait_for_pending_exit(spec["receipt_id"]))
         remote_id = _remote_id(spec)
@@ -545,10 +564,10 @@ async def test_supervisor_completion_with_backpressured_observer(tmp_path, monke
         assert SupervisedBackend.status([remote_id])[0] == native
         assert SupervisedBackend.recover(key, {}) == {"remote_id": remote_id}
         assert not task.done()
-        if detached:
+        if scenario == "acknowledged":
             assert SupervisedBackend.acknowledge(remote_id)
             assert SupervisedBackend.status([remote_id])[0]["state"] == "unknown"
-        else:
+        elif not detached:
             assert receipt()["output_pending"] is True
             assert not SupervisedBackend.acknowledge(remote_id)
 
@@ -558,6 +577,12 @@ async def test_supervisor_completion_with_backpressured_observer(tmp_path, monke
             assert SupervisedBackend.acknowledge(remote_id)
             assert SupervisedBackend.recover(key, {}) is None
 
+        if scenario.endswith("eof"):
+            client.shutdown(socket.SHUT_WR)
+            assert await asyncio.wait_for(task, 5) == 0
+            acknowledge_finished()
+            assert not Path(decode_supervised_handle(remote_id)["socket_path"]).exists()
+            return
         if scenario == "disconnect" or spool_failure:
             client.close()
             await asyncio.wait_for(task, 5)
@@ -651,40 +676,3 @@ async def test_exited_process_with_open_output_pipe_reports_native_exit_and_pend
     finally:
         release.touch()
         await asyncio.wait_for(task, 5)
-
-
-@async_test
-async def test_interrupted_output_drain_does_not_publish_terminal_receipt(tmp_path, monkeypatch, _spec):
-    reported = []
-
-    entered = asyncio.Event()
-
-    async def hold_output(self, kind, data):
-        entered.set()
-        await asyncio.Future()
-
-    monkeypatch.setattr(SupervisorStreams, "publish", hold_output)
-    _mock_terminal_publication(monkeypatch, lambda *args: reported.append(args))
-    rd, wr = submission_pair()
-    spec = _spec(tmp_path, wr, detached=True, argv=[
-        sys.executable, "-c", "print('output', flush=True)",
-    ])
-    task = asyncio.create_task(remote_process_worker._run(spec))
-    try:
-        await asyncio.wait_for(entered.wait(), 5)
-        facts = await _wait_for_pending_exit(spec["receipt_id"])
-        assert facts["state"] == "finished"
-        assert facts["return_code"] == 0
-        assert not task.done()
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 5)
-        assert not reported
-        assert not Path(_socket_path(spec)).exists()
-    finally:
-        if not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-        os.close(rd)
-
-
