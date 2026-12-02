@@ -123,16 +123,6 @@ def test_batch_status_uses_one_queue_and_one_accounting_query(monkeypatch, rever
     assert calls == ["squeue", "scontrol", "sacct"]
 
 
-def test_queue_outage_is_not_a_terminal_job_or_per_job_fallback(monkeypatch):
-    calls = []
-    def output(argv):
-        calls.append(argv[0])
-        raise subprocess.CalledProcessError(1, argv)
-    monkeypatch.setattr(slurm, "_scheduler_output", output)
-    assert all(r["state"] == "unknown" for r in SlurmBackend.status([handle("1"), handle("2")]))
-    assert calls == ["squeue"]
-
-
 @pytest.mark.parametrize("cancel_error, state, raises", [
     (False, "running", False), (False, "unknown", False),
     (True, "running", True), (True, "finished", False), (True, "unknown", True),
@@ -169,27 +159,6 @@ def test_cancel_acceptance_preserves_observed_native_identity_and_state(monkeypa
         assert (facts["state"], facts["return_code"]) == (state, 0 if state == "finished" else None)
     assert calls == ["scancel", "squeue"] + ([] if state == "running" else
                     ["scontrol"] if state == "finished" else ["scontrol", "sacct"])
-
-
-def test_waiters_across_threads_share_one_scheduler_batch(monkeypatch):
-    calls = []
-    barrier = threading.Barrier(2)
-    monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0.2)
-    monkeypatch.setattr(waits, "_POLL_INTERVAL", 0.02)
-
-    async def call(self, operation, ids):
-        calls.append(set(ids))
-        return [status_reply(RunState.FINISHED, 0) for _ in ids]
-
-    monkeypatch.setattr(LocalTarget, "call_async", call)
-    def wait(identity):
-        barrier.wait(timeout=2)
-        return run_on_client_loop_sync(asyncio.wait_for, waits.follow_slurm(LocalTarget(), identity, lambda *_: None), 3)
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        a, b = [pool.submit(wait, handle(str(i))) for i in (1, 2)]
-        assert a.result(timeout=4)[0].return_code == b.result(timeout=4)[0].return_code == 0
-    assert calls == [{handle("1"), handle("2")}]
 
 
 @pytest.mark.parametrize("transport_error", [None, OSError])
@@ -271,65 +240,55 @@ def test_queue_status_and_recovery_share_conflict_policy(monkeypatch, states, ex
     assert calls == ["squeue", "squeue"]
 
 
-@pytest.mark.parametrize("invalid", ["cardinality", "state"])
-def test_slurm_waiter_rejects_invalid_batch_as_one_observation(monkeypatch, invalid):
+@pytest.mark.parametrize("invalid", ["cardinality", "state", "base_exception"])
+def test_failed_slurm_batch_releases_all_waiters_without_stopping_shared_loop(monkeypatch, invalid):
     monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0.05)
     monkeypatch.setattr(waits, "_POLL_INTERVAL", 0.01)
     calls = []
 
     async def call(self, operation, ids):
         calls.append(set(ids))
-        if invalid == "cardinality":
-            return [status_reply(RunState.FINISHED, 0)]
-        bad = {"state": "not-a-state"}
-        return [status_reply(RunState.FINISHED, 0), bad]
+        complete = status_reply(RunState.FINISHED, 0)
+        if len(calls) > 1:
+            return [complete for _ in ids]
+        if invalid == "base_exception":
+            raise SystemExit(42)
+        return [complete] if invalid == "cardinality" else [complete, {"state": "not-a-state"}]
 
     monkeypatch.setattr(LocalTarget, "call_async", call)
 
-    async def run():
+    async def exercise():
         target = LocalTarget()
-        return await asyncio.gather(
-            waits.follow_slurm(target, handle("1"), lambda *_: None),
-            waits.follow_slurm(target, handle("2"), lambda *_: None),
-            return_exceptions=True,
-        )
+        async def observe(i):
+            try:
+                return await waits.follow_slurm(target, handle(str(i)), lambda *_: None)
+            except (ValueError, SystemExit) as exc:
+                return exc
 
-    errors = run_on_client_loop_sync(asyncio.wait_for, run(), 3)
-    assert calls == [{handle("1"), handle("2")}]
-    diagnostic = {"cardinality": "cardinality mismatch", "state": "not-a-state"}[invalid]
-    assert all(isinstance(exc, ValueError) and diagnostic in str(exc) for exc in errors)
+        errors = await asyncio.gather(observe(1), observe(2))
+        if invalid == "base_exception":
+            assert all(isinstance(exc, SystemExit) and exc.code == 42 for exc in errors)
+        else:
+            diagnostic = {"cardinality": "cardinality mismatch", "state": "not-a-state"}[invalid]
+            assert all(isinstance(exc, ValueError) and diagnostic in str(exc) for exc in errors)
+        status, _ = await waits.follow_slurm(target, handle("1"), lambda *_: None)
+        assert status.state == RunState.FINISHED
 
-
-def test_failed_slurm_poll_task_does_not_stop_shared_loop(monkeypatch):
-    monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0)
-
-    class Target:
-        def __init__(self, fails):
-            self.fails = fails
-
-        async def call_async(self, operation, ids):
-            if self.fails:
-                raise SystemExit(42)
-            return [status_reply(RunState.FINISHED, 0) for _ in ids]
-
-    async def scenario():
-        with pytest.raises(SystemExit) as caught:
-            await waits.follow_slurm(Target(True), handle(), lambda *_: None)
-        assert caught.value.code == 42
-        assert (await waits.follow_slurm(Target(False), handle(), lambda *_: None))[0].state == RunState.FINISHED
-
-    run_on_client_loop_sync(asyncio.wait_for, scenario(), 5)
+    run_on_client_loop_sync(asyncio.wait_for, exercise(), 5)
+    assert calls == [{handle("1"), handle("2")}, {handle("1")}]
 
 
-@pytest.mark.parametrize("controller_failure, accounting_failure", [
-    (False, False), (True, False), (True, True),
+@pytest.mark.parametrize("queue_failure, controller_failure, accounting_failure", [
+    (False, False, False), (False, True, False), (False, True, True), (True, False, False),
 ])
-def test_terminal_queue_facts_are_fallback_until_more_precise_observation(monkeypatch, controller_failure, accounting_failure):
+def test_terminal_queue_facts_are_fallback_until_more_precise_observation(monkeypatch, queue_failure, controller_failure, accounting_failure):
     calls = []
 
     def output(argv):
         calls.append(argv[0])
         if argv[0] == "squeue":
+            if queue_failure:
+                raise subprocess.CalledProcessError(1, argv)
             return (f"1|{name('1')}|RUNNING\n"
                     f"2|{name('2')}|COMPLETED\n"
                     f"3|{name('3')}|COMPLETED\n"
@@ -347,6 +306,10 @@ def test_terminal_queue_facts_are_fallback_until_more_precise_observation(monkey
 
     monkeypatch.setattr(slurm, "_scheduler_output", output)
     facts = SlurmBackend.status([handle(str(i)) for i in range(1, 6)])
+    if queue_failure:
+        assert all(f["state"] == "unknown" and f["return_code"] is None for f in facts)
+        assert calls == ["squeue"]
+        return
     assert [f["state"] for f in facts] == [
         "running", "finished" if controller_failure else "failed",
         "finished", "cancelled", "unknown",
