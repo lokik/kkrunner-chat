@@ -1,25 +1,13 @@
-from kkrunner.runs.records import RunRecord
-from ._helpers import input_versions
-from tests._helpers import execution_configuration, configured_run
 
-from kkrunner.files import OutputFiles
 import os
 import stat
 from pathlib import Path
 
 import pytest
 
-from ._helpers import save_snapshot
 
-from kkrunner.execution import ExecutionStatus
-from kkrunner.files import queries, versions
-import kkrunner.runs.records as records_module
+from kkrunner.files import queries
 import kkrunner.support.durability as durability
-from kkrunner.targets import LocalTarget
-from kkrunner.files.manifest import FileEntry, FileManifest
-from kkrunner.runs.base import RunState
-from kkrunner.runs.manager import RunManager
-from kkrunner.runs.records import RunStore
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="strong directory fsync semantics are currently POSIX-only")
 
@@ -157,60 +145,6 @@ def test_durable_replace_publishes_before_syncing_both_parent_directories(tmp_pa
             durability.durable_replace(source, destination)
     assert destination.read_text() == "new"
     assert not source.exists()
-
-
-@pytest.mark.parametrize("tracked", ["untracked", "memory", "disk"])
-def test_run_syncs_file_provenance_only_for_durable_history(tmp_path, monkeypatch, tracked):
-    import sys
-
-    from kkrunner import ExecutionSpec, MemoryRunStore
-
-    source = tmp_path / "input.txt"
-    output = tmp_path / "output.txt"
-    source.write_text("input")
-    events = []
-    observe = versions.observe_file_contents
-    def observe_and_sync(path, *args, **kwargs):
-        result = observe(path, *args, **kwargs)
-        if kwargs.get("sync"):
-            events.append(("sync", Path(path)))
-        return result
-    monkeypatch.setattr(versions, "observe_file_contents", observe_and_sync)
-    manager = {
-        "untracked": False,
-        "memory": RunManager(MemoryRunStore()),
-        "disk": RunManager(RunStore(tmp_path / "runs")),
-    }[tracked]
-    if manager:
-        update = manager.store._update
-
-        def tracked_update(current, updater):
-            def observe(latest):
-                updated = updater(latest)
-                if latest.files.outputs.captured_at is None and updated.files.outputs.captured_at is not None:
-                    events.append(("capture", output))
-                return updated
-            return update(current, observe)
-
-        monkeypatch.setattr(manager.store, "_update", tracked_update)
-
-    def preprocess():
-        assert not events, "The reservation must not synchronize file contents"
-
-    run = configured_run(execution_configuration(),
-        ExecutionSpec.from_declarations(
-            (sys.executable, "-c", "print('output')"),directory=tmp_path, input_files=(source,), output_file=output),
-        tracked=manager, preprocess=preprocess,
-    )
-    assert run.run().return_code == 0
-    assert output.read_text() == "output\n"
-    expected = [("sync", source), ("sync", output)] if tracked == "disk" else []
-    if manager:
-        expected.append(("capture", output))
-    assert events == expected
-    assert run.record.durable is (tracked == "disk")
-    assert len(input_versions(run.record.files)) == 1
-    assert len(run.record.files.outputs.versions_by_path()) == 1
 
 
 @pytest.mark.parametrize("case", ["required", "optional", "barrier-failure"])

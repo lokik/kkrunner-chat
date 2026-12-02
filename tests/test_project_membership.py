@@ -131,10 +131,26 @@ def test_retry_preserves_project_move_and_processing_outcome(tmp_path, monkeypat
 
 
 def test_run_is_durable_in_project_namespace_before_backend_submit(tmp_path, monkeypatch):
+    from uuid import UUID
+
     projects = ProjectRepository(tmp_path / "projects")
     first, project = projects.create("First"), projects.create("Project")
+    with pytest.raises(ValueError, match="same run store"):
+        RunManager(RunStore(tmp_path / "other"), project_repository=projects)
     manager = RunManager(project_repository=projects)
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
+    with pytest.raises(ValueError, match="existing project"):
+        reserve_submitting(manager, RunRecord.new(directory=tmp_path))
+    with pytest.raises(KeyError):
+        reserve_submitting(manager, RunRecord.new(directory=tmp_path, project_id="0" * 32))
+    deleted = projects.create("Deleted", parent_id=first.id)
+    invalid = Run.create(ExecutionSpec.from_declarations((sys.executable, "-c", "pass"), directory=tmp_path),
+                         backend=SupervisedBackend, tracked=manager, project_id=deleted.id)
+    ProjectRepository(projects.directory).delete(deleted.id, expected_generation=deleted.generation)
+    monkeypatch.setattr(invalid, "_submit_native", lambda *a, **k: pytest.fail("Deleted project reached native submission"))
+    with pytest.raises(KeyError):
+        invalid.submit()
+    assert not manager.store.runs()
 
     def preprocess():
         assert run.record.file_state == RunFileState.PREPROCESSING
@@ -142,7 +158,7 @@ def test_run_is_durable_in_project_namespace_before_backend_submit(tmp_path, mon
 
     run = Run.create(
         ExecutionSpec.from_declarations((sys.executable, "-c", "print(42)"), directory=tmp_path, output_file="project.out"),
-        backend=SupervisedBackend, tracked=manager, project_id=first.id,
+        backend=SupervisedBackend, tracked=manager, project_id=str(UUID(first.id)),
         preprocess=preprocess, process_result=lambda outcome: outcome,
         metadata={"test": {"task": "DOS", "input_definition": "DOS"}},
     )
@@ -170,36 +186,9 @@ def test_run_is_durable_in_project_namespace_before_backend_submit(tmp_path, mon
     assert run.backend_id is not None
     assert manager.store.directory == tmp_path / "projects_runs"
     assert (tmp_path / "project.out").read_text() == "42\n"
-
-
-def test_project_is_required_only_for_new_tracked_reservation(tmp_path, monkeypatch):
-    from uuid import UUID
-    from kkrunner import RunStore
-    from kkrunner.runs import RunRecord
-
-    projects = ProjectRepository(tmp_path / "projects", run_store=RunStore(tmp_path / "runs"))
-    with pytest.raises(ValueError, match="same run store"):
-        RunManager(RunStore(tmp_path / "other"), project_repository=projects)
-    manager = RunManager(project_repository=projects)
-    with pytest.raises(ValueError, match="existing project"):
-        reserve_submitting(manager, RunRecord.new(store=manager.store, directory=tmp_path))
-    with pytest.raises(KeyError):
-        reserve_submitting(manager, RunRecord.new(store=manager.store, directory=tmp_path, project_id="0" * 32))
-    assert not manager.store.runs()
-    first = projects.create("First")
-    deleted = projects.create("Deleted", parent_id=first.id)
-    run = Run.create(ExecutionSpec.from_declarations((sys.executable, "-c", "pass"), directory=tmp_path),
-        backend=SupervisedBackend, tracked=manager, project_id=deleted.id)
-    ProjectRepository(projects.directory).delete(deleted.id, expected_generation=deleted.generation)
-    monkeypatch.setattr(run, "_submit_native", lambda *a, **k: pytest.fail("Deleted project reached native submission"))
-    with pytest.raises(KeyError):
-        run.submit()
-    assert not manager.store.runs()
-    second = projects.create("Second")
-    for project in (first, second):
-        record = reserve_submitting(manager, RunRecord.new(store=manager.store, directory=tmp_path, project_id=str(UUID(project.id))))
-        assert record.project_id == project.id
-    assert {record.project_id for record in manager.store.runs()} == {first.id, second.id}
+    record = reserve_submitting(manager, RunRecord.new(directory=tmp_path, project_id=str(UUID(first.id))))
+    assert record.project_id == first.id
+    assert {record.project_id for record in manager.store.runs()} == {first.id, project.id}
 
 
 @pytest.mark.parametrize("custom, unknown, blocked", [(False, False, "owner"), (True, True, "filesystem")])
