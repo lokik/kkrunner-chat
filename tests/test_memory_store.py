@@ -245,15 +245,23 @@ def test_history_order_filters_and_limits_with_timestamp_ties(tmp_path, memory):
 
 
 @pytest.mark.parametrize("memory", [False, True])
-def test_reservations_bind_only_on_success_and_distinguish_store_identity(tmp_path, memory):
+def test_reservations_bind_only_on_success_and_distinguish_store_identity(tmp_path, monkeypatch, memory):
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     foreign = MemoryRunStore()
     manager = RunManager(store, conflict_stores=[foreign])
     files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(tmp_path / "out"),), stdout_index=0))
     proposed = RunRecord.new(directory=tmp_path, run_id=dated_id("same"), files=files)
     active = reserve_submitting(RunManager(foreign), RunRecord.new(directory=tmp_path, run_id=proposed.id, files=files))
-    with pytest.raises(DuplicateSubmissionError) as exc:
-        reserve_submitting(manager, proposed)
+    with monkeypatch.context() as patch:
+        patch.setattr(manager, "refresh", lambda *a, **k: pytest.fail("Reservation must not refresh another run"))
+        with patch.context() as interrupted:
+            def stop_scan(*args, **kwargs):
+                raise KeyboardInterrupt("reservation interrupted")
+            interrupted.setattr(store, "active_records", stop_scan)
+            with pytest.raises(KeyboardInterrupt, match="reservation interrupted"):
+                reserve_submitting(manager, proposed)
+        with pytest.raises(DuplicateSubmissionError) as exc:
+            reserve_submitting(manager, proposed)
     assert exc.value.record is proposed
     assert exc.value.conflicts == manager.conflicts(proposed) == (active,)
     assert proposed.store is None and not store.runs()

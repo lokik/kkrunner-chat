@@ -202,8 +202,8 @@ def test_project_is_required_only_for_new_tracked_reservation(tmp_path, monkeypa
     assert {record.project_id for record in manager.store.runs()} == {first.id, second.id}
 
 
-@pytest.mark.parametrize("custom, unknown", [(False, False), (True, True)])
-def test_projects_share_file_reservations_and_delete_only_owned_history(tmp_path, custom, unknown):
+@pytest.mark.parametrize("custom, unknown, blocked", [(False, False, "owner"), (True, True, "filesystem")])
+def test_projects_share_file_reservations_and_delete_only_owned_history(tmp_path, monkeypatch, custom, unknown, blocked):
     store = RunStore(tmp_path / "custom-runs") if custom else None
     projects = ProjectRepository(tmp_path / "projects", run_store=store)
     root = projects.create("Root")
@@ -226,7 +226,30 @@ def test_projects_share_file_reservations_and_delete_only_owned_history(tmp_path
         projects.delete(first.id, expected_generation=first.generation)
     ended = save_snapshot(active, state=RunState.FAILED, file_state=RunFileState.DONE)
     reader = reserve_submitting(manager, reader)
-    projects.delete(first.id, expected_generation=first.generation)
+
+    def delete():
+        projects.delete(first.id, expected_generation=first.generation)
+
+    if blocked == "owner":
+        with manager.store.observation_lock(ended):
+            with pytest.raises(ProjectDeleteError, match="client owns"):
+                delete()
+    else:
+        path = manager.store._path(ended)
+        unlink = type(path).unlink
+
+        def fail(self, *args, **kwargs):
+            if self == path:
+                raise OSError("history is read-only")
+            return unlink(self, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(type(path), "unlink", fail)
+            with pytest.raises(ProjectRepositoryError):
+                delete()
+    assert projects.project(first.id) == first
+    assert manager.store.get(ended.id) == ended
+    delete()
     assert manager.store.runs() == (reader,)
     with pytest.raises(FileNotFoundError):
         manager.store.get(ended.id)
@@ -235,37 +258,3 @@ def test_projects_share_file_reservations_and_delete_only_owned_history(tmp_path
     assert manager.store.runs() == ()
     if custom:
         assert not (tmp_path / "projects_runs").exists()
-
-
-@pytest.mark.parametrize("blocked", ["owner", "filesystem"])
-def test_failed_project_deletion_preserves_project_and_history(tmp_path, monkeypatch, blocked):
-    projects = ProjectRepository(tmp_path / "projects")
-    root = projects.create("Root")
-    project = projects.create("Child", parent_id=root.id)
-    manager = RunManager(project_repository=projects)
-    record = save_snapshot(manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path / "work", project_id=project.id)),
-        state=RunState.FAILED, file_state=RunFileState.DONE)
-    def delete():
-        projects.delete(project.id, expected_generation=project.generation)
-    if blocked == "owner":
-        with manager.store.observation_lock(record):
-            with pytest.raises(ProjectDeleteError, match="client owns"):
-                delete()
-    else:
-        path = manager.store._path(record)
-        unlink = type(path).unlink
-        def fail(self, *args, **kwargs):
-            if self == path:
-                raise OSError("history is read-only")
-            return unlink(self, *args, **kwargs)
-        with monkeypatch.context() as patch:
-            patch.setattr(type(path), "unlink", fail)
-            with pytest.raises(ProjectRepositoryError):
-                delete()
-    assert projects.project(project.id) == project
-    assert manager.store.get(record.id) == record
-    delete()
-    assert manager.store.runs() == ()
-
-
