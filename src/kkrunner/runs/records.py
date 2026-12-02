@@ -371,6 +371,20 @@ class RunRecord:
                            file_message=file_message)
         return _changed_record(self, **changes)
 
+    def recover_preprocessing(self):
+        """Settle an abandoned preprocessing reservation under file ownership."""
+        return self._update(lambda latest: latest._with_files(**latest.collection_fields(
+            skip=True, collection_error="Client preprocessing was interrupted before submission",
+        )) if latest.file_state == RunFileState.PREPROCESSING else latest)
+
+    def publish_restored_files(self, updates):
+        """Publish restored availability without replacing captured identities."""
+        if not updates:
+            return self
+        return self._update(lambda latest: _changed_record(
+            latest, files=latest.files.with_outputs(latest.files.outputs.publish_results(updates)),
+        ))
+
     def begin_submission(self):
         """Publish the irreversible submission boundary, locally or in history."""
         def begin(latest):

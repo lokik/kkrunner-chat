@@ -155,14 +155,7 @@ def _refresh_owned(record, *, retrieve_ended):
     with ExitStack() as ownership:
         try:
             store, owned = ownership.enter_context(file_ownership(record, required=False))
-            def settle(latest):
-                if latest.file_state == RunFileState.PREPROCESSING:
-                    return latest._with_files(**latest.collection_fields(
-                        skip=True,
-                        collection_error="Client preprocessing was interrupted before submission",
-                    ))
-                return latest
-            latest = record._update(settle) if owned is not None else resolve_record(record, store)
+            latest = record.recover_preprocessing() if owned is not None else resolve_record(record, store)
         except FileNotFoundError:
             if record.file_state == RunFileState.PREPROCESSING:
                 return None, None

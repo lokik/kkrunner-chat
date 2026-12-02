@@ -18,7 +18,6 @@ from kkrunner.files.queries import ensure_directories
 from kkrunner.files.versions import FileState, directory_state
 from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState
 from kkrunner.runs.conflicts import FileReference, FileReservation, filesystem_namespace
-from kkrunner.runs.records import _changed_record
 
 
 def acknowledge_receipt(record):
@@ -81,19 +80,6 @@ def _historical_files(files, *, include_outputs=True):
     result_paths.update((entry.local_path, False) for entry in files.outputs.caches if entry.kind == "file")
     result_paths.update(directories)
     return requests, versions, result_paths, directories
-
-
-def _update_file_availabilities(record, updates):
-    if not updates:
-        return record
-
-    def update(latest):
-        if latest.is_active and latest.files.outputs.captured_at is None:
-            raise RuntimeError("Uncaptured file progress belongs to the collection owner")
-        files = latest.files.with_outputs(latest.files.outputs.publish_results(updates))
-        return _changed_record(latest, files=files)
-
-    return record._update(update)
 
 
 def retrieve_result_files(record, *, reserve):
@@ -163,5 +149,5 @@ def retrieve_result_files(record, *, reserve):
         finally:
             # Commit confirmed publications before releasing file ownership,
             # even if a later member interrupted the transfer.
-            record = _update_file_availabilities(record, updates)
+            record = record.publish_restored_files(updates)
         return record
