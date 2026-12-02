@@ -5,49 +5,7 @@ import sys
 
 import pytest
 
-from kkrunner.targets.contracts import Operation
-from tests.transfer_helpers import LoopbackSshTransport
 from kkrunner.targets.implementations.ssh.source import portable_bundle
-from kkrunner.support.decorators import depends_on, portable
-
-
-@portable
-def increment(value):
-    return value + 1
-
-
-@depends_on(increment)
-@portable
-def twice_increment(value):
-    return increment(increment(value))
-
-
-@portable
-@depends_on(increment, twice_increment)
-def dependent_operation(value):
-    return increment(twice_increment(value))
-
-
-def test_portable_dependency_graph_runs_in_isolated_python():
-    assert LoopbackSshTransport(isolated=True).call(
-        Operation.standalone(dependent_operation), 39, rpc_timeout=5,
-    ) == 42
-
-
-def test_conflicting_dependency_names_are_rejected():
-    # The existing diamond has one increment; a distinct definition with the
-    # same name must not silently replace it.
-    @portable
-    def increment(value):
-        return value + 2
-
-    @portable
-    @depends_on(increment)
-    def other(value):
-        return increment(value)
-
-    with pytest.raises(TypeError, match="Conflicting"):
-        portable_bundle(dependent_operation, other)
 
 
 def test_portable_output_notifications_wake_without_polling(tmp_path):

@@ -21,15 +21,6 @@ def portable_endpoint(request):
     return LocalTarget() if request.param is LocalTarget else LoopbackSshTransport(isolated=True)
 
 
-def test_reject_nonportable_operation_before_submission():
-    captured = 10
-    def nested(value):
-        return captured + value
-    # Source delivery requires explicit @portable; detailed validation is test-only.
-    with pytest.raises(TypeError, match="@portable"):
-        LoopbackSshTransport().call(Operation.standalone(nested))
-
-
 @portable
 async def portable_async_identity(value=None, *, stream=None):
     return value

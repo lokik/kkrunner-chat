@@ -24,25 +24,6 @@ def _handle(tmp_path, key):
     })
 
 
-def test_state_publication_recovers_after_directory_failure(tmp_path, monkeypatch):
-    from kkrunner.support import durability
-
-    key = uuid4().hex
-    path = remote_mailbox._path(key)
-    def fail(directory):
-        raise OSError("directory preparation failed")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(durability, "fsync_directory", fail)
-        with pytest.raises(OSError, match="directory preparation failed"):
-            remote_mailbox.publish_state(key, status_reply(RunState.RUNNING), "job")
-    assert path.parent.is_dir()
-    assert not path.exists()
-    final = status_reply(RunState.FINISHED, 0)
-    remote_mailbox.publish_state(key, final, "job")
-    assert remote_mailbox.read_receipt(key)["status"] == final
-
-
 @pytest.mark.parametrize("facts, invalid_identity", [
     *((facts, False) for facts in (None, {"state": "unknown"}, {"state": "new"},
        {"state": "finished", "output_pending": None}, {"state": "finished", "return_code": True}, "{", "{}")),
@@ -106,6 +87,18 @@ def test_one_receipt_preserves_confirmed_exit_through_liveness_and_acknowledgeme
     pending = dict(final, output_pending=True)
     monkeypatch.setattr(ProcessIdentity, "is_running", lambda self: False if running == "published" else running)
     assert SupervisedBackend.recover(submission, {}) is None
+    if running is True:
+        from kkrunner.support import durability
+
+        def fail(directory):
+            raise OSError("directory preparation failed")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(durability, "fsync_directory", fail)
+            with pytest.raises(OSError, match="directory preparation failed"):
+                remote_mailbox.publish_state(key, active, handle)
+        assert receipt.parent.is_dir() and not receipt.exists()
+        assert SupervisedBackend.recover(submission, {}) is None
     remote_mailbox.publish_state(key, status_reply(RunState.QUEUED), handle)
     assert not SupervisedBackend.acknowledge(handle)
     assert list(root.rglob("*.json")) == [receipt]
@@ -150,5 +143,3 @@ def test_one_receipt_preserves_confirmed_exit_through_liveness_and_acknowledgeme
     assert SupervisedBackend.acknowledge(handle)
     assert not SupervisedBackend.acknowledge(handle)
     assert not receipt.exists() and SupervisedBackend.recover(submission, {}) is None
-
-

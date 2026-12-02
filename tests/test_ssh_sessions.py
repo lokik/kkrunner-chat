@@ -15,7 +15,7 @@ from kkrunner.targets.contracts import Operation
 from kkrunner.targets import SshTarget
 from .transfer_helpers import loopback_command, LoopbackSshTransport
 from kkrunner.targets.implementations.ssh import sessions
-from kkrunner.support.decorators import portable
+from kkrunner.support.decorators import portable, depends_on
 
 
 @portable
@@ -307,6 +307,23 @@ def test_failed_session_start_reaps_worker_and_allows_retry(loopback, monkeypatc
                 process.wait()
 
 
+@portable
+def increment(value):
+    return value + 1
+
+
+@depends_on(increment)
+@portable
+def twice_increment(value):
+    return increment(increment(value))
+
+
+@portable
+@depends_on(increment, twice_increment)
+def dependent_operation(value):
+    return increment(twice_increment(value))
+
+
 def test_ssh_calls_share_session_and_reply_contract(loopback):
     from kkrunner.targets.rpc import RemoteOperationError
     target = replace(loopback, python_command=(sys.executable, "-I", "-S"))
@@ -333,6 +350,28 @@ def test_ssh_calls_share_session_and_reply_contract(loopback):
     try:
         first = target.call(pid)
         assert first != os.getpid()
+        assert target.call(Operation.standalone(dependent_operation), 39, rpc_timeout=5) == 42
+        captured = 10
+
+        def nested(value):
+            return captured + value
+
+        @portable
+        def increment(value):
+            return value + 2
+
+        # A reloaded definition can have the same stable module/qualname.
+        increment.__qualname__ = "increment"
+
+        @portable
+        @depends_on(increment, dependent_operation)
+        def conflicting(value):
+            return increment(dependent_operation(value))
+
+        for invalid, message in ((nested, "@portable"), (conflicting, "Conflicting")):
+            with pytest.raises(TypeError, match=message):
+                target.call(Operation.standalone(invalid), 39)
+            assert target.call(pid) == first
         assert target.call(operation, "success") == {"value": [1, 2]}
         second = asyncio.run(asynchronous(first))
         assert first == second == target.call(pid)
