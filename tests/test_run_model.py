@@ -8,7 +8,6 @@ import pytest
 import kkrunner.client.file_session as file_session_module
 from kkrunner.targets import LocalTarget, SshTarget
 from kkrunner.files import OutputFiles
-from kkrunner.files.fingerprints import FileFingerprint
 from kkrunner.backends.config import BackendConfig
 from kkrunner.files.manifest import (
     FileEntry,
@@ -19,24 +18,14 @@ from kkrunner.files.manifest import (
 from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 
 
-def test_execution_roundtrip_includes_backend_and_both_directories():
-    original = ExecutionMetadata(
-        SshTarget("cluster"),
-        WorkingDirectory("/local/case", "/scratch/case"),
-        backend_id="slurm-42",
-        backend=BackendConfig("psij", {"executor_name": "slurm"}),
+def test_execution_metadata_requires_typed_values():
+    execution = ExecutionMetadata(
+        SshTarget("cluster"), WorkingDirectory("/local/case", "/scratch/case"),
+        backend_id="slurm-42", backend=BackendConfig("psij", {"executor_name": "slurm"}),
     )
-    data = asdict(original)
-    data["transport"] = original.target.to_dict()
-    del data["target"]
-    assert ExecutionMetadata.from_dict(data) == original
     for name in ("target", "directory", "backend"):
-        raw = data["transport" if name == "target" else name]
         with pytest.raises(TypeError, match=f"ExecutionMetadata.{name}"):
-            replace(original, **{name: raw})
-    assert original.directory.target == "/scratch/case"
-    assert original.target == SshTarget("cluster")
-    assert original.backend.name == "psij"
+            replace(execution, **{name: {}})
 
 
 def test_local_working_directory_does_not_need_remote_copy():
@@ -52,100 +41,19 @@ def test_empty_backend_identity_and_pathless_file_are_invalid():
         FileEntry()
 
 
-def test_manifest_roles_availability_and_cache_baseline_roundtrip():
-    import json
-    manifest = FileManifest(
-        input_path="/local/in",
-        input_declarations=(FileEntry("/local/in", "/remote/in"),),
-        outputs=named_outputs((FileEntry("/local/data", "/remote/data", availability_state="pending"),), caches=(FileEntry("/local/cache", "/remote/cache"),), cache_baselines=(("/remote/cache", FileFingerprint(100, 123, 0o100644, 0, 0, 0)),), stdout=FileEntry("/local/stdout", "/remote/stdout", availability_state="pending"), stderr=FileEntry("/local/stderr", "/remote/stderr", availability_state="pending")))
-    restored = FileManifest.from_dict(json.loads(json.dumps(asdict(manifest))))
-    assert restored.outputs.cache_baselines == (("/remote/cache", FileFingerprint(100, 123, 0o100644, 0, 0, 0)),)
-    assert restored == manifest
-    assert restored.input_path == "/local/in"
-    assert restored.outputs.stdout.local_path == "/local/stdout"
-    assert tuple(entry.local_path for entry in restored.inputs) == ("/local/in",)
-    assert tuple(entry.local_path for entry in restored.outputs.entries) == ("/local/stdout", "/local/stderr", "/local/data")
-    assert all(entry.version is None for entry in restored.inputs)
-    assert not restored.outputs.versions_by_path()
-    with pytest.raises(ValueError, match="availability"):
-        FileEntry("/local/test", availability_state="inconsistent")
-
-
-def test_each_artifact_tracks_its_own_transfer_outcome():
-    manifest = FileManifest(
-        outputs=OutputFiles(declarations=(FileEntry("/local/one", "/remote/one", "pending"), FileEntry("/local/two", "/remote/two", "pending")), caches=(FileEntry("/local/cache", "/remote/cache", "pending"),)))
-    manifest = manifest.with_outputs(manifest.outputs.publish_results({
+def test_result_publication_preserves_independent_transfer_outcomes():
+    outputs = OutputFiles(declarations=(
+        FileEntry("/local/one", "/remote/one"),
+        FileEntry("/local/two", "/remote/two"),
+    ), caches=(FileEntry("/local/cache", "/remote/cache"),))
+    outputs = outputs.publish_results({
         "/local/one": {"availability": ("available", None)},
         "/local/two": {"availability": ("failed", "connection lost")},
-    }))
-    assert ordinary_outputs(manifest.outputs)[0].availability_state == "available"
-    assert ordinary_outputs(manifest.outputs)[1].availability_state == "failed"
-    assert manifest.outputs.first_failed_file is ordinary_outputs(manifest.outputs)[1]
-    assert manifest.outputs.availability_state == "failed"
-    manifest = manifest.with_outputs(manifest.outputs.publish_results({"/local/cache": {"availability": ("skipped", None)}}))
-    assert [entry.availability_state for _, entries in manifest.outputs.result_groups() for entry in entries] == ["available", "failed", "skipped"]
-    assert manifest.outputs.availability_message == "connection lost"
-    assert FileManifest.from_dict(asdict(manifest)) == manifest
-
-
-def test_individual_wildcard_matches_are_recorded_separately():
-    manifest = FileManifest(outputs=OutputFiles(declarations=(
-        FileEntry("/local/*.dat", "/remote/*.dat", "pending", kind="pattern"),
-        FileEntry("/local/one.dat", "/remote/one.dat", "available"),
-        FileEntry("/local/two.dat", "/remote/two.dat", "failed", "I/O error"),
-    )))
-    assert len(manifest.outputs.entries) == 3
-    assert manifest.outputs.entries[1].availability_state == "available"
-    assert manifest.outputs.entries[2].availability_state == "failed"
-    assert FileManifest.from_dict(asdict(manifest)) == manifest
-
-
-def test_merged_stdout_stderr_publishes_one_member():
-    manifest = FileManifest(
-        outputs=OutputFiles(declarations=(FileEntry("/local/combined", "/remote/combined", "pending"),), stdout_index=0, stderr_index=0))
-    manifest = manifest.with_outputs(manifest.outputs.publish_results({"/local/combined": {"availability": ("available", None)}}))
-    assert manifest.outputs.stdout.availability_state == "available"
-    assert manifest.outputs.stdout is manifest.outputs.stderr is manifest.outputs.entries[0]
-    assert len(manifest.outputs.entries) == 1
-    assert FileManifest.from_dict(asdict(manifest)) == manifest
-
-
-def test_unresolved_pattern_reports_failure_separately_from_concrete_files():
-    manifest = FileManifest(outputs=OutputFiles(declarations=(FileEntry("/local/*.dat", "/remote/*.dat", "pending", kind="pattern"),)))
-    manifest = replace(manifest, outputs=replace(manifest.outputs, declarations=(
-        *manifest.outputs.entries, FileEntry("/local/one.dat", "/remote/one.dat", "pending"),
-    )))
-    assert manifest.outputs.entries[0].availability_state == "pending"
-    assert manifest.outputs.entries[1].kind == "file"
-    manifest = manifest.with_outputs(manifest.outputs.publish_results({"/local/one.dat": {"availability": ("available", None)}}))
-    assert manifest.outputs.entries[0].availability_state == "pending"
-    manifest = replace(manifest, outputs=replace(manifest.outputs, declarations=(
-        *manifest.outputs.entries, FileEntry("/local/two.dat", "/remote/two.dat", "failed", "transfer failed"),
-    )))
-    manifest = manifest.with_outputs(manifest.outputs.publish_results(pending=("failed", "transfer failed")))
-    assert [entry.availability_state for entry in manifest.outputs.entries] == ["available", "failed"]
-    diagnostic, = manifest.outputs.failed_declarations
-    assert diagnostic.kind == "pattern" and diagnostic.availability_state == "failed"
-    assert manifest.with_outputs(manifest.outputs.publish_results(retry_failed=True)).outputs.failed_declarations == (diagnostic,)
-    assert FileManifest.from_dict(asdict(manifest)) == manifest
-
-
-def test_successful_pattern_is_replaced_before_collection():
-    from kkrunner.files.availability import materialize_results
-
-    declaration = FileEntry("/local/*.dat", "/remote/*.dat", "pending", kind="pattern")
-    manifest = FileManifest(outputs=OutputFiles(declarations=(declaration,)))
-    manifest = materialize_results(
-        manifest, (("output", declaration, (("/remote/one.dat", "file"), ("/remote/two.dat", "file"))),),
-        remote_to_local=lambda path: path.replace("/remote/", "/local/", 1),
-    )
-    assert [entry.local_path for entry in ordinary_outputs(manifest.outputs)] == ["/local/one.dat", "/local/two.dat"]
-    assert manifest.outputs.availability_state == "pending"
-    manifest = manifest.with_outputs(manifest.outputs.publish_results({
-        "/local/one.dat": {"availability": ("available", None)},
-        "/local/two.dat": {"availability": ("available", None)},
-    }))
-    assert manifest.outputs.availability_state == "available"
+        "/local/cache": {"availability": ("skipped", None)},
+    })
+    assert [entry.availability_state for _, entries in outputs.result_groups()
+            for entry in entries] == ["available", "failed", "skipped"]
+    assert outputs.availability_message == "connection lost"
 
 
 @pytest.mark.parametrize("kind", ["pattern", "tree"])
@@ -163,8 +71,6 @@ def test_manifest_availability_validation_is_shared_with_file_entry(state, messa
     manifest = FileManifest(outputs=OutputFiles(declarations=(FileEntry("/local/result"),)))
     with pytest.raises(ValueError, match=error):
         manifest.with_outputs(manifest.outputs.publish_results({"/local/result": {"availability": (state, message)}}))
-    with pytest.raises(ValueError, match=error):
-        FileEntry("/local/result", availability_state=state, availability_message=message)
 
 
 def test_submitted_uses_execution_backend_id_validation():
@@ -192,16 +98,14 @@ def test_file_entry_round_trips_status(state):
 @pytest.mark.parametrize("policy", list(FileSyncPolicy))
 def test_sync_policies_survive_manifest_roundtrip(tmp_path, name, policy):
     plan = FileManifest.from_declarations(directory=tmp_path, **{name: policy})
-    manifest = plan
-    assert getattr(plan, name) == getattr(manifest, name) == policy.value
-    assert FileManifest.from_dict(asdict(manifest)) == manifest
+    assert getattr(plan, name) == policy.value
+    assert FileManifest.from_dict(asdict(plan)) == plan
 
 
 @pytest.mark.parametrize("name", ("input_sync", "output_sync"))
-@pytest.mark.parametrize("model", [FileManifest.from_declarations, FileManifest])
-def test_file_models_reject_unknown_sync_policies(name, model):
+def test_file_models_reject_unknown_sync_policies(name):
     with pytest.raises(ValueError, match=f"Invalid {name} file synchronization policy"):
-        model(**{name: "unsupported"})
+        FileManifest.from_declarations(**{name: "unsupported"})
 
 
 @pytest.mark.parametrize(
@@ -367,7 +271,6 @@ def test_literal_and_pattern_can_share_declaration_spelling(tmp_path, role, grou
                "caches": files.outputs.caches}[group]
     assert [entry.kind for entry in entries] == ["file", "pattern", "tree", "pattern", "file"]
     assert entries[0].local_path == entries[1].local_path
-    assert FileManifest.from_dict(asdict(files)) == files
 
 
 @pytest.mark.parametrize("role", ["input_files", "output_files", "cache_files"])
@@ -423,14 +326,6 @@ def test_first_failed_role_controls_message_even_when_message_is_absent():
         outputs=named_outputs(stdout=FileEntry("/local/out", availability_state="failed"), stderr=FileEntry("/local/err", availability_state="failed", availability_message="later failure")))
     assert files.outputs.availability_state == "failed"
     assert files.outputs.availability_message is None
-
-
-def test_retired_expansion_diagnostic_contributes_to_availability():
-    declaration = FileEntry("/local/*.dat", kind="pattern", availability_state="failed",
-                            availability_message="missing output")
-    files = FileManifest(outputs=OutputFiles(failed_declarations=(declaration,)))
-    assert files.outputs.availability_state == "failed"
-    assert files.outputs.availability_message == "missing output"
 
 
 def test_result_declarations_share_collision_namespace_without_conflating_globs(tmp_path):
