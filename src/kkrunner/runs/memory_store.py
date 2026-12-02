@@ -6,7 +6,7 @@ from threading import Lock, RLock
 from weakref import WeakValueDictionary
 
 from kkrunner.runs.records import (
-    RunRecord, retain_target, select_history, validate_forget, validate_record_identity, validate_run_id,
+    RunRecord, resolve_reference, select_history, validate_forget, validate_run_id,
 )
 
 
@@ -64,8 +64,7 @@ class MemoryRunStore:
     def _update(self, record: RunRecord, updater):
         with self._lock:
             latest = self.get(record.id)
-            validate_record_identity(latest, record)
-            latest = retain_target(latest, record)
+            latest = resolve_reference(latest, record)
             updated = updater(latest)
             return latest if updated is latest else self._write(updated)
 

@@ -445,8 +445,9 @@ def validate_record_identity(current, reference):
         raise ValueError("Run id already belongs to a different persistent identity")
 
 
-def retain_target(current, reference):
-    """Reuse the caller's live target only for the same persisted configuration."""
+def resolve_reference(current, reference):
+    """Validate the run identity and retain its matching live target."""
+    validate_record_identity(current, reference)
     if isinstance(reference, str):
         return current
     target = reference.execution.target
@@ -614,8 +615,7 @@ class RunStore:
         """Apply an internal transition to an existing record under its lock."""
         self._ensure_layout()
         with self._locked_record(record.id) as (previous_path, latest):
-            validate_record_identity(latest, record)
-            latest = retain_target(latest, record)
+            latest = resolve_reference(latest, record)
             return self._commit_update(previous_path, latest, updater(latest))
 
     def _commit_update(self, previous_path, current, updated):
