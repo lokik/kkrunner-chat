@@ -650,12 +650,14 @@ def test_refresh_respects_publication_evidence_and_file_ownership(tmp_path, monk
     record = RunRecord.new(directory=tmp_path, backend=BackendConfig("direct"))
     record = record.update_files(file_state=RunFileState.PREPROCESSING).begin_submission()
     record = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="job")
-    run = Run(record=MemoryRunStore().save(record) if tracked else record)
+    run = Run(record=RunStore(tmp_path / "runs").save(record) if tracked else record)
     status = ExecutionStatus(RunState.FINISHED, output_pending=publication)
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda *_: ((0, status),))
     run._claim_observation()
     try:
-        assert run.refresh() == RunState.FINISHED
+        with monkeypatch.context() as patch:
+            patch.setattr(RunStore, "get", lambda *_: pytest.fail("Native update must use its own transactional read"))
+            assert run.refresh() == RunState.FINISHED
         assert run.file_state == (RunFileState.DISCOVERING if publication is False else RunFileState.WAITING)
     finally:
         run.close()

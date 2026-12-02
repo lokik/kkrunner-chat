@@ -18,7 +18,7 @@ from kkrunner.runs.processing import (
     ProcessingPending, complete_processing,
 )
 from kkrunner.runs.records import CorruptRunRecord, RunRecord, _now
-from kkrunner.runs.stores import claim_file_ownership, resolve_record, store_for, try_file_ownership
+from kkrunner.runs.stores import file_ownership, resolve_record, store_for
 
 # Internal, process-wide reservations are not application run history.
 _TEMPORARY_RESERVATIONS = {}
@@ -75,8 +75,8 @@ class RunManager:
 
     def retrieve_result_files(self, run):
         """Restore missing results, verifying captured digests before replacement."""
-        with try_file_ownership(run, self.store, required=True) as (record, _):
-            return run_files.retrieve_result_files(record, reserve=self._scoped_reservation)
+        with file_ownership(run, self.store) as (store, _):
+            return run_files.retrieve_result_files(resolve_record(run, store), reserve=self._scoped_reservation)
 
     @contextmanager
     def preprocessing_reservation(self, files, *, local_root=None):
@@ -213,7 +213,8 @@ class RunManager:
         collection; restoration and postprocessing are separate operations.
         """
         with ExitStack() as ownership:
-            current, _ = ownership.enter_context(try_file_ownership(run, self.store, required=True))
+            store, _ = ownership.enter_context(file_ownership(run, self.store))
+            current = resolve_record(run, store)
             if not current.file_completion_pending:
                 if current.file_state == RunFileState.DONE or current.files.outputs.captured_at is not None:
                     return current
@@ -231,9 +232,8 @@ class RunManager:
         """Retry a failed or interrupted processing attempt without rerunning a job."""
         if not callable(process_result):
             raise TypeError("Postprocessing retry requires a callable result processor")
-        with try_file_ownership(
-            run, self.store, required=True, busy_error=ProcessingPending("Another client owns postprocessing"),
-        ) as (record, _):
+        with file_ownership(run, self.store, busy_error=ProcessingPending("Another client owns postprocessing")) as (store, _):
+            record = resolve_record(run, store)
             if record.state == RunState.CANCELLED:
                 raise ValueError("Cancelled calculations cannot be postprocessed")
             if record.is_active:
@@ -276,11 +276,8 @@ class RunManager:
             if store is None:
                 raise RuntimeError("No run store is configured")
             return store.forget(run, force=force)
-        store, owner = claim_file_ownership(run, self.store)
-        try:
+        with file_ownership(run, self.store) as (store, _):
             return store.forget(run)
-        finally:
-            owner.release()
 
     def cancel(self, run):
         """Cancel a stored run; an already terminal record needs no backend call."""
