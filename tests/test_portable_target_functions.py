@@ -18,33 +18,49 @@ from kkrunner.support.decorators import portable
 def test_portable_file_query_matches_native_batch(tmp_path):
     target = tmp_path / "data.txt"
     from hashlib import sha256
-    from kkrunner.files.versions import file_digest
+    from kkrunner.files.versions import FileVersion, file_digest
+    from kkrunner.files.transport import query_target_files
+    from kkrunner.targets import LocalTarget
 
     payload = b"some data" * 150_000
     target.write_bytes(payload)
     missing = tmp_path / "absent"
     paths = [str(target), str(missing)]
-    assert file_digest(target) == sha256(payload).hexdigest()
+    expected = sha256(payload).hexdigest()
+    assert file_digest(target) == file_digest(target, missing_ok=True) == expected
+    assert FileVersion.capture(target, require_digest=True).digest == expected
     assert file_digest(missing, missing_ok=True) is None
     with pytest.raises(FileNotFoundError):
         file_digest(missing)
     kwargs = {"digest": True}
     native = query_files(paths, **kwargs)
-    assert native[str(target)]["digest"] == file_digest(target)
+    assert native[str(target)]["digest"] == expected
+    assert query_target_files(LocalTarget(), paths, digest=True)[str(target)]["digest"] == expected
     assert native[str(missing)]["status"] == "missing"
     target = LoopbackSshTransport(isolated=True)
     assert target.call(Operation.standalone(query_files), paths, **kwargs) == native
 
 
-def test_portable_discovery_rejects_escaping_symlink(tmp_path):
+def test_portable_discovery_preserves_glob_semantics_and_confinement(tmp_path):
     root = tmp_path / "root"
-    root.mkdir()
+    for name in ("shown/one.dat", "shown/.private.dat", ".hidden/other.dat",
+                 "shown/.hidden/deep.dat", "shown/nested/two.dat", "shown/nested/.another.dat"):
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(name)
+    args = [(pattern, "pattern") for pattern in (
+        "**/*.dat", "shown/**/*.dat", "**/.*.dat", "**/.hidden/*.dat",
+        ".hidden/*.dat", "shown/one.dat",
+    )]
+    target = LoopbackSshTransport(isolated=True)
+    operation = Operation.standalone(discover_members)
+    local = discover_members(args, root=root)
+    remote = target.call(operation, args, root=str(root))
+    assert [list(map(tuple, group)) for group in remote] == local
     (root / "outside").symlink_to(tmp_path / "elsewhere")
     (tmp_path / "elsewhere").write_text("secret")
     with pytest.raises(ValueError, match="outside source root"):
-        LoopbackSshTransport(isolated=True).call(
-            Operation.standalone(discover_members), [["outside", "file"]], root=str(root),
-        )
+        target.call(operation, [["outside", "file"]], root=str(root))
 
 
 def test_portable_mpi_preparation_matches_local_execution(tmp_path):
