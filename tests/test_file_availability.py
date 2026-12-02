@@ -156,15 +156,23 @@ def test_cleanup_preserves_contents_of_protected_directory(tmp_path):
 
 
 
-@pytest.mark.parametrize("kind", ["file", "tree"])
-def test_directory_cleanup_rejects_missing_protected_descendant_before_deleting(tmp_path, kind):
+@pytest.mark.parametrize("kind", ["file", "tree", "symlink"])
+def test_directory_cleanup_rejects_protected_descendant_before_deleting(tmp_path, kind):
     output = tmp_path / "results[1]"
     output.mkdir()
     stale = tmp_path / "stale"
     stale.touch()
+    protected = output / "missing"
+    if kind == "symlink":
+        data = tmp_path / "source.txt"
+        data.write_text("source")
+        protected.symlink_to(data)
+        parent_alias = tmp_path / "mount"
+        parent_alias.symlink_to(output, target_is_directory=True)
+        protected = parent_alias / protected.name
     request = {
         "directory": str(tmp_path),
-        "protected_declarations": [[str(output / "missing"), kind]],
+        "protected_declarations": [[str(protected), "file" if kind == "symlink" else kind]],
         "output_declarations": [[str(stale), "file"], [str(output), "tree"]],
     }
     with pytest.raises(ValueError, match="Directory output contains input/cache"):
@@ -172,27 +180,10 @@ def test_directory_cleanup_rejects_missing_protected_descendant_before_deleting(
     if kind == "tree":
         with pytest.raises(ValueError, match="Output stream conflicts"):
             prepare_target_outputs(dict(request, output_declarations=[[str(stale), "file"]],
-                                        output_file=str(output / "missing/child")))
+                                        output_file=str(protected / "child")))
+    if kind == "symlink":
+        assert protected.is_symlink() and protected.read_text() == "source"
     assert stale.exists() and output.is_dir()
-
-
-def test_directory_output_cannot_remove_declared_input_symlink(tmp_path):
-    data = tmp_path / "source.txt"
-    data.write_text("source")
-    output = tmp_path / "results"
-    output.mkdir()
-    alias = output / "input.txt"
-    alias.symlink_to(data)
-    parent_alias = tmp_path / "mount"
-    parent_alias.symlink_to(output, target_is_directory=True)
-    with pytest.raises(ValueError, match="Directory output contains input/cache"):
-        prepare_target_outputs({
-            "directory": str(tmp_path),
-            "protected_declarations": [[str(parent_alias / alias.name), "file"]],
-            "output_declarations": [[str(output), "tree"]],
-        })
-    assert alias.is_symlink()
-    assert alias.read_text() == "source"
 
 
 def test_published_artifact_cannot_disappear_during_version_capture(tmp_path):
