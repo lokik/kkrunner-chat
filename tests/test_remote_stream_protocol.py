@@ -693,7 +693,7 @@ def test_ssh_copies_producer_body_without_interpreting_it():
 
 
 @pytest.mark.parametrize("remote", [False, True])
-@pytest.mark.parametrize("scenario", ["named", "partial", "mixed", "no_greeting", "greeting_only", "running", "receiver_fails"])
+@pytest.mark.parametrize("scenario", ["named", "partial", "mixed", "no_greeting", "greeting_only", "terminal", "running", "receiver_fails"])
 def test_disconnected_producer_recovers_only_available_output(tmp_path, monkeypatch, remote, scenario):
     """The same recovery contract must hold for a socket and the SSH byte relay."""
     import os
@@ -721,6 +721,7 @@ def test_disconnected_producer_recovers_only_available_output(tmp_path, monkeypa
                   + _PROTOCOL.encode("err", b"later", offset=20)),
         "no_greeting": b"",
         "greeting_only": STREAM_MAGIC,
+        "terminal": first + _PROTOCOL.encode("terminal", {"state": "finished", "return_code": 0, "output_drained": False}),
         "running": first,
         "receiver_fails": first,
     }[scenario]

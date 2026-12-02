@@ -11,6 +11,7 @@ import logging
 import os
 from concurrent.futures import Future, wait
 from dataclasses import replace
+from functools import partial
 from threading import Condition, Event, RLock
 
 from kkrunner.backends.contracts import ObservationUnavailable, confirm_submission, decode_job_status
@@ -660,20 +661,6 @@ class Run:
         identity, status = confirm_submission(facts)
         return identity, status, interrupted
 
-    async def _observe_native(self, record, *, follow_options):
-        """Return confirmed status, delivery error and any remaining named replay."""
-        execution = record.execution
-        subscription = self._output_observers
-        if self._call is None:
-            status, facts = await backend_execution.follow_native(
-                execution, subscription.emit_bytes,
-                subscription=subscription, follow_options=follow_options,
-            )
-        else:
-            facts = await self._call.wait(subscription)
-            status = decode_job_status(facts)
-        return status, *backend_execution.observation_delivery(status, follow_options, facts)
-
     def _close_call(self):
         """Close an owned invocation, preserving native error and caller interruption."""
         call = self._call
@@ -778,7 +765,8 @@ class Run:
         try:
             if stop is None or not stop.is_set():
                 reply, failure, interrupted = wait_on_client_loop(
-                    observe, self._observe_native, before, follow_options=follow_options,
+                    observe, backend_execution.follow_native, before.execution, self._output_observers.emit_bytes,
+                    subscription=self._output_observers, follow_options=follow_options, call=self._call,
                 )
         except BaseException as exc:
             failure = exc
@@ -788,17 +776,13 @@ class Run:
                 queried = self.record
                 if queried.native_status_queryable:
                     try:
-                        status, = backend_execution.status_executions(queried.execution)
+                        status, recovered = backend_execution.recover_observation(queried.execution, failure)
                     except Exception:
-                        status = None
-                    if status is not None and (status.state.is_terminal or status.file_error is not None):
-                        delivery = backend_execution.recovered_observation(
-                            queried.execution, failure, status, follow_options,
-                            output=self._output_observers.enabled,
-                        )
-                        if delivery is not None:
-                            reply = status, *delivery
-                        else:
+                        pass
+                    else:
+                        if recovered:
+                            reply = status, {}
+                        elif status.state.is_terminal or status.file_error is not None:
                             publication_interrupt = self._record_received(self._record_native, status, before=queried)
                             interrupted = interrupted or publication_interrupt
         if reply is None:
@@ -807,31 +791,25 @@ class Run:
                 isinstance(failure, asyncio.CancelledError) and self._observation_stopped.is_set()
             )
             return before, failure, interrupted, stopped
-        status, output_error, replay = reply
+        status, delivery = reply
         if not status.state.is_terminal and not self.state.is_terminal:
             status = replace(status, state=RunState.UNKNOWN, failure_phase=None,
                              message=status.message or "Observation ended without terminal backend status")
         publication_interrupt = self._record_received(self._record_native, status, before=before)
         interrupted = interrupted or publication_interrupt
-        if output_error is not None:
-            _logger.warning("Output delivery failed: %s", output_error)
-        # Output delivery is optional and cannot invalidate a committed
-        # native receipt. A caller interruption must still be propagated.
-        if interrupted is None and replay and self._output_observers.enabled:
-            try:
-                delivered = run_on_client_loop_sync(
-                    observe, backend_execution.replay_output, before.execution.target,
-                    self._output_observers.emit_bytes, subscription=self._output_observers,
-                    follow_options=follow_options,
-                    required=isinstance(failure, ObservationUnavailable),
-                )
-                if delivered is not None and delivered.get("output_error") is not None:
-                    raise OSError(delivered["output_error"])
-            except asyncio.CancelledError:
-                if stop is None or not stop.is_set():
-                    raise
-            except Exception as exc:
-                _logger.warning("Output delivery failed: %s", exc)
+        # The native receipt is already committed before optional delivery.
+        try:
+            delivery = backend_execution.complete_output(
+                before.execution.target, status, delivery, self._output_observers.emit_bytes,
+                subscription=self._output_observers, follow_options=follow_options,
+                lost=isinstance(failure, ObservationUnavailable), replay=interrupted is None,
+                wait=partial(run_on_client_loop_sync, observe),
+            )
+        except asyncio.CancelledError:
+            if stop is None or not stop.is_set():
+                raise
+        if delivery.get("output_error") is not None:
+            _logger.warning("Output delivery failed: %s", delivery["output_error"])
         if interrupted is not None:
             raise interrupted
 

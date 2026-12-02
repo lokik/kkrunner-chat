@@ -77,7 +77,7 @@ class _ControlledExecution:
         self.observation_calls += 1
         if not await asyncio.to_thread(self.cancelled.wait, 5):
             raise TimeoutError("test did not cancel job")
-        return ExecutionStatus(RunState.CANCELLED), None, None
+        return {"state": "cancelled"}
 
     def status(self, backend_id):
         return self.native_status

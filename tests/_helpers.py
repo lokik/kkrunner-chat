@@ -134,12 +134,27 @@ def native_run(operations=None, files=None, *, client=None, record=None, initial
 
 def inject_native_operations(run, operations):
     """Replace only the native I/O operations provided by a test double."""
-    for name, method in (("submit", "_submit_native"), ("_observe", "_observe_native"),
+    for name, method in (("submit", "_submit_native"),
                          ("cancel", "_cancel_native"), ("close", "_close_call")):
         if hasattr(operations, name):
             def invoke(*args, _name=name, **kwargs):
                 return getattr(operations, _name)(*args, **kwargs)
             setattr(run, method, invoke)
+    if hasattr(operations, "_observe"):
+        from copy import copy
+        from dataclasses import replace
+
+        execution = run.record.execution
+        target = copy(execution.target)
+        original_follow = target.follow
+
+        async def follow(operation, identity, on_output, *, subscription=None, **options):
+            if operation.method == "follow":
+                return await operations._observe(run.record, follow_options=options)
+            return await original_follow(operation, identity, on_output, subscription=subscription, **options)
+
+        object.__setattr__(target, "follow", follow)
+        run._record = replace(run.record, execution=replace(execution, target=target))
 
 
 def prepare_native_submission(job, request):
