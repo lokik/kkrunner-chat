@@ -114,6 +114,34 @@ async def test_invocation_requires_valid_terminal_facts(payload):
             assert chunks == [("out", b"partial")]
 
 
+def test_ssh_supervised_observer_attaches_before_live_only_program_launch(tmp_path, monkeypatch):
+    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
+    local_root, remote_root = tmp_path / "local", tmp_path / "remote"
+    workdir = local_root / "calculation"
+    workdir.mkdir(parents=True)
+    remote_root.mkdir()
+    marker = remote_root / "calculation" / "started"
+
+    class NoSecondObserver(LoopbackSshTransport):
+        async def follow(self, operation, identity, on_output, **options):
+            pytest.fail("New supervised submission must not open another SSH FOLLOW")
+
+    client = execution_configuration(SupervisedBackend, target=NoSecondObserver())
+    spec = ExecutionSpec.from_declarations(
+        argv=(sys.executable, "-c",
+              "from pathlib import Path; import sys; Path('started').touch(); "
+              "print('first'); print('warning', file=sys.stderr)"),directory=workdir, mapping=FileMapping(local_root=local_root, remote_root=remote_root))
+    seen = {"out": [], "err": []}
+    run = configured_run(client, spec, tracked=False,
+                            output_listener=lambda text, kind: seen[kind].append(text))
+    assert run.run().return_code == 0
+    assert {kind: "".join(chunks) for kind, chunks in seen.items()} == {
+        "out": "first\n", "err": "warning\n",
+    }
+    assert marker.exists()
+
+
+
 @async_test
 async def test_ssh_observer_eof_closes_helper_without_cancelling_detached_job(tmp_path, monkeypatch):
     """EOF alone, without terminating SSH, must release a silent observation."""
