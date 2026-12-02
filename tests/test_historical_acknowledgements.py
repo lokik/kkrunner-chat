@@ -24,37 +24,6 @@ from kkrunner.execution import ExecutionStatus
 from kkrunner.runs.manager import RunManager
 
 
-@pytest.mark.parametrize("mode", ["active", "no_identity", "direct"])
-def test_receipt_reconciliation_is_explicit_and_needs_no_history_scan(tmp_path, monkeypatch, mode):
-    store = RunStore(tmp_path / "runs")
-    manager = RunManager(store)
-    client = execution_configuration("direct" if mode == "direct" else SupervisedBackend)
-    record = store.save(RunRecord.new(store=store, directory=tmp_path, target=client.target,
-        backend=client.backend, submission_key=None if mode == "no_identity" else "a" * 32))
-    if mode == "no_identity":
-        record = save_snapshot(record, state=RunState.SUBMITTING, file_state=RunFileState.WAITING)
-    else:
-        record = save_snapshot(record, state=RunState.RUNNING, execution=record.execution.submitted("native-job"))
-        if mode != "active":
-            record = save_snapshot(record, state=RunState.FINISHED, return_code=0, file_state=RunFileState.DONE)
-    calls = []
-
-    def invoke(target, operation, identity):
-        calls.append(operation.method)
-        assert operation.method == "status" and mode == "active"
-        return [{"state": "running"}]
-
-    monkeypatch.setattr(type(client.target), "call", invoke)
-    if mode != "no_identity":
-        manager.refresh()
-    assert calls == (["status"] if mode == "active" else [])
-    monkeypatch.setattr(store, "runs", lambda *a, **k: pytest.fail("Selected receipt needs no history scan"))
-    assert not manager.reconcile_acknowledgements(record.id)
-    assert not manager.reconcile_acknowledgements(record)
-    assert calls == (["status"] if mode == "active" else [])
-    assert store.get(record.id) == record
-
-
 def test_slow_receipt_ack_does_not_block_another_run_completion(tmp_path, monkeypatch):
     from kkrunner.backends.config import BackendConfig
     from kkrunner.targets import SshTarget
@@ -97,5 +66,3 @@ def test_slow_receipt_ack_does_not_block_another_run_completion(tmp_path, monkey
         finally:
             release.set()
         assert first.result(timeout=5).file_state == RunFileState.DONE
-
-

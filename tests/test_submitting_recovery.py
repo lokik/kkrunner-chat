@@ -59,6 +59,11 @@ def test_submission_recovery_respects_ownership_and_duplicate_protection(tmp_pat
         submitting = stale.begin_submission()
         reference = stale if stale_preprocessing else submitting
         assert peer.refresh((reference,)) == (submitting,)
+        with monkeypatch.context() as patch:
+            patch.setattr(peer.store, "runs", lambda *a, **k: pytest.fail("Selected receipt needs no history scan"))
+            for selected in (submitting, submitting.id):
+                assert not peer.reconcile_acknowledgements(selected)
+        assert peer.store.get(submitting.id) == submitting
         with pytest.raises(DuplicateSubmissionError):
             reserve_submitting(peer, replacement)
         assert not calls

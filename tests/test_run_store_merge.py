@@ -201,11 +201,20 @@ def test_native_acceptance_binds_identity_on_authoritative_configuration(tmp_pat
     from kkrunner.runs import WorkingDirectory
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
-    record = store.save(RunRecord.new(store=store, directory=tmp_path,
+    record = RunManager(store).reserve(RunRecord.new(directory=tmp_path,
         target=SshTarget("cluster"), remote_directory="/home/user/work",
-        files=FileManifest(mapping=FileMapping(tmp_path, "/home/user/work"))))
+        files=FileManifest(mapping=FileMapping(tmp_path, "/home/user/work", filesystem_id="fs"))))
+    for files in (
+        replace(record.files, mapping=replace(record.files.mapping, filesystem_id="other")),
+        replace(record.files, mapping=replace(record.files.mapping, remote_root="/other")),
+        replace(record.files, input_sync=FileSyncPolicy.NEVER),
+        replace(record.files, output_sync=FileSyncPolicy.NEVER),
+    ):
+        with pytest.raises(ValueError, match="Reserved filesystem namespace"):
+            record.update_files(files=files)
+        assert store.get(record.id) == record
     caller = SshTarget("cluster")
-    current = save_snapshot(record, state=RunState.SUBMITTING)
+    current = record.begin_submission()
     stale = replace(current, execution=replace(current.execution,
         target=caller, directory=WorkingDirectory(str(tmp_path), "~/work")))
     status = ExecutionStatus(RunState.RUNNING)
@@ -234,24 +243,3 @@ def test_native_acceptance_binds_identity_on_authoritative_configuration(tmp_pat
     assert store.get(record.id).message == "updated"
     wrong = replace(stale, execution=replace(stale.execution, target=SshTarget("other")))
     assert wrong._update(lambda latest: latest).execution.target == current.execution.target
-
-
-@pytest.mark.parametrize("memory", [False, True])
-def test_reserved_namespace_cannot_be_changed_by_file_update(tmp_path, memory):
-    from kkrunner.files import FileMapping, FileManifest
-
-    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
-    manager = RunManager(store)
-    record = manager.reserve(RunRecord.new(
-        directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
-        files=FileManifest(mapping=FileMapping(tmp_path, "/work", filesystem_id="fs")),
-    ))
-    for files in (
-        replace(record.files, mapping=replace(record.files.mapping, filesystem_id="other")),
-        replace(record.files, mapping=replace(record.files.mapping, remote_root="/other")),
-        replace(record.files, input_sync=FileSyncPolicy.NEVER),
-        replace(record.files, output_sync=FileSyncPolicy.NEVER),
-    ):
-        with pytest.raises(ValueError, match="Reserved filesystem namespace"):
-            record.update_files(files=files)
-        assert store.get(record.id) == record

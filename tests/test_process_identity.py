@@ -111,8 +111,23 @@ def test_identity_roundtrips_in_a_new_interpreter():
     identity = ProcessIdentity.read(os.getpid())
     assert identity is not None
     code = """
-import json, sys
+import sys
+from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
+from kkrunner.targets import LocalTarget, target_from_dict, require_persistable_target
+
+ssh = "kkrunner.targets.implementations.ssh.target"
+assert ssh not in sys.modules
+target = LocalTarget()
+execution = ExecutionMetadata(target, WorkingDirectory("."))
+assert execution.submitted("local-job").target is target
+assert target.to_dict() == {"kind": "local"}
+assert require_persistable_target(target_from_dict(target.to_dict())) == target
+old = target_from_dict({"kind": "old-transport", "host": "old"})
+assert require_persistable_target(old) is old
+assert ssh not in sys.modules
+
 from kkrunner.support.process_identity import ProcessIdentity
+import json
 identity = ProcessIdentity.from_dict(json.loads(sys.argv[1]))
 assert identity.is_running(), identity
 """

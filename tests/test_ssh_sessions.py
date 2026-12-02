@@ -66,28 +66,6 @@ def _registered(target):
         return sessions._POOLS.get(target)
 
 
-@async_test
-async def test_individual_session_expires_while_other_request_is_active(loopback, tmp_path):
-    target = replace(loopback, pool_idle_seconds=1)
-    operation = Operation.standalone(_wait_for_file)
-    started, release = tmp_path / "started", tmp_path / "release"
-
-    task = asyncio.create_task(target.call_async(operation, str(started), str(release)))
-    try:
-        await _until(started.exists)
-        idle_pid = await target.call_async(Operation.standalone(_remote_pid))
-        original = _registered(target)
-        with sessions._CHANGED:
-            idle_session = original._idle[0][1]
-        await _until(lambda: idle_session.process.poll() is not None)
-        assert not task.done()
-        assert _registered(target) is original
-        assert await target.call_async(Operation.standalone(_remote_pid)) != idle_pid
-    finally:
-        release.touch()
-        assert await asyncio.wait_for(task, 5) == 42
-
-
 @portable
 def _wait_for_file(started, release):
     from pathlib import Path
@@ -143,39 +121,46 @@ async def test_queued_requests_keep_pool_alive_until_expiry_or_explicit_close(lo
         await asyncio.gather(first, *(task for task in (queued,) if task is not None), return_exceptions=True)
 
 
+@pytest.mark.parametrize("active_request", [False, True])
 @async_test
-async def test_expiring_pool_does_not_block_new_request(loopback, monkeypatch):
+async def test_expiring_session_does_not_block_other_requests(loopback, monkeypatch, tmp_path, active_request):
     target = replace(loopback, pool_idle_seconds=1)
+    operation = Operation.standalone(_remote_pid)
+    started, gate = tmp_path / "started", tmp_path / "release"
+    active = None
     entered, release = Event(), Event()
     original_close = sessions._Session.close
-
-    # The retired worker deliberately ignores EOF; closing it must still reap it.
-    with monkeypatch.context() as patch:
-        patch.setattr(sessions, "WORKER_SOURCE", sessions.WORKER_SOURCE + "\nimport time; time.sleep(30)\n")
-        first_pid = await target.call_async(Operation.standalone(_remote_pid))
-    assert await replace(target).call_async(Operation.standalone(_remote_pid)) == first_pid
-    with sessions._CHANGED:
-        old_pool = sessions._POOLS[target]
-        old_session = old_pool._idle[0][1]
-
-    def close(session):
-        if session is old_session:
-            entered.set()
-            if not release.wait(5):
-                raise AssertionError("Test did not release expired session")
-        original_close(session)
-
-    monkeypatch.setattr(sessions._Session, "close", close)
     try:
+        if active_request:
+            active = asyncio.create_task(target.call_async(
+                Operation.standalone(_wait_for_file), str(started), str(gate)))
+            await _until(started.exists)
+        with monkeypatch.context() as patch:
+            patch.setattr(sessions, "WORKER_SOURCE", sessions.WORKER_SOURCE + "\nimport time; time.sleep(30)\n")
+            first_pid = await target.call_async(operation)
+        assert await replace(target).call_async(operation) == first_pid
+        with sessions._CHANGED:
+            old_pool = sessions._POOLS[target]
+            old_session = old_pool._idle[0][1]
+
+        def close(session):
+            if session is old_session:
+                entered.set()
+                assert release.wait(5)
+            original_close(session)
+
+        monkeypatch.setattr(sessions._Session, "close", close)
         assert await asyncio.to_thread(entered.wait, 5)
-        # The registry has already dropped the old pool, even though
-        # closing its interpreter is still in progress.
-        assert await asyncio.wait_for(
-            target.call_async(Operation.standalone(_remote_pid)), 3,
-        ) != first_pid
-        assert _registered(target) is not old_pool
+        assert (_registered(target) is old_pool) == active_request
+        if active is not None:
+            assert not active.done()
+        assert await asyncio.wait_for(target.call_async(operation), 3) != first_pid
+        assert (_registered(target) is old_pool) == active_request
     finally:
         release.set()
+        gate.touch()
+        if active is not None:
+            assert await asyncio.wait_for(active, 5) == 42
     await _until(lambda: old_session.process.poll() is not None and all(
         stream.closed for stream in (old_session.process.stdin, old_session.process.stdout, old_session.diagnostics)))
 
