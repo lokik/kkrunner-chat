@@ -40,32 +40,46 @@ def test_regular_result_observation_respects_role_and_policy(tmp_path, role, pol
     assert (local / "dir").exists() == (policy != FileSyncPolicy.NEVER)
 
 
-@pytest.mark.parametrize("request_digests, shared_source, disappear", [(False, False, False), (True, True, False), (False, True, True)])
-def test_changed_inputs_do_not_reopen_comparison(tmp_path, monkeypatch, request_digests, shared_source, disappear):
+@pytest.mark.parametrize("request_digests, shared_source, disappear, during_digest", [
+    (False, False, False, False), (True, True, False, False), (False, True, True, False),
+    (True, False, False, True), (True, False, True, True),
+])
+def test_changed_inputs_do_not_reopen_comparison(tmp_path, monkeypatch, request_digests, shared_source, disappear, during_digest):
     from kkrunner.files.queries import file_digest
     from pathlib import Path
+    from contextlib import nullcontext
 
     local, remote = paired_directories(tmp_path)
     entries = {}
-    for name in ("one", "two"):
+    for name in (("one",) if during_digest else ("one", "two")):
         source, target = local / ("shared" if shared_source else name), remote / name
-        source.write_text("different size")
+        source.write_text("same" if during_digest else "different size")
         target.write_text("same")
         entries[str(target)] = FileEntry(source, target)
-    calls, uploads = [], []
+    calls, uploads, reads = [], [], []
     sources = dict.fromkeys(entry.local_path for entry in entries.values())
     observe_local = Mock(wraps=file_session_module._local_stat)
-    put_files = transport.put_files
+    put_files, contents = transport.put_files, file_session_module.observe_file_contents
+
+    def change(path):
+        if disappear:
+            Path(path).unlink()
+        else:
+            Path(path).write_text("different" if during_digest else "same")
 
     def observe(target, paths, *, digest=False):
         calls.append((list(paths), digest))
         result = query_target_files(LocalTarget(), paths, digest=digest)
-        for path in sources:
-            if disappear:
-                Path(path).unlink()
-            else:
-                Path(path).write_text("same")
+        if not during_digest:
+            for path in sources:
+                change(path)
         return result
+
+    def digest(path, before):
+        reads.append(path)
+        if during_digest:
+            change(path)
+        return contents(path, before)
 
     def upload(target, pairs, **kwargs):
         pairs = list(pairs)
@@ -75,46 +89,23 @@ def test_changed_inputs_do_not_reopen_comparison(tmp_path, monkeypatch, request_
     monkeypatch.setattr(transport, "query_target_files", observe)
     monkeypatch.setattr(transport, "put_files", upload)
     monkeypatch.setattr(file_session_module, "_local_stat", observe_local)
+    monkeypatch.setattr(file_session_module, "observe_file_contents", digest)
     files = FileManifest(mapping=FileMapping(tmp_path, tmp_path))
     digests = dict.fromkeys(entries) if request_digests else {}
-    from contextlib import nullcontext
-    with pytest.raises(FileNotFoundError) if disappear else nullcontext():
+    with pytest.raises(FileNotFoundError) if disappear and not during_digest else nullcontext():
         file_session_module._stage_regular_inputs(LoopbackFileTransfer(), files, entries, digests)
-    assert calls == [(list(entries), dict.fromkeys(entries, len("different size")))]
+    assert calls == [(list(entries), dict.fromkeys(entries, len("same" if during_digest else "different size")))]
     assert observe_local.call_args_list == [call(path, regular_only=True) for path in sources]
-    assert uploads == [(entry.local_path, path, request_digests) for path, entry in entries.items()]
+    if during_digest:
+        assert reads == list(sources)
+        path, = entries
+        assert entries[path] == FileEntry(next(iter(sources)), path)
+        assert Path(path).read_text() == ("same" if disappear else "different")
+    else:
+        assert uploads == [(entry.local_path, path, request_digests) for path, entry in entries.items()]
     assert digests == ({path: file_digest(path) for path in entries} if request_digests else {})
     if disappear:
         assert all(Path(path).read_text() == "same" for path in entries)
-
-
-@pytest.mark.parametrize("disappear", [False, True])
-def test_input_comparison_does_not_retry_unstable_local_content(tmp_path, monkeypatch, disappear):
-    from kkrunner.files.queries import file_digest
-
-    local, remote = tmp_path / "source", tmp_path / "target"
-    local.write_text("same")
-    remote.write_text("same")
-    entry = FileEntry(local, remote)
-    original = file_session_module.observe_file_contents
-    reads = []
-
-    def change(path, before):
-        reads.append(path)
-        if disappear:
-            local.unlink()
-        else:
-            local.write_text("different")
-        return original(path, before)
-
-    monkeypatch.setattr(file_session_module, "observe_file_contents", change)
-    files = FileManifest(mapping=FileMapping(tmp_path, tmp_path))
-    plan, digests = {str(remote): entry}, {str(remote): None}
-    file_session_module._stage_regular_inputs(LoopbackFileTransfer(), files, plan, digests)
-    assert plan == {str(remote): entry}
-    assert reads == [str(local)]
-    assert remote.read_text() == ("same" if disappear else "different")
-    assert digests == {str(remote): file_digest(remote)}
 
 
 @pytest.mark.parametrize("policy, remote_kind", [

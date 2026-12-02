@@ -66,14 +66,28 @@ def _launch(local_root, remote_root, *, input_files=FileSyncPolicy.CHANGED, outp
                 input_sync=input_files, output_sync=output_files)
 
 
-@pytest.mark.parametrize("root_mode", ["default", "remote-only", "both"])
-def test_remote_execution_stages_declared_inputs_and_streams_result(tmp_path, transfer_log, monkeypatch, root_mode):
+@pytest.mark.parametrize("direct, root_mode, detached, failure", [
+    *((False, root, None, None) for root in ("default", "remote-only", "both")),
+    (True, "remote-only", False, None), (True, "remote-only", True, None),
+    (True, "local", False, None), (True, "remote-only", False, "cancel"),
+    (True, "remote-only", False, "download"),
+])
+def test_execution_stages_declared_inputs_streams_and_collects(tmp_path, transfer_log, monkeypatch, direct, root_mode, detached, failure):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from kkrunner import RunFileState
+    from kkrunner.backends import DirectBackend
+    from kkrunner.targets import LocalTarget
+    from kkrunner.files import transport
+    from .transfer_helpers import LoopbackSshTransport
+
     local, remote = tmp_path / "calculation", tmp_path / "remote"
     local.mkdir()
     remote.mkdir()
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
-    target_dir = remote if root_mode == "both" else remote / local.name
+    separate = root_mode != "local"
+    target_dir = (remote if root_mode == "both" else remote / local.name) if separate else local
     home_queries = []
 
     class Target(_OperationLoopbackTransport):
@@ -82,51 +96,111 @@ def test_remote_execution_stages_declared_inputs_and_streams_result(tmp_path, tr
             home_queries.append(True)
             return str(remote)
 
-    input_file = (local / "input.txt").open("w+b")
-    input_file.write(b"hello")
-    input_file.seek(0)
-    potential = local / "start.pot"
+    input_path, potential = local / "input.txt", local / "start.pot"
+    input_path.write_bytes(b"hello")
     potential.write_text("potential")
     output_path, error_path = local / "output[1].txt", local / "error[1].txt"
-    output_file = output_path.open("wb")
+    result_path = local / "result-one.dat"
     for name in ("output1.txt", "error1.txt"):
         (local / name).write_text("unrelated")
-    executor = _executor(Target())
+    if direct and separate:
+        target_dir.mkdir()
+        for folder in (local, target_dir):
+            for path in (output_path, error_path, result_path):
+                (folder / path.name).write_text("stale")
+    # Keep both the combined primary/stdin handle and distinct primary/stdin paths.
+    input_file = potential if direct else input_path.open("r+b")
+    output_file = output_path if direct else output_path.open("wb")
+    stdin = input_path if direct else input_file
+    client = execution_configuration(DirectBackend, target=LoopbackSshTransport() if separate else LocalTarget()) if direct else _executor(Target())
     spec = ExecutionSpec.from_declarations(
         argv=(sys.executable, "-c",
-              "import pathlib, sys; print(sys.stdin.buffer.read().decode().upper() + ':' + pathlib.Path('start.pot').read_text()); "
-              "print('diagnostic', file=sys.stderr); pathlib.Path('result-one.dat').write_text('result'); "
-              "pathlib.Path('cache-one.dat').write_text('cache')"),
-        input_file=input_file, output_file=output_file, error_file=error_path, stdin=input_file,
-        input_files=(input_file, potential), directory=local,
-        output_files=("result-*.dat",), cache_files=("cache-*.dat",),
-        mapping=FileMapping(local if root_mode == "both" else None, remote if root_mode != "default" else None),
-        output_sync="always",
+              "import pathlib, sys, time; print(sys.stdin.buffer.read().decode().upper() + ':' + pathlib.Path('start.pot').read_text(), flush=True); "
+              "print('diagnostic', file=sys.stderr, flush=True); "
+              + ("time.sleep(30); " if failure == "cancel" else "")
+              + "pathlib.Path('result-one.dat').write_text('result'); "
+              + ("pathlib.Path('cache-one.dat').write_text('cache'); " if not direct else "")
+              + f"raise SystemExit({17 if failure == 'download' else 0})"),
+        directory=local, input_file=input_file, output_file=output_file, error_file=error_path, stdin=stdin,
+        input_files=(potential, input_file),
+        output_files=(FileSpec(result_path, optional=failure == "cancel"),) if direct else ("result-*.dat",),
+        cache_files=() if direct else ("cache-*.dat",),
+        mapping=(FileMapping(tmp_path, remote) if direct and separate else FileMapping()
+                 if not separate else FileMapping(local if root_mode == "both" else None,
+                                                  remote if root_mode != "default" else None)),
+        output_sync="changed" if direct else "always",
     )
-    seen, submitted = [], []
-    run = configured_run(executor, spec, process_result=lambda outcome: outcome)
-    run.add_output_listener(lambda text, kind: seen.append((text, kind)))
-    result = run.run(on_submitted=lambda _: submitted.append(output_file.closed))
-    assert submitted == [True]
-    assert run.state == RunState.FINISHED and result.return_code == 0
-    assert output_path.read_bytes() == b"HELLO:potential\n"
-    assert error_path.read_bytes() == b"diagnostic\n"
-    assert sorted(seen) == sorted([("HELLO:potential\n", "out"), ("diagnostic\n", "err")])
+    seen, submitted, processed = [], [], []
+    ready = Event()
+
+    def receive(text, kind):
+        seen.append((text, kind))
+        if "HELLO:potential" in "".join(text for text, channel in seen if channel == "out"):
+            ready.set()
+
+    def process(outcome):
+        assert output_path.read_bytes() == b"HELLO:potential\n"
+        assert result_path.read_text() == "result"
+        assert run.file_state == RunFileState.POSTPROCESSING and run.result is None
+        processed.append(outcome)
+        return outcome
+
+    run = configured_run(client, spec, tracked=False, detached=detached, process_result=process, output_listener=receive)
+    if direct:
+        assert output_path.exists() == separate
+        if separate:
+            assert output_path.read_text() == "stale"
+    if failure == "download":
+        def fail_transfer(*args, **kwargs):
+            assert (target_dir / output_path.name).read_bytes() == b"HELLO:potential\n"
+            raise OSError("download unavailable")
+        monkeypatch.setattr(transport, "get_files", fail_transfer)
+        with pytest.raises(OSError, match="download unavailable"):
+            run.run()
+        assert (run.state, run.record.return_code, run.record.failure_phase) == (RunState.FAILED, 17, FailurePhase.EXECUTION)
+        assert run.file_state == RunFileState.FAILED and run.record.file_failure_phase == FailurePhase.DOWNLOAD
+        assert run.record.files.outputs.stdout.availability_state == "failed"
+        assert run.record.files.outputs.stdout.availability_message == "download unavailable"
+        assert not processed
+        return
+    if failure == "cancel":
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            observation = pool.submit(run.run)
+            try:
+                assert ready.wait(8)
+            finally:
+                run.cancel()
+            observation.result(timeout=10)
+        assert run.state == RunState.CANCELLED and not processed
+        assert not (target_dir / result_path.name).exists()
+        assert run.backend_id is not None
+        return
+    result = run.run(on_submitted=lambda _: submitted.append(output_file.closed) if not direct else None)
+    if not direct:
+        assert submitted == [True]
+    assert processed == [result] and result.return_code == 0
+    assert run.state == RunState.FINISHED and run.file_state == RunFileState.POSTPROCESSED
+    for folder in {local, target_dir}:
+        assert (folder / output_path.name).read_bytes() == b"HELLO:potential\n"
+        assert (folder / error_path.name).read_bytes() == b"diagnostic\n"
+        assert (folder / result_path.name).read_text() == "result"
+    assert {kind: "".join(text for text, channel in seen if kind == channel) for kind in ("out", "err")} == {
+        "out": "HELLO:potential\n", "err": "diagnostic\n"}
     files = run.record.files.outputs
     assert files.stdout.local_path == str(output_path) and files.stderr.local_path == str(error_path)
-    assert set(map(Path, files.versions_by_path())) == {output_path, error_path, local / "result-one.dat"}
-    assert (local / "result-one.dat").read_text() == "result"
-    assert (local / "cache-one.dat").read_text() == "cache"
-    assert files.caches[0].local_path == str(local / "cache-one.dat")
-    assert files.caches[0].availability_state == "available"
+    assert set(map(Path, files.versions_by_path())) == {output_path, error_path, result_path}
+    if not direct:
+        assert (local / "cache-one.dat").read_text() == "cache"
+        assert files.caches[0].local_path == str(local / "cache-one.dat")
+        assert files.caches[0].availability_state == "available"
+        assert run.record.files.mapping.remote_root == str(remote)
     for name in ("output1.txt", "error1.txt"):
         assert (local / name).read_text() == "unrelated"
-    assert run.backend_id is not None
-    assert run.record.execution.target is executor.target
-    assert Path(run.record.execution.directory.remote) == target_dir
-    assert run.record.files.mapping.remote_root == str(remote)
-    assert (target_dir / "start.pot").read_text() == "potential"
-    assert transfer_log.uploads.count((local / "input.txt", target_dir / "input.txt")) == 1
+    assert run.backend_id is not None and run.record.execution.target is client.target
+    if separate:
+        assert Path(run.record.execution.directory.remote) == target_dir
+        assert (target_dir / "start.pot").read_text() == "potential"
+        assert transfer_log.uploads.count((input_path, target_dir / input_path.name)) == 1
     assert len(home_queries) == int(root_mode == "default")
 
 

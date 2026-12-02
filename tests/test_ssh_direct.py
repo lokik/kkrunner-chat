@@ -4,113 +4,15 @@ from tests._helpers import capture_stream
 
 from tests._helpers import execution_configuration, configured_run
 
-import kkrunner.client.file_session as file_session_module
-
 import asyncio
 import sys
-from threading import Event
 
 import pytest
 
-from kkrunner import ExecutionSpec, RunState
-from kkrunner.targets import LocalTarget, SshTarget
+from kkrunner import ExecutionSpec
 from .transfer_helpers import LoopbackSshTransport
-from kkrunner.files import FileMapping, FileSpec
+from kkrunner.files import FileMapping
 from kkrunner.backends import DirectBackend
-
-
-@pytest.mark.parametrize("remote_execution, detached, cancel, download_fails", [
-    (True, False, False, False), (True, True, False, False), (False, False, False, False),
-    (True, False, True, False), (True, False, False, True),
-])
-def test_direct_stages_runs_streams_and_collects(tmp_path, monkeypatch, remote_execution, detached, cancel, download_fails):
-    from concurrent.futures import ThreadPoolExecutor
-    from kkrunner import RunFileState
-    from kkrunner.execution import FailurePhase
-    from kkrunner.files import transport
-
-    local = tmp_path / "local"
-    remote = tmp_path / "remote" if remote_execution else local
-    directory = local / "job"
-    target_dir = remote / "job"
-    directory.mkdir(parents=True)
-    target_dir.mkdir(parents=True, exist_ok=True)
-    if remote_execution:
-        for folder in (directory, target_dir):
-            for name in ("stdout.txt", "stderr.txt", "answer.dat"):
-                (folder / name).write_text("stale")
-    (directory / "input.dat").write_text("primary input is not stdin")
-    (directory / "stdin.dat").write_text("hello")
-    code = (
-        "from pathlib import Path; import sys, time; "
-        "assert Path('input.dat').read_text() == 'primary input is not stdin'; "
-        "print(sys.stdin.read(), flush=True); "
-        "print('error', file=sys.stderr, flush=True); "
-        + ("time.sleep(30); " if cancel else "")
-        + f"Path('answer.dat').write_text('42'); raise SystemExit({17 if download_fails else 0})"
-    )
-    spec = ExecutionSpec.from_declarations(
-        (sys.executable, "-c", code), directory=directory,
-        input_file="input.dat", stdin="stdin.dat", output_file="stdout.txt",
-        error_file="stderr.txt", output_files=(FileSpec("answer.dat", optional=cancel),),
-        mapping=FileMapping(local, remote) if remote_execution else None,
-    )
-    target = LoopbackSshTransport() if remote_execution else LocalTarget()
-    processed, observed = [], []
-
-    def process(outcome):
-        assert (directory / "stdout.txt").read_text() == "hello\n"
-        assert (directory / "answer.dat").read_text() == "42"
-        assert run.file_state == RunFileState.POSTPROCESSING and run.result is None
-        processed.append(outcome)
-        return outcome
-
-    run = configured_run(execution_configuration(DirectBackend, target=target), spec,
-                         tracked=False, detached=detached, process_result=process)
-    ready = Event()
-
-    def receive(data, kind):
-        observed.append((kind, data))
-        if kind == "out" and "hello" in data:
-            ready.set()
-
-    run.add_output_listener(receive)
-    if remote_execution:
-        assert (directory / "stdout.txt").read_text() == "stale"
-    else:
-        assert not (directory / "stdout.txt").exists()
-    if download_fails:
-        def fail_transfer(*args, **kwargs):
-            assert (target_dir / "stdout.txt").read_text() == "hello\n"
-            raise OSError("download unavailable")
-        monkeypatch.setattr(transport, "get_files", fail_transfer)
-        with pytest.raises(OSError, match="download unavailable"):
-            run.run()
-        assert (run.state, run.record.return_code, run.record.failure_phase) == (RunState.FAILED, 17, FailurePhase.EXECUTION)
-        assert run.file_state == RunFileState.FAILED and run.record.file_failure_phase == FailurePhase.DOWNLOAD
-        assert run.record.files.outputs.stdout.availability_state == "failed"
-        assert run.record.files.outputs.stdout.availability_message == "download unavailable"
-        assert not processed
-        return
-    if cancel:
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            observation = pool.submit(run.run)
-            try:
-                assert ready.wait(8)
-            finally:
-                run.cancel()
-            observation.result(timeout=10)
-        assert run.state == RunState.CANCELLED and not processed
-        assert not (target_dir / "answer.dat").exists()
-    else:
-        outcome = run.run()
-        assert processed == [outcome] and outcome.return_code == 0
-        assert run.state == RunState.FINISHED and run.file_state == RunFileState.POSTPROCESSED
-        for folder in {directory, target_dir}:
-            assert {name: (folder / name).read_text() for name in ("stdout.txt", "stderr.txt", "answer.dat")} == {
-                "stdout.txt": "hello\n", "stderr.txt": "error\n", "answer.dat": "42"}
-        assert {kind for kind, _ in observed} == {"out", "err"}
-    assert run.backend_id is not None
 
 
 def test_direct_attached_changes_subscription_without_stopping_process(tmp_path):
