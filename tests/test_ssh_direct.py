@@ -22,7 +22,8 @@ from kkrunner.backends import DirectBackend
 from kkrunner.targets.contracts import Operation
 
 
-def test_direct_remote_stages_runs_streams_and_downloads_without_agent(tmp_path):
+@pytest.mark.parametrize("detached", [False, True])
+def test_direct_remote_stages_runs_streams_and_downloads_without_agent(tmp_path, detached):
     local = tmp_path / "local"
     remote = tmp_path / "remote"
     directory = local / "job"
@@ -42,7 +43,7 @@ def test_direct_remote_stages_runs_streams_and_downloads_without_agent(tmp_path)
         output_files=(str(directory / "answer.dat"),),
         mapping=FileMapping(local_root=str(local), remote_root=str(remote)),
     )
-    run = configured_run(execution_configuration(DirectBackend, target=LoopbackSshTransport()), spec, tracked=False)
+    run = configured_run(execution_configuration(DirectBackend, target=LoopbackSshTransport()), spec, tracked=False, detached=detached)
     assert run.spec is spec
     observed = []
     run.add_output_listener(lambda data, kind: observed.append((kind, data)))
@@ -57,6 +58,7 @@ def test_direct_remote_stages_runs_streams_and_downloads_without_agent(tmp_path)
     assert (directory / "stderr.txt").read_text() == "error\n"
     assert (directory / "answer.dat").read_text() == "42"
     assert (remote / "job" / "stdout.txt").read_text() == "hello\n"
+    assert (remote / "job" / "stderr.txt").read_text() == "error\n"
     assert (remote / "job" / "answer.dat").read_text() == "42"
     assert {kind for kind, _ in observed} == {"out", "err"}
 

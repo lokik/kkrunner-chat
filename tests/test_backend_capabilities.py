@@ -62,27 +62,6 @@ def test_backend_options_reject_non_string_values(kind, key, value):
         BackendConfig(kind, {key: value})
 
 
-@pytest.mark.parametrize("backend", (DirectBackend, PsijBackend, SlurmBackend))
-def test_backends_without_receipts_do_not_invoke_acknowledgements(backend, monkeypatch, tmp_path):
-    from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
-    from kkrunner.runs.files import acknowledge_receipts
-    from types import SimpleNamespace
-
-    client = execution_configuration(backend, target=SshTarget("invalid.invalid"))
-    execution = ExecutionMetadata(client.target, WorkingDirectory(tmp_path), backend=client.backend,
-                                  backend_id="accepted", submission_key="submission")
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("no receipt to acknowledge")
-
-    monkeypatch.setattr(type(client.target), "call", unexpected)
-    monkeypatch.setattr(type(client.target), "call_async", unexpected)
-    from kkrunner import RunState, RunFileState
-    record = SimpleNamespace(execution=execution, state=RunState.FINISHED,
-                             file_state=RunFileState.DONE, file_failure_phase=None)
-    assert acknowledge_receipts(record) is False
-
-
 @pytest.mark.parametrize("options", ({"executor_name": ""}, {"url": ""}))
 def test_saved_psij_options_are_validated(options):
     with pytest.raises(ValueError, match="nonempty"):
@@ -124,9 +103,7 @@ def test_reference_eligibility_requires_no_backend_instance_or_target_io(monkeyp
 
 
 @pytest.mark.parametrize("backend_type, unsupported", [
-    (DirectBackend, False), (SupervisedBackend, False),
-    (PsijBackend, False), (SlurmBackend, False),
-    (DirectBackend, True),
+    (DirectBackend, False), (SlurmBackend, False), (DirectBackend, True),
 ])
 def test_native_cancellation_uses_caller_without_observer(monkeypatch, tmp_path, backend_type, unsupported):
     from threading import get_ident

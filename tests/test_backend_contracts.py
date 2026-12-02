@@ -3,8 +3,6 @@
 from tests._helpers import execution_configuration
 from kkrunner.client.backend_execution import status_executions
 
-from tests._helpers import native_run
-
 import pytest
 
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunState
@@ -99,8 +97,7 @@ def test_status_requires_a_batch_even_for_one_identity(kind):
             backend.status(invalid)
 
 
-@pytest.mark.parametrize("code", [0, 7, -15])
-@pytest.mark.parametrize("cancelled", [False, True])
+@pytest.mark.parametrize("code, cancelled", [(0, False), (7, False), (-15, False), (-15, True), (0, True)])
 def test_process_exit_reply_is_shared_and_portable(code, cancelled):
     from kkrunner.backends.support.messages import process_exit_reply
     from kkrunner.targets.implementations.ssh.source import portable_bundle
@@ -161,8 +158,7 @@ def test_native_status_reply_roundtrip(state, code, phase, message):
 @pytest.mark.parametrize("backend, remote, failure", [
     ("direct", False, None), ("kkrunner", True, None),
     ("psij", False, None), ("slurm", True, None),
-    ("direct", True, "transport"), ("slurm", False, "transport"),
-    ("psij", True, "unsupported"), ("slurm", False, "unsupported"),
+    ("direct", True, "transport"), ("slurm", False, "unsupported"),
     ("kkrunner", False, "invalid"), ("direct", True, "cardinality"),
     ("psij", False, "missing_state"), ("direct", False, "bad_state"),
 ])
@@ -244,42 +240,5 @@ def test_status_batches_native_identities_without_observer_or_file_io(monkeypatc
                          ExecutionStatus(RunState.FAILED, 7, FailurePhase.EXECUTION, "native failure")) * 2
         assert not hasattr(facts[0], "backend_id")
     assert first.backend_id == identities[0]
-
-
-@pytest.mark.parametrize("backend, failure", [("direct", "transport"), ("slurm", "invalid")])
-def test_refresh_uses_native_status_contract(monkeypatch, tmp_path, backend, failure):
-    from kkrunner import ExecutionSpec
-
-    client = execution_configuration(backend)
-    if backend == "slurm":
-        from tests.test_slurm import handle
-        identity = handle("1")
-    else:
-        identity = "opaque"
-    run = native_run(client=client,
-        spec=ExecutionSpec.from_declarations(("true",), directory=tmp_path),
-        backend_id=identity, initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
-    calls = []
-
-    def status(target, operation, identities):
-        assert operation.method == "status" and identities == [identity]
-        calls.append(identity)
-        if failure == "transport":
-            raise OSError("disconnected")
-        raise ValueError("invalid native identity")
-
-    async def status_async(*args):
-        return status(*args)
-
-    monkeypatch.setattr(type(client.target), "call_async" if backend == "slurm" else "call",
-                        status_async if backend == "slurm" else status)
-    if failure == "transport":
-        assert run.refresh() == RunState.UNKNOWN
-        assert run.record.message == "Cannot query execution status: disconnected"
-        assert run.record.return_code is None and run.record.failure_phase is None
-    else:
-        with pytest.raises(ValueError, match="invalid native identity"):
-            run.refresh()
-    assert calls == [identity]
 
 

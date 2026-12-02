@@ -766,3 +766,50 @@ def test_collect_false_requires_an_auxiliary_output(tmp_path, role):
     with pytest.raises(ValueError, match="collect=False"):
         ExecutionSpec.from_declarations(("true",), directory=tmp_path,
             **{role: (entry,) if role.endswith("files") else entry})
+
+
+def test_prepared_remote_request_carries_backend_and_execution_options(tmp_path):
+    from dataclasses import asdict, replace
+    from kkrunner.backends.config import BackendConfig
+    from kkrunner.execution import MpiSpec
+    from kkrunner.files import FileMapping
+    from .transfer_helpers import LoopbackSshTransport
+    local_root, remote_root = tmp_path / "local", tmp_path / "remote"
+    directory = local_root / "calculation"
+    directory.mkdir(parents=True)
+    remote_root.mkdir()
+    for name in ("run.inp", "start.pot", "restart.dat"):
+        (directory / name).write_text(name)
+    input_file = directory / "run.inp"
+    config = BackendConfig("psij", {"executor_name": "pbs", "url": "local://pbs"})
+    client = execution_configuration(config, target=LoopbackSshTransport())
+    spec = ExecutionSpec.from_declarations(
+        argv=("program", "run.inp"), mpi_argv=("programMPI", str(input_file)),
+        mpi=MpiSpec.from_value(16), mpi_uses_stdin=False,
+        mapping=FileMapping(local_root=local_root, remote_root=remote_root),
+        input_file=input_file, stdin=input_file, input_files=(input_file, "start.pot"),
+        output_file="run.out", output_files=("plot-*.dat",), cache_files=("restart.dat",),
+        directory=directory,
+    )
+    _, session = mapped_file_session(client, spec)
+    record = replace(session.record, detached=True,
+                     execution=replace(session.record.execution, submission_key="test-run"))
+    request, manifest = file_session_module.prepare_submission(record, spec=spec)
+    remote = remote_root / "calculation"
+    assert request["backend_options"] == dict(config.options)
+    assert request["submission_key"] == "test-run"
+    assert request["detached"] is True
+    assert request["argv"] == ["program", str(remote / "run.inp")]
+    assert request["mpi_argv"] == ["programMPI", str(remote / "run.inp")]
+    assert request["mpi_uses_stdin"] is False
+    assert request["mpi"] == json.loads(json.dumps(asdict(spec.mpi)))
+    assert request["directory"] == str(remote)
+    assert request["stdin"] == str(remote / "run.inp")
+    assert request["output_file"] == str(remote / "run.out")
+    assert request["output_declarations"] == [[str(remote / "plot-*.dat"), "pattern"]]
+    assert {tuple(item) for item in request["protected_declarations"]} == {
+        (str(remote / name), "file") for name in ("run.inp", "start.pot", "restart.dat")
+    }
+    assert not {"staging", "local_root", "client_sync"} & request.keys()
+    assert json.loads(json.dumps(request)) == request
+    assert spec.argv == ("program", "run.inp")

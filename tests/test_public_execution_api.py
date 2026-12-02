@@ -541,6 +541,8 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
         assert after.file_state == kkrunner.RunFileState.WAITING
         assert after.execution.backend_id == run.backend_id
         assert after.execution == before.execution.submitted(run.backend_id)
+        assert after.execution.submission_key
+        assert after.execution.backend.implementation is backend
         assert after.files == before.files
         assert not run.state.is_terminal and not received
 
