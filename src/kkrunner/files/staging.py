@@ -1,6 +1,7 @@
 """Atomic publication of locally staged files, independent of their source."""
 
 from contextlib import contextmanager
+import os
 
 from kkrunner.support.decorators import depends_on, portable
 from kkrunner.files.fingerprints import stat_identity
@@ -13,7 +14,6 @@ def _temporary_path(destination):
     from uuid import uuid4
 
     destination = Path(destination)
-    destination.parent.mkdir(parents=True, exist_ok=True)
     return destination.with_name(f".{destination.name}.{uuid4().hex}.tmp")
 
 
@@ -51,10 +51,10 @@ def _publish_staged_file(temporary, destination, *, overwrite=True, fingerprint=
 
 
 @contextmanager
-def atomic_writer(destination):
-    """Write a complete file before atomically replacing its destination."""
+def atomic_writer(destination, *, mode=0o666):
+    """Write and atomically replace a file in a prepared directory."""
     temporary = _temporary_path(destination)
-    output = temporary.open("xb")
+    output = open(temporary, "xb", opener=lambda path, flags: os.open(path, flags, mode))
     try:
         with output:
             yield output

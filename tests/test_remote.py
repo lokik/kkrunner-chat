@@ -53,7 +53,7 @@ def observed_pairs(files, source_directory, destination_directory):
     from kkrunner.files.transfer import archive_file_maps
 
     source, destination = Path(source_directory), Path(destination_directory)
-    members, _, _ = archive_file_maps(files, source, destination)
+    members, _ = archive_file_maps(files, source, destination)
     return [(source / first, destination / second) for second, first in members.items()]
 
 

@@ -360,7 +360,7 @@ def test_durable_write_does_not_remove_unowned_temporary_file(tmp_path, monkeypa
     from uuid import UUID
 
     identity = UUID(int=1)
-    monkeypatch.setattr(durability, "uuid4", lambda: identity)
+    monkeypatch.setattr("uuid.uuid4", lambda: identity)
     path = tmp_path / "state.json"
     temporary = path.with_name(f".{path.name}.{identity.hex}.tmp")
     temporary.write_text("another writer's data")

@@ -21,23 +21,25 @@ def relative_transfer_name(value, directory, path_type=PurePath):
 
 def archive_file_maps(files, source_directory, destination_directory, *,
                       source_path=PurePath, destination_path=PurePath):
-    """Project (source, destination, digest policy) members to TAR names."""
+    """Project exact members to the sender and receiver declarations."""
     source_directory = source_path(source_directory)
     destination_directory = destination_path(destination_directory)
-    members, hashed, publication = {}, set(), {}
+    members, digest_policy = {}, {}
     for source, destination, digest in files:
         source = relative_transfer_name(source, source_directory, source_path)
         destination = relative_transfer_name(destination, destination_directory, destination_path)
         if members.setdefault(destination, source) != source:
             raise ValueError(f"Different sources map to {destination}")
+        previous = digest_policy.setdefault(destination, False)
         if isinstance(digest, str):
-            if publication.setdefault(destination, digest) != digest:
+            if isinstance(previous, str) and previous != digest:
                 raise ValueError(f"Conflicting expected digests for {destination}")
+            digest_policy[destination] = digest
         elif type(digest) is not bool:
             raise TypeError("Transfer digest policy must be bool or an expected digest")
-        if digest is not False:
-            hashed.add(destination)
-    return members, hashed, publication
+        elif digest and previous is False:
+            digest_policy[destination] = True
+    return members, digest_policy
 
 
 @portable
@@ -161,7 +163,7 @@ def discard_archive(receipts):
 
 @portable
 @depends_on(transfer_path, _temporary_path, _discard_temporary, discard_archive, archive_reader, stat_identity)
-def receive_archive(directory, compression="", *, stream, names, digest=True, best_effort=False):
+def receive_archive(directory, compression="", *, stream, digest_policy, best_effort=False):
     """Receive and verify an archive, returning private staged files.
 
     No destination is replaced here. On success the caller owns the returned
@@ -175,9 +177,7 @@ def receive_archive(directory, compression="", *, stream, names, digest=True, be
     import tarfile
     from pathlib import Path
 
-    if not isinstance(digest, bool):
-        digest = set(digest)
-    expected = set(names)
+    expected = digest_policy.keys()
     receipts = {}
     root = Path(directory).resolve()
 
@@ -228,10 +228,9 @@ def receive_archive(directory, compression="", *, stream, names, digest=True, be
                     reading = False
                     try:
                         destination = transfer_path(root, name, source=False)
+                        destination.parent.mkdir(parents=True, exist_ok=True)
                         temporary = _temporary_path(destination)
-                        hasher = hashlib.sha256() if (digest is True or (
-                            digest is not False and name in digest
-                        )) else None
+                        hasher = hashlib.sha256() if digest_policy[name] is not False else None
                         with temporary.open("xb") as output:
                             receipts[name] = (temporary, destination, None, None)
                             reading = True
@@ -269,31 +268,26 @@ def receive_archive(directory, compression="", *, stream, names, digest=True, be
 
 @portable
 @depends_on(_publish_staged_file, _discard_temporary, discard_archive)
-def publish_archive(receipts, *, overwrite=True, expected_digests=None, best_effort=False):
+def publish_archive(receipts, digest_policy, *, overwrite=True, best_effort=False):
     """Replace each stage with its final identity or a member error in place.
 
     A file receipt is (temporary, destination, fingerprint, digest);
     publication removes the temporary path (sets it to None).
-    Expected digests map member names to content identities.
+    String policies bind publication to an expected content identity.
     Unpublished stages are discarded even on failure; committed receipts
     remain in the map.
     """
     try:
-        expected_digests = expected_digests or {}
-        if not expected_digests.keys() <= receipts.keys():
-            raise ValueError("Expected digest for a file outside the transfer")
         # Preserve reverse-order publication.
         for name in reversed(receipts):
             receipt = receipts[name]
             if isinstance(receipt, str):
                 continue
             temporary, destination, fingerprint, digest = receipt
-            if temporary is None:
-                continue
-            expected_digest = expected_digests.get(name)
+            expected_digest = digest_policy[name]
             try:
-                if expected_digest is not None and digest != expected_digest:
-                    raise OSError(f"Historical result files have been overwritten: {destination}")
+                if isinstance(expected_digest, str) and digest != expected_digest:
+                    raise OSError(f"Transferred file differs from expected digest: {destination}")
                 final = _publish_staged_file(
                     temporary, destination, overwrite=overwrite, fingerprint=fingerprint,
                 )
@@ -311,7 +305,8 @@ def publish_archive(receipts, *, overwrite=True, expected_digests=None, best_eff
 
 @portable
 @depends_on(receive_archive, publish_archive)
-def receive_and_publish_archive(directory, compression="", *, stream, names, digest=True, overwrite=True):
+def receive_and_publish_archive(directory, compression="", *, stream, digest_policy, overwrite=True):
     """Remote upload orchestration: receive and publish within one RPC."""
-    receipts = receive_archive(directory, compression, stream=stream, names=names, digest=digest)
-    return {name: digest for name, (_, _, _, digest) in publish_archive(receipts, overwrite=overwrite).items()}
+    receipts = receive_archive(directory, compression, stream=stream, digest_policy=digest_policy)
+    publish_archive(receipts, digest_policy, overwrite=overwrite)
+    return {name: receipt[3] for name, receipt in receipts.items()}
