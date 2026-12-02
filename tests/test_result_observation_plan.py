@@ -430,8 +430,8 @@ def test_shared_download_checks_alias_digest_and_partial_receipts(tmp_path, monk
         monkeypatch.setattr(transport, "get_files", get_files)
     results = {}
 
-    def mark(path, state, message=None, *, version=None):
-        results[path] = state, message, version
+    def mark(members, state, message=None, *, version=None):
+        results.update((member.local_path, (state, message, version)) for member in members)
 
     message = str(failure) if case == "interrupted" else "expected digest"
     with (pytest.raises(OSError, match=message) if overwrite and case != "same" else nullcontext()) as exc:

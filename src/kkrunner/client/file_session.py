@@ -287,8 +287,7 @@ def _collect_result_group(target, mapping, directories, transfers, *, policy, ou
     """Apply one role's policy to its prepared destinations."""
     directories = {entry.local_path: entry for entry in directories
                    if entry.availability_state != "available" or not os.path.isdir(entry.local_path)}
-    for path in directories:
-        mark(path, "pending")
+    mark(directories.values(), "pending")
     compare = output or policy == FileSyncPolicy.NEVER
     compare_local = compare and policy != FileSyncPolicy.ALWAYS
     cache_missing = not output and policy == FileSyncPolicy.MISSING
@@ -309,8 +308,7 @@ def _collect_result_group(target, mapping, directories, transfers, *, policy, ou
             state = "skipped"
         else:
             state = "pending"
-        for entry in aliases:
-            mark(entry.local_path, state)
+        mark(aliases, state)
         if state != "pending":
             del transfers[destination]
         elif compare_local:
@@ -346,8 +344,7 @@ def _collect_result_group(target, mapping, directories, transfers, *, policy, ou
                 message = f"Declared remote output file was not created or disappeared: {remote}"
                 failure = failure or message
             state = "failed" if message else "available" if version is not None else "skipped"
-            for entry in aliases:
-                mark(entry.local_path, state, message, version=version)
+            mark(aliases, state, message, version=version)
 
     if failure is not None:
         raise FileNotFoundError(failure)
@@ -373,7 +370,7 @@ def _collect_result_group(target, mapping, directories, transfers, *, policy, ou
     if synchronize and missing:
         existing.update(ensure_directories(missing, root=root, create=False))
     for path, present in existing.items():
-        mark(path, "available" if present else "skipped")
+        mark((directories[path],), "available" if present else "skipped")
 
 
 def _collect_remote_results(target, manifest, *, policy, digest_regular_files=True):
@@ -381,11 +378,11 @@ def _collect_remote_results(target, manifest, *, policy, digest_regular_files=Tr
     updates = {}
     version_at = manifest.outputs.versions_by_path().get
 
-    def mark(local, state, message=None, *, version=None, capture=True):
-        facts = updates.setdefault(local, {})
+    def mark(members, state, message=None, *, version=None, capture=True):
+        facts = {"availability": (state, message)}
         if version is not None and capture:
             facts["version"] = version
-        facts["availability"] = state, message
+        updates.update((member.local_path, facts) for member in members)
 
     error = None
     try:
