@@ -39,7 +39,7 @@ def acknowledge_receipt(record):
 def _historical_files(files, *, include_outputs=True):
     """Select literal restoration requests and their recorded content evidence."""
     captured = files.outputs.captured_at is not None
-    paths, versions = {}, files.outputs.versions_by_path()
+    paths, versions = {}, {}
     result_paths, existing, directories = set(), set(), {}
 
     for entry in files.input_members:
@@ -56,6 +56,8 @@ def _historical_files(files, *, include_outputs=True):
         outputs = sorted(outputs, key=lambda entry: Path(entry.local_path))
     for entry in outputs:
         path = entry.local_path
+        if entry.version is not None:
+            versions[path] = entry.version
         unconfirmed = entry.availability_state in ("pending", "failed")
         if entry.kind == "directory" and captured and include_outputs:
             if unconfirmed or (entry.availability_state == "available"
@@ -67,8 +69,7 @@ def _historical_files(files, *, include_outputs=True):
         result_paths.add(path)
         if include_outputs and (not captured or entry.version is not None):
             paths[path] = entry.remote_path, not captured
-        if (captured and include_outputs and unconfirmed
-                and (version := versions.get(path)) is not None and version.digest is not None):
+        if captured and include_outputs and unconfirmed:
             existing.add(path)
 
     missing = {}
@@ -82,7 +83,7 @@ def _historical_files(files, *, include_outputs=True):
             if declared and not stat.S_ISREG(info.st_mode):
                 missing[path] = remote
 
-    existing.difference_update(missing)
+    existing = {p for p in existing if p not in missing and (v := versions.get(p)) is not None and v.digest is not None}
     result_paths.update(entry.local_path for entry in files.outputs.caches if entry.kind == "file")
     result_paths.update(directories)
     return missing, versions, result_paths, existing, directories
@@ -134,7 +135,7 @@ def retrieve_result_files(record, *, reserve):
             raise
         transfers, errors = {}, dict.fromkeys((*missing, *existing), exc)
     for path in directories:
-        Path(path).relative_to(record.files.mapping.local_root)
+        Path(path).relative_to(mapping.local_root)
     updates = {path: {"availability": ("failed", str(error))}
                for path, error in errors.items() if path in result_paths}
 
@@ -154,18 +155,17 @@ def retrieve_result_files(record, *, reserve):
             # Restore only recorded literal directories; never walk the target.
             for path in directories:
                 try:
-                    ensure_directories((path,), root=record.files.mapping.local_root)
+                    ensure_directories((path,), root=mapping.local_root)
                 except (OSError, ValueError) as exc:
                     mark(path, "failed", str(exc))
                 else:
                     mark(path, "available")
-            if transfers:
-                download_result_files(
-                    record.execution.target, transfers,
-                    source_directory=record.files.mapping.remote_root,
-                    destination_directory=Path(record.files.mapping.local_root),
-                    overwrite=False, best_effort=True, digest=False, mark=mark,
-                )
+            download_result_files(
+                record.execution.target, transfers,
+                source_directory=mapping.remote_root,
+                destination_directory=mapping.local_root,
+                overwrite=False, best_effort=True, digest=False, mark=mark,
+            )
         finally:
             # Commit confirmed publications before releasing file ownership,
             # even if a later member interrupted the transfer.
