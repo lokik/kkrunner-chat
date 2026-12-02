@@ -351,12 +351,12 @@ def ensure_directories(paths, *, root, create=True):
     selected = None if create is True else set() if create is False else set(create)
     root = Path(root).absolute()
     boundary = root.resolve()
+    planned = dict.fromkeys(paths)
     result = {}
-    for value in dict.fromkeys(paths):
-        relative = Path(value).absolute().relative_to(root)
-        if ".." in relative.parts:
+    for value in planned:
+        path = planned[value] = boundary / Path(value).absolute().relative_to(root)
+        if ".." in path.parts:
             raise ValueError(f"Directory destination is outside root: {value}")
-        path = boundary / relative
         if path.parent.resolve() != path.parent:
             raise ValueError(f"Directory destination crosses a symbolic link: {value}")
         try:
@@ -369,7 +369,7 @@ def ensure_directories(paths, *, root, create=True):
             result[value] = True
     for value, exists in result.items():
         if not exists and (selected is None or value in selected):
-            (boundary / Path(value).absolute().relative_to(root)).mkdir(parents=True, exist_ok=True)
+            planned[value].mkdir(parents=True, exist_ok=True)
             result[value] = True
     return result
 

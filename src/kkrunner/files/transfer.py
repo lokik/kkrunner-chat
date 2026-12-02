@@ -1,6 +1,5 @@
 """Exact batch transfer declarations and streaming archive primitives."""
 
-from pathlib import PurePath
 import os
 
 from kkrunner.files.staging import _temporary_path, _discard_temporary, _publish_staged_file
@@ -9,9 +8,9 @@ from kkrunner.files.paths import open_regular_file
 from kkrunner.support.decorators import depends_on, portable
 
 
-def relative_transfer_name(value, directory, path_type=PurePath):
+def relative_transfer_name(value, directory):
     """Normalize one exact name lexically against its transfer root."""
-    path = path_type(os.fsdecode(value))
+    path = type(directory)(os.fsdecode(value))
     if path.is_absolute():
         path = path.relative_to(directory)
     if not path.parts or path.anchor or ".." in path.parts:
@@ -19,15 +18,12 @@ def relative_transfer_name(value, directory, path_type=PurePath):
     return path.as_posix()
 
 
-def archive_file_maps(files, source_directory, destination_directory, *,
-                      source_path=PurePath, destination_path=PurePath):
-    """Project exact members to the sender and receiver declarations."""
-    source_directory = source_path(source_directory)
-    destination_directory = destination_path(destination_directory)
+def archive_file_maps(files, source_directory, destination_directory):
+    """Project exact members using the already typed transfer roots."""
     members, digest_policy = {}, {}
     for source, destination, digest in files:
-        source = relative_transfer_name(source, source_directory, source_path)
-        destination = relative_transfer_name(destination, destination_directory, destination_path)
+        source = relative_transfer_name(source, source_directory)
+        destination = relative_transfer_name(destination, destination_directory)
         if members.setdefault(destination, source) != source:
             raise ValueError(f"Different sources map to {destination}")
         previous = digest_policy.setdefault(destination, False)

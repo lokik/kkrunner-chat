@@ -53,11 +53,7 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
     local = Path(source_directory if upload else destination_directory).expanduser().resolve()
     remote = PurePosixPath(posixpath.normpath(os.fspath(destination_directory if upload else source_directory)))
     source_root, destination_root = (local, remote) if upload else (remote, local)
-    source_path, destination_path = (Path, PurePosixPath) if upload else (PurePosixPath, Path)
-    members, digest_policy = archive_file_maps(
-        files, source_root, destination_root,
-        source_path=source_path, destination_path=destination_path,
-    )
+    members, digest_policy = archive_file_maps(files, source_root, destination_root)
     if not members:
         return {} if results is None else results
     compression = archive_compression(target)
