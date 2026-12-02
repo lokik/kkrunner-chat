@@ -36,7 +36,7 @@ def _local_stat(path, *, regular_only=False):
     return FileFingerprint.from_stat(info) if not regular_only or stat.S_ISREG(info.st_mode) else None
 
 
-def _observe_file_pairs(target, pairs, local_info, *, digest_paths=()):
+def _observe_file_pairs(target, pairs, local_info, *, digest_paths=(), best_effort=False):
     """Observe remote members once, using already observed local metadata.
 
     Request digests only for possible equality or independent identity consumption.
@@ -54,7 +54,8 @@ def _observe_file_pairs(target, pairs, local_info, *, digest_paths=()):
             digest.setdefault(remote, None)
     selection = (True if not local_info and len(digest) == len(sources)
                  else digest or False)
-    return file_transport.query_target_files(target, list(sources), digest=selection)
+    return file_transport.query_target_files(target, list(sources), digest=selection,
+                                            **({"best_effort": True} if best_effort else {}))
 
 
 def _compare_file_pair(local, remote, info):
@@ -286,9 +287,11 @@ def _collect_result_group(target, mapping, directories, transfers, *, policy, ou
         if compare_local or cache_missing or published:
             try:
                 info = _local_stat(destination, regular_only=cache_missing)
-            except OSError:
+            except OSError as exc:
                 if policy != FileSyncPolicy.NEVER and (compare_local or cache_missing):
-                    raise
+                    mark(aliases, "failed", str(exc))
+                    del transfers[destination]
+                    continue
         regular = info is not None and stat.S_ISREG(info.mode)
         if (published and regular or cache_missing and regular
                 or policy == FileSyncPolicy.NEVER and info is None):
@@ -302,38 +305,41 @@ def _collect_result_group(target, mapping, directories, transfers, *, policy, ou
 
     observed = _observe_file_pairs(
         target, ((path, remote) for path, (remote, _, _) in transfers.items()), local_info,
+        best_effort=True,
     )
-    failure = None
     for destination, (remote, expected, aliases) in tuple(transfers.items()):
         item = observed[remote]
-        version = None
-        if compare:
-            local_exists, remote_exists, version = _compare_file_pair(destination, item, local_info.get(destination))
-            transfer = policy.should_transfer(remote_exists, local_exists, same_content=version is not None)
-        else:
-            signature = (item["fingerprint"]
-                         if item["status"] == "ok" and stat.S_ISREG(item["fingerprint"].mode) else None)
-            transfer = signature is not None and signature != baselines.get(remote)
-        if output:
-            for entry in aliases:
-                previous = entry.version
-                if previous is not None and previous.digest is None and (
-                        transfer or version is not None and not previous.matches(version)):
-                    raise FileVersionCaptureError(f"Published output changed before capture: {entry.local_path}")
-            if not transfer and version is not None and expected is not None and version.digest != expected:
-                raise FileVersionCaptureError(f"Published output changed before capture: {destination}")
+        try:
+            if item["status"] == "error":
+                raise OSError(item["error"]["message"])
+            version = None
+            if compare:
+                local_exists, remote_exists, version = _compare_file_pair(destination, item, local_info.get(destination))
+                transfer = policy.should_transfer(remote_exists, local_exists, same_content=version is not None)
+            else:
+                signature = (item["fingerprint"]
+                             if item["status"] == "ok" and stat.S_ISREG(item["fingerprint"].mode) else None)
+                transfer = signature is not None and signature != baselines.get(remote)
+            if output:
+                for entry in aliases:
+                    previous = entry.version
+                    if previous is not None and previous.digest is None and (
+                            transfer or version is not None and not previous.matches(version)):
+                        raise FileVersionCaptureError(f"Published output changed before capture: {entry.local_path}")
+                if not transfer and version is not None and expected is not None and version.digest != expected:
+                    raise FileVersionCaptureError(f"Published output changed before capture: {destination}")
+        except OSError as exc:
+            mark(aliases, "failed", str(exc))
+            del transfers[destination]
+            continue
         if not transfer:
             del transfers[destination]
             message = None
             if output and policy != FileSyncPolicy.NEVER and not remote_exists and any(
                     not entry.optional for entry in aliases):
                 message = f"Declared remote output file was not created or disappeared: {remote}"
-                failure = failure or message
             state = "failed" if message else "available" if version is not None else "skipped"
             mark(aliases, state, message, version=version)
-
-    if failure is not None:
-        raise FileNotFoundError(failure)
 
     root = mapping.local_root
     synchronize = policy != FileSyncPolicy.NEVER
@@ -343,19 +349,26 @@ def _collect_result_group(target, mapping, directories, transfers, *, policy, ou
         if synchronize and not output:
             create = [path for path, entry in directories.items()
                       if (baseline := baselines.get(entry.remote_path)) is None or not stat.S_ISDIR(baseline.mode)]
-        existing = ensure_directories(directories, root=root, create=create)
+        existing = ensure_directories(directories, root=root, create=create, best_effort=True)
         for path, present in existing.items():
-            mark((directories[path],), "available" if present else "pending" if synchronize else "skipped")
+            if isinstance(present, str):
+                mark((directories[path],), "failed", present)
+            else:
+                mark((directories[path],), "available" if present else "pending" if synchronize else "skipped")
 
-    download_result_files(
+    if error := download_result_files(
         target, mapping, transfers, overwrite=policy != FileSyncPolicy.MISSING,
-        mark=mark, digest=output and digest_regular_files,
-    )
+        mark=mark, digest=output and digest_regular_files, best_effort=True,
+    ):
+        raise error
 
     # A selected child can create a previously absent directory implicitly.
-    if synchronize and (missing := [path for path, present in existing.items() if not present]):
-        for path, present in ensure_directories(missing, root=root, create=False).items():
-            mark((directories[path],), "available" if present else "skipped")
+    if synchronize and (missing := [path for path, present in existing.items() if present is False]):
+        for path, present in ensure_directories(missing, root=root, create=False, best_effort=True).items():
+            if isinstance(present, str):
+                mark((directories[path],), "failed", present)
+            else:
+                mark((directories[path],), "available" if present else "skipped")
 
 
 def _collect_remote_results(target, manifest, *, policy, digest_regular_files=True):
@@ -373,14 +386,15 @@ def _collect_remote_results(target, manifest, *, policy, digest_regular_files=Tr
     try:
         groups, claimed = [], set()
         for role, entries in manifest.outputs.result_groups(remote=True):
-            selected = tuple(entry for entry in entries if entry.availability_state != "skipped")
+            selected = tuple(entry for entry in entries if entry.availability_state not in ("skipped", "failed"))
             transfers, errors = plan_result_downloads(
                 manifest.mapping,
                 ((entry, False) for entry in selected if entry.kind == "file"),
                 version_at if role == "output" else None, overwrite=True,
             )
-            if errors:
-                raise next(iter(errors.values()))
+            for entry in selected:
+                if entry.local_path in errors:
+                    mark((entry,), "failed", str(errors[entry.local_path]))
             names = {entry.local_path for entry in selected} | transfers.keys()
             if conflict := claimed & names:
                 raise ValueError(f"Conflicting result roles: {min(conflict)}")
@@ -417,8 +431,6 @@ def discover_results(target, files, *, require_outputs, local_stream_decision=No
             }))
         files, observed = discover_result_files(files, remote_target=target if remote else None,
                                       require_outputs=required)
-        if failure := files.outputs.first_failed_file:
-            raise FileNotFoundError(failure.availability_message or "File discovery failed")
     except Exception as exc:
         return files, exc, None
     return files, None, observed
@@ -431,15 +443,24 @@ def collect_results(target, files, *, sync=True, digest_regular_files=True, obse
             raise RuntimeError("File finalization requires uncaptured output")
         if files.outputs.declarations is not None:
             raise ValueError("File collection requires materialized output membership")
+        error = None
         if file_transport.requires_file_transfer(target, shared_filesystem=files.shared_filesystem):
             files, error = _collect_remote_results(
                 target, files, policy=files.output_sync,
                 digest_regular_files=digest_regular_files,
             )
-            if error is not None:
+            if error is not None and not isinstance(error, Exception):
                 return files, error
+            if error is None:
+                failed = next((entry for _, entries in files.outputs.result_groups()
+                               for entry in entries if entry.availability_state == "failed"), None)
+                if failed is not None:
+                    error = OSError(failed.availability_message or "File collection failed")
         from kkrunner.files.availability import snapshot_result_files
 
-        return snapshot_result_files(files, sync=sync, digest_regular_files=digest_regular_files, observed=observed), None
+        files = snapshot_result_files(files, sync=sync, digest_regular_files=digest_regular_files,
+                                      observed=observed, final=error is None)
+        failure = files.outputs.first_failed_file
+        return files, error or (OSError(failure.availability_message or "File collection failed") if failure else None)
     except BaseException as exc:
         return files, exc

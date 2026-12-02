@@ -21,10 +21,9 @@ def test_result_plan_classifies_missing_declarations(tmp_path, remote, kind):
     observations = [("output", first, [(str((target if remote else local) / "first-one.dat"), "file")]),
                     ("output", missing, [])]
     mapping = (lambda path: local / Path(path).name) if remote else None
-    if remote:
-        with pytest.raises(FileNotFoundError):
-            materialize_results(files, observations, inputs=files.inputs, remote_to_local=mapping)
-        assert files.outputs.declarations == (first, missing)
+    incomplete = materialize_results(files, observations, inputs=files.inputs, remote_to_local=mapping)
+    assert incomplete.first_failed_file.local_path == missing.local_path
+    assert [entry.local_path for entry in incomplete.entries] == [str(local / "first-one.dat")]
     result = materialize_results(files, observations, inputs=files.inputs,
                                  remote_to_local=mapping, require_outputs=False)
     assert result.declarations is None

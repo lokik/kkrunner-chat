@@ -299,8 +299,11 @@ class RunRecord:
             from kkrunner.files.transport import requires_file_transfer
 
             phase = (FailurePhase.PREPROCESSING if skip and collection_error is not None
-                     else FailurePhase.DISCOVERY if not skip and self.files.outputs.declarations is not None
-                     else FailurePhase.DOWNLOAD if requires_file_transfer(self.execution.target, shared_filesystem=files.shared_filesystem)
+                     else FailurePhase.DISCOVERY if not skip and (
+                         self.files.outputs.declarations is not None or
+                         files.outputs.captured_at is not None and files.outputs.failed_declarations)
+                     else FailurePhase.DOWNLOAD if files.outputs.captured_at is None and requires_file_transfer(
+                         self.execution.target, shared_filesystem=files.shared_filesystem)
                      else FailurePhase.FILES)
             message = str(collection_error) if collection_error is not None else (failed.availability_message or "File collection failed")
         elif skip or files.outputs.captured_at is not None:

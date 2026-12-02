@@ -529,8 +529,47 @@ def test_frozen_collection_preserves_published_members_and_requirements(tmp_path
     assert not (local / "second-later.dat").exists()
 
 
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_failed_subtree_preserves_independent_captured_outputs(tmp_path, monkeypatch, remote):
+    import os
+    from kkrunner.runs.processing import read_captured_result
+
+    local, target_dir = paired_directories(tmp_path)
+    root = target_dir if remote else local
+    (root / "tree/good").mkdir(parents=True)
+    (root / "tree/bad").mkdir()
+    for name in ("stdout", "tree/good/data", "tree/bad/data"):
+        (root / name).write_text(name)
+    def entry(name, **kwargs):
+        return FileEntry(local / name, target_dir / name if remote else None, **kwargs)
+    files = FileManifest(mapping=FileMapping(local, target_dir) if remote else None,
+        outputs=named_outputs(tuple(entry(name, kind="tree") for name in
+            ("tree", "tree/good", "tree/bad")), stdout=entry("stdout")))
+    record = RunRecord.new(directory=local, files=files, processing_required=True,
+        **({"target": SshTarget("loopback"), "remote_directory": target_dir} if remote else {}))
+    scandir = os.scandir
+    def unreadable(path):
+        if Path(path) == root / "tree/bad":
+            raise PermissionError("cannot read subtree")
+        return scandir(path)
+    monkeypatch.setattr(os, "scandir", unreadable)
+    finished, error = finish_files(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
+    outputs = finished.files.outputs
+    assert finished.state == RunState.FINISHED and finished.file_state == RunFileState.FAILED
+    assert finished.file_failure_phase == FailurePhase.DISCOVERY
+    assert "cannot read subtree" in str(error)
+    assert {entry.local_path for entry in outputs.failed_declarations} == {
+        str(local / "tree"), str(local / "tree/bad")}
+    assert outputs.captured_at is not None and outputs.declarations is None
+    assert set(outputs.versions_by_path()) == {str(local / name) for name in ("stdout", "tree/good/data")}
+    assert all(version.is_current(path) for path, version in outputs.versions_by_path().items())
+    assert read_captured_result(finished, lambda _: "inspectable", primary_only=True) == "inspectable"
+    with pytest.raises(OSError, match="cannot read subtree"):
+        read_captured_result(finished, lambda _: pytest.fail("Incomplete result must not be processed"))
+
 @pytest.mark.parametrize("role", ["output", "cache", "directory_only"])
-def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, monkeypatch, role):
+def test_failed_discovery_distinguishes_global_failure_from_missing_declaration(tmp_path, monkeypatch, role):
     from kkrunner.files.queries import discover_members
 
     local, remote = paired_directories(tmp_path)
@@ -559,17 +598,20 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
     monkeypatch.setattr(file_transport, "get_files",
                         lambda *a, **k: pytest.fail("No download before discovery succeeds"))
     failed, error = finish_files(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
-    assert isinstance(error, FileNotFoundError if role == "directory_only" else PermissionError)
+    assert isinstance(error, OSError if role == "directory_only" else PermissionError)
     assert failed.file_failure_phase == FailurePhase.DISCOVERY
     diagnostic, = failed.files.outputs.failed_declarations
     assert diagnostic.local_path == bad.local_path and diagnostic.availability_state == "failed"
     assert failed.files.outputs.caches == ((retained,) if role == "cache" else ())
-    with pytest.raises(ValueError, match="discovery failed"):
-        RunManager()._reopen_download_owned(failed)
     if role == "directory_only":
+        assert failed.files.outputs.captured_at is not None
+        assert failed.collection_phase(explicit=True) is None
         assert ordinary_outputs(failed.files.outputs)[0].availability_state == "available"
         assert list(local.iterdir()) == [tree]
     else:
+        assert failed.files.outputs.captured_at is None
+        with pytest.raises(ValueError, match="discovery failed"):
+            failed.update_files(file_state=RunFileState.FINALIZING)
         assert not tuple(local.iterdir())
 
 

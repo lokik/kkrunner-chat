@@ -134,7 +134,7 @@ def finish_files(record, *, commit=None, close_error=None, collect=True, retriev
     producer_error = record.file_message if record.file_failure_phase == FailurePhase.OUTPUT else None
     skip = error is None and producer_error is None and record.failure_phase in NO_EXECUTION_FAILURES
     if (error is None and producer_error is None and not skip
-            and files.outputs.captured_at is None and not files.outputs.first_failed_file):
+            and files.outputs.captured_at is None):
         if not collect or not target.available or (
             not retrieve_ended and requires_file_transfer(target, shared_filesystem=files.shared_filesystem)
         ):

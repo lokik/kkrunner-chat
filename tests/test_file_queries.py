@@ -74,7 +74,7 @@ def test_overlapping_directory_members_walk_outer_tree_once(tmp_path, inner_firs
     with (patch.object(queries, "directory_entries", wraps=queries.directory_entries) as walk,
           patch("os.lstat", wraps=os.lstat) as stat_calls):
         groups = queries.discover_members(declarations, root=tmp_path)
-    assert walk.call_args_list == [call(outer, metadata=False)]
+    assert walk.call_args_list == [call(outer, metadata=False, partial=False)]
     assert not {os.fspath(c.args[0]) for c in stat_calls.call_args_list} & {str(inner / ".hidden"), str(outer / "other")}
     result = dict(zip(map(str, paths), groups, strict=True))
     assert result[str(inner)] == [

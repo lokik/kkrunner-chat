@@ -68,13 +68,14 @@ def download_result_files(target, mapping, transfers, *, overwrite, mark, digest
     except (OSError, SubprocessError, RuntimeError) as exc:
         if not best_effort:
             raise
-        batch_error = str(exc)
+        batch_error = exc
     finally:
         for destination in received if batch_error is None else transfers:
-            result = received.get(destination, batch_error)
+            result = received.get(destination, str(batch_error))
             version = result if isinstance(result, FileVersion) else None
             state, message = ("available", None) if version is not None else ("failed", result)
             mark(transfers[destination][2], state, message, version=version)
+    return batch_error
 
 
 def snapshot_file(run, file, *, destination=None):

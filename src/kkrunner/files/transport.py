@@ -126,13 +126,13 @@ def get_files(target, files, source_directory, destination_directory, *, results
                                  overwrite=overwrite, best_effort=best_effort)
 
 
-def query_target_files(target, sources, *, digest=False):
+def query_target_files(target, sources, *, digest=False, best_effort=False):
     """Observe concrete files through the same operation on either target."""
     if not target.is_local:
         sources = [os.fsdecode(path) for path in _sources(sources)]
     return checked_files(target.call(
         Operation.standalone(query_files), sources, digest=digest,
-    ))
+    ), best_effort=best_effort)
 
 
 def snapshot_file(target, source, *, destination=None, source_directory=None, shared_filesystem=False):

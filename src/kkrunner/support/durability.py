@@ -38,7 +38,7 @@ def fsync_directory(directory):
         os.close(descriptor)
 
 
-def sync_directories(directories, *, root=None):
+def sync_directories(directories, *, root=None, errors=None):
     """Flush selected directories and their bounded ancestors once."""
     root = Path(root).absolute() if root is not None else None
     parents = set()
@@ -48,7 +48,12 @@ def sync_directories(directories, *, root=None):
         if root is not None and path.is_relative_to(root):
             parents.update(parent for parent in path.parents if parent.is_relative_to(root))
     for parent in sorted(parents, key=lambda path: (-len(path.parts), os.fspath(path))):
-        fsync_directory(os.fspath(parent))
+        try:
+            fsync_directory(os.fspath(parent))
+        except OSError as exc:
+            if errors is None:
+                raise
+            errors[parent] = str(exc)
 
 
 def durable_mkdir(path):

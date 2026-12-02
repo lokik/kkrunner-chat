@@ -200,25 +200,24 @@ def test_final_capture_verifies_published_version_and_retires_cache_baselines(tm
     opened = Mock(wraps=queries.open_regular_file)
     monkeypatch.setattr(queries, "open_regular_file", opened)
     sync = change == "metadata" and digest
-    if change == "transfer":
-        with pytest.raises(OSError, match="download failed"):
-            snapshot_result_files(files, sync=False)
-        assert not opened.called
-    elif change == "content" or change == "metadata" and not digest:
-        with pytest.raises(FileVersionCaptureError, match="File identity changed before capture"):
-            snapshot_result_files(files, sync=False, digest_regular_files=digest)
+    captured = snapshot_result_files(files, sync=sync, digest_regular_files=digest)
+    if change == "content" or change == "metadata" and not digest:
+        assert captured.outputs.stdout.version is None
+        assert captured.outputs.stdout.availability_state == "failed"
+        assert "File identity changed before capture" in captured.outputs.stdout.availability_message
         assert opened.call_count == int(digest)
     else:
-        captured = snapshot_result_files(files, sync=sync, digest_regular_files=digest)
         refreshed = captured.outputs.stdout.version
         assert refreshed is captured.outputs.stderr.version
         assert refreshed.fingerprint == current
         assert version is None or refreshed == version
         if change == "unchanged" and digest:
             assert refreshed is version
-        assert opened.call_count == int(digest and change != "unchanged")
+        assert opened.call_count == int(digest and change not in ("unchanged", "transfer"))
         assert captured.outputs.captured_at is not None
         assert captured.outputs.caches is files.outputs.caches and not captured.outputs.cache_baselines
+        if change == "transfer":
+            assert captured.outputs.first_failed_file.availability_message == "download failed"
         assert snapshot_result_files(captured, sync=False) is captured
         assert [(entry.local_path, entry.remote_path) for entry in captured.namespace_entries()] == [
             (entry.local_path, entry.remote_path) for entry in files.namespace_entries()]

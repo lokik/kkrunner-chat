@@ -92,7 +92,8 @@ def retrieve_result_files(record, *, reserve):
     if record.execution.backend_id is None and record.files.outputs.captured_at is None:
         return record
     include_outputs = (record.failure_phase not in NO_EXECUTION_FAILURES
-                       and record.file_failure_phase != FailurePhase.DISCOVERY)
+                       and (record.file_failure_phase != FailurePhase.DISCOVERY
+                            or record.files.outputs.captured_at is not None))
     requests, versions, result_paths, directories = _historical_files(
         record.files, include_outputs=include_outputs,
     )

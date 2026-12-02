@@ -202,6 +202,7 @@ def materialize_results(files, observations, *, inputs, remote_to_local=None, re
                 raise ValueError(f"Conflicting result roles: {key}")
             yield key
 
+    diagnostics = []
     for role, entries in (("output", outputs.entries), ("cache", outputs.caches)):
         for entry in entries:
             if entry.kind in ("pattern", "tree") and entry.local_path is None:
@@ -209,17 +210,28 @@ def materialize_results(files, observations, *, inputs, remote_to_local=None, re
             if entry.kind == "pattern":
                 continue
             if entry.kind == "tree":
+                if remote or entry.availability_state == "pending":
+                    continue
+                if entry.availability_state == "failed":
+                    diagnostics.append(entry)
+                    continue
                 entry = replace(entry, kind="directory")
             required = not entry.optional and (role == "cache" or require_outputs)
             for _ in select(role, entry, ((entry.local_path, entry.kind),), required=required):
                 pass
 
-    diagnostics = []
     exclude = None
     for role, declaration, matches in observations:
         path = declaration.local_path
         selected = members[role]
         required = role == "output" and require_outputs and not declaration.optional
+        if isinstance(matches, str):
+            failed = replace(declaration, availability_state="failed", availability_message=matches)
+            if declaration.kind in ("pattern", "tree"):
+                diagnostics.append(failed)
+            else:
+                selected[path] = replace(selected[path], availability_state="failed", availability_message=matches)
+            continue
         if declaration.kind in ("file", "directory"):
             entry = selected[path]
             state, message = _result_availability(
@@ -255,18 +267,22 @@ def materialize_results(files, observations, *, inputs, remote_to_local=None, re
                 require_outputs, remote=remote,
             )
         if result is not None and result[0] == "failed":
-            if remote:
-                raise FileNotFoundError(result[1])
             diagnostics.append(replace(declaration, availability_state="failed",
                                        availability_message=result[1]))
-            if tree:
-                selected.pop(path)
         elif tree:
+            required = not declaration.optional and (role == "cache" or require_outputs)
+            if path not in selected:
+                for _ in select(role, replace(declaration, kind="directory"), ((path, "directory"),),
+                                required=required):
+                    pass
+            entry = selected[path]
             state, message = result if result is not None else (
                 declaration.availability_state, declaration.availability_message,
             )
-            selected[path] = replace(selected[path], availability_state=state,
-                                     availability_message=message)
+            if result is not None and entry.availability_state == "available":
+                state, message = "available", None
+            selected[path] = replace(entry, optional=entry.optional and not required,
+                                     availability_state=state, availability_message=message)
 
     return replace(
         outputs, declarations=None,
@@ -276,11 +292,13 @@ def materialize_results(files, observations, *, inputs, remote_to_local=None, re
     )
 
 
-def observe_members(requests, *, target=None, root=None, reject_file_aliases=False, digest=None):
+def observe_members(requests, *, target=None, root=None, reject_file_aliases=False, digest=None, partial=False):
     """Fill an ordered request map, optionally retaining evidence from the same observation."""
     if not requests:
         return {} if digest is not None else None
     options = {} if digest is None else {"digest": digest}
+    if partial:
+        options["partial"] = True
     if target is None:
         reply = discover_members(requests, root=root, reject_file_aliases=reject_file_aliases, **options)
     else:
@@ -295,6 +313,8 @@ def observe_members(requests, *, target=None, root=None, reject_file_aliases=Fal
         # reserved. Check the existing lexical reference semantics, not the
         # filesystem again, before publishing any concrete membership.
         for (path, syntax), members in zip(requests, observations, strict=True):
+            if partial and isinstance(members, str):
+                continue
             reference = FileReference(path, syntax == "pattern", syntax == "tree",
                                       root if syntax == "pattern" else None)
             if any(not is_canonical_path(name, remote=True) or not reference.matches(name)
@@ -416,7 +436,7 @@ def discover_result_files(files, *, remote_target=None, require_outputs=True):
     mapping = files.mapping
     root = None if mapping is None else mapping.remote_root if remote_target is not None else mapping.local_root
     evidence = observe_members(requests, target=remote_target, root=root,
-                               digest=False if remote_target is None else None)
+                               digest=False if remote_target is None else None, partial=True)
     remote_to_local = mapping.map_remote if remote_target is not None and mapping is not None else None
 
     return files.with_outputs(materialize_results(
@@ -425,7 +445,8 @@ def discover_result_files(files, *, remote_target=None, require_outputs=True):
     )), evidence
 
 
-def capture_members(entries, *, sync, digest_regular_files=True, root=None, supplied=None, excluded=(), observed=None):
+def capture_members(entries, *, sync, digest_regular_files=True, root=None, supplied=None,
+                    excluded=(), observed=None, errors=None):
     """Capture a concrete batch and synchronize its verified filesystem objects."""
     supplied, observed = supplied or {}, observed or {}
     entries = tuple(entry for entry in entries if entry.local_path is not None
@@ -434,23 +455,50 @@ def capture_members(entries, *, sync, digest_regular_files=True, root=None, supp
                 if entry.kind == "file" and entry.availability_state == "available"}
     directories = {entry.local_path for entry in entries
                    if entry.kind == "directory" and entry.availability_state == "available"}
-    for path in directories:
-        if not stat.S_ISDIR(os.lstat(path).st_mode):
-            raise FileVersionCaptureError(f"Expected directory at {path}")
+    for path in tuple(directories):
+        try:
+            if not stat.S_ISDIR(os.lstat(path).st_mode):
+                raise FileVersionCaptureError(f"Expected directory at {path}")
+        except OSError as exc:
+            if errors is None:
+                raise
+            errors[path] = str(exc)
+            directories.remove(path)
     directories = {name for path in directories for name in (path, os.path.dirname(path))
                    if root is None or path != root or name == path} if sync else set()
     for path, receipt in sorted(versions.items()):
-        if receipt is not None and digest_regular_files and receipt.digest is None:
-            raise FileVersionCaptureError(f"Published output has no content identity: {path}")
-        versions[path] = FileVersion.capture(
-            path, digest=digest_regular_files, strict=True,
-            expected=receipt if receipt is not None else supplied.get(path),
-            fingerprint=None if receipt is not None else observed.get(path, {}).get("fingerprint"), sync=sync,
-        )
+        try:
+            if receipt is not None and digest_regular_files and receipt.digest is None:
+                raise FileVersionCaptureError(f"Published output has no content identity: {path}")
+            versions[path] = FileVersion.capture(
+                path, digest=digest_regular_files, strict=True,
+                expected=receipt if receipt is not None else supplied.get(path),
+                fingerprint=None if receipt is not None else observed.get(path, {}).get("fingerprint"), sync=sync,
+            )
+        except OSError as exc:
+            if errors is None:
+                raise
+            errors[path] = str(exc)
+            del versions[path]
+            continue
         if sync:
             directories.add(os.path.dirname(path))
     if sync:
-        sync_directories(directories, root=root)
+        if errors is None:
+            sync_directories(directories, root=root)
+        else:
+            barriers = {}
+            sync_directories(directories, root=root, errors=barriers)
+            for entry in entries:
+                path = entry.local_path
+                if entry.availability_state == "available":
+                    for directory, message in barriers.items():
+                        if Path(path).is_relative_to(directory):
+                            errors.setdefault(path, message)
+                            break
+    if errors is not None:
+        for path in errors:
+            versions.pop(path, None)
     return versions
 
 
@@ -504,16 +552,19 @@ def capture_local_manifest(files, *, versions=None, excluded=(), require_outputs
     return replace(files, input_declarations=None, input_members=inputs, outputs=outputs)
 
 
-def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True, observed=None):
+def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True, observed=None,
+                          final=True):
     """Capture resolved files without discovering declarations again."""
     outputs = result_files.outputs
     if outputs.captured_at is not None:
         return result_files
-    if failure := outputs.first_failed_file:
-        raise OSError(failure.availability_message or "File collection failed")
     if outputs.declarations is not None:
         raise ValueError("File capture requires materialized output membership")
+    errors = {}
     versions = capture_members(outputs.members, sync=sync, digest_regular_files=digest_regular_files, observed=observed,
-                               root=result_files.mapping.local_root if result_files.mapping is not None else None)
-    return result_files.with_outputs(outputs.publish_results({path: {"version": version} for path, version in versions.items()},
-                                                captured_at=datetime.now(timezone.utc).isoformat()))
+                               root=result_files.mapping.local_root if result_files.mapping is not None else None,
+                               errors=errors)
+    updates = {path: {"version": version} for path, version in versions.items()}
+    updates.update((path, {"availability": ("failed", message)}) for path, message in errors.items())
+    return result_files.with_outputs(outputs.publish_results(
+        updates, captured_at=datetime.now(timezone.utc).isoformat() if final else None))
