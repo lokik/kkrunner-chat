@@ -309,11 +309,16 @@ MPI
    from kkrunner import ExecutionSpec
    from kkrunner.execution import MpiSpec
 
-   spec = ExecutionSpec(["serial-program"], mpi_argv=["mpi-program"], mpi=MpiSpec.from_value(4))
+   spec = ExecutionSpec.from_declarations(
+       ["serial-program"], mpi_argv=["mpi-program"], mpi=MpiSpec.from_value(4),
+   )
 
-The launcher is resolved on the execution host. Explicit required MPI cannot
-fall back to serial execution. Autodetection may allow serial fallback and emit
-:class:`~kkrunner.runs.MpiNotFoundWarning`; select that policy deliberately. KKRunner
+Without ``mpi_argv`` the command is serial-only, regardless of ``mpi``.
+When both modes use the same executable and arguments, pass the same command
+as ``argv`` and ``mpi_argv``. For an MPI command, the launcher is resolved on
+the execution host; required MPI cannot fall back to serial execution.
+Autodetection may allow serial fallback and emit
+:class:`~kkrunner.execution.MpiNotFoundWarning`; select that policy deliberately. KKRunner
 does not supply MPI libraries or repair a binary's runtime linkage.
 
 Architecture boundary
