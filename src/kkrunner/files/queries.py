@@ -114,6 +114,8 @@ def file_observation(path, info, *, digest=False):
 
     fingerprint = stat_identity(info)
     item = {"status": "ok", "fingerprint": list(fingerprint)}
+    if isinstance(digest, dict):
+        digest = path in digest and digest[path] in (None, info.st_size)
     if digest and stat.S_ISREG(info.st_mode):
         item["digest"] = file_digest(path, before=fingerprint)
     return item
@@ -136,11 +138,7 @@ def query_files(sources, *, digest=False):
             continue
         try:
             info = os.stat(path)
-            needs_digest = (
-                path in digest and (digest[path] is None or digest[path] == info.st_size)
-                if isinstance(digest, dict) else digest
-            )
-            item = file_observation(path, info, digest=needs_digest)
+            item = file_observation(path, info, digest=digest)
         except FileNotFoundError:
             item = {"status": "missing"}
         except OSError as exc:
@@ -235,8 +233,8 @@ def discover_members(declarations, *, root=None, reject_file_aliases=False, dige
     A tree declaration includes its root and empty subdirectories.
     A directory checks only that literal directory, without walking it.
     Patterns select regular files; exact files are never interpreted as globs.
-    When digest is a mapping, also return evidence for the selected members
-    from the same observation; only requested regular files are hashed.
+    With a digest policy, also return evidence from the same observation,
+    using the same digest selection as query_files.
     """
     import os
     from pathlib import Path
@@ -333,7 +331,7 @@ def discover_members(declarations, *, root=None, reject_file_aliases=False, dige
     if digest is None:
         return members
     return members, {path: file_observation(path, observe(path, follow=kind == "file"),
-                                            digest=path in digest)
+                                            digest=digest)
                      for path, kind in dict.fromkeys(member for group in members for member in group)}
 
 

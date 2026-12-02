@@ -502,7 +502,7 @@ def test_shared_download_checks_alias_digest_before_publication(tmp_path, overwr
         assert results[str(alias)][2].digest == version.digest
 
 
-@pytest.mark.parametrize("case", ["separate", "aliases", "retained", "published", "conflict"])
+@pytest.mark.parametrize("case", ["separate", "aliases", "retained", "published", "conflict", "role-conflict", "role-alias"])
 def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path, monkeypatch, case):
     from pathlib import Path
     from kkrunner.files.manifest import OutputFiles
@@ -521,20 +521,21 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
     source.write_text("result")
     first = local / "actual" / source.name
     second = second_dir / source.name
-    if case in ("retained", "published", "conflict"):
+    if case in ("retained", "published", "conflict", "role-conflict", "role-alias"):
         first.write_text("result")
         inode = first.stat().st_ino
     previous = FileVersion.capture(first, require_digest=True) if case == "published" else None
     other_source = source
-    if case == "conflict":
+    if case in ("conflict", "role-conflict"):
         other_source = remote / "other"
         other_source.write_text("result")
+    entries = (FileEntry(first, source, version=previous,
+                         availability_state="available" if previous else "pending"),
+               FileEntry(second, other_source))
+    mixed_roles = case.startswith("role-")
     files = FileManifest(
-        outputs=OutputFiles(declarations=None, members=(
-            FileEntry(first, source, version=previous,
-                      availability_state="available" if previous else "pending"),
-            FileEntry(second, other_source),
-        )), mapping=FileMapping(local, remote),
+        outputs=OutputFiles(declarations=None, members=entries[:1] if mixed_roles else entries,
+                            caches=entries[1:] if mixed_roles else ()), mapping=FileMapping(local, remote),
         output_sync=FileSyncPolicy.CHANGED if case in ("retained", "conflict") else FileSyncPolicy.ALWAYS,
     )
     original = transport.query_target_files
@@ -565,8 +566,9 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
     collected, error = file_session_module.collect_results(
         _OperationLoopbackTransport(), files, sync=False,
     )
-    if case == "conflict":
-        assert isinstance(error, ValueError) and "Different result sources" in str(error)
+    if case == "conflict" or mixed_roles:
+        assert isinstance(error, ValueError)
+        assert ("Conflicting result roles" if mixed_roles else "Different result sources") in str(error)
         assert not calls and not receipts
         assert first.stat().st_ino == inode
         return

@@ -16,10 +16,7 @@ from kkrunner.client.file_access import (
     download_result_files, plan_result_downloads,
 )
 from kkrunner.files import transport as file_transport
-from kkrunner.files.manifest import (
-    FileEntry,
-    FileSyncPolicy,
-)
+from kkrunner.files.manifest import FileSyncPolicy
 from kkrunner.files.availability import materialize_inputs, observe_members
 from kkrunner.files.queries import ensure_directories, observe_file_contents
 from kkrunner.files.fingerprints import FileFingerprint
@@ -305,35 +302,16 @@ def validate_collection(target, files):
         files.mapping.check_local_root()
 
 
-def _collect_result_group(target, mapping, entries, *, policy, kind,
+def _collect_result_group(target, mapping, entries, transfers, *, policy, output,
                           mark, version_at, baselines, digest_regular_files):
-    """Select, observe and publish one role's materialized results."""
-    output = kind == "output"
-    regular, directories = {}, {}
-    for entry in entries:
-        if entry.availability_state == "skipped":
-            continue
-        path = entry.local_path
-        previous = regular.get(path) or directories.get(path)
-        if previous is not None:
-            if previous.remote_path != entry.remote_path or previous.kind != entry.kind:
-                raise ValueError(f"Conflicting result member: {path}")
-            continue
-        if entry.kind == "file":
-            regular[path] = entry
-        elif entry.availability_state != "available" or not os.path.isdir(path):
-            directories[path] = entry
-            mark(path, "pending")
-
-    transfers, errors = plan_result_downloads(
-        mapping, {path: entry.remote_path for path, entry in regular.items()},
-        version_at if output else None, overwrite=True,
-    )
-    if errors:
-        raise next(iter(errors.values()))
+    """Apply one role's policy to its prepared destinations."""
+    directories = {path: entry for path, entry in entries.items() if entry.kind == "directory"
+                   and (entry.availability_state != "available" or not os.path.isdir(path))}
+    for path in directories:
+        mark(path, "pending")
     for destination, (_, _, aliases) in tuple(transfers.items()):
         # A previous publication covers all aliases; capture still verifies their identities.
-        if any(regular[path].availability_state == "available" for path in aliases) and os.path.isfile(destination):
+        if any(entries[path].availability_state == "available" for path in aliases) and os.path.isfile(destination):
             state = "available"
         elif (policy == FileSyncPolicy.NEVER and not os.path.exists(destination)
                 or not output and policy == FileSyncPolicy.MISSING
@@ -355,10 +333,7 @@ def _collect_result_group(target, mapping, entries, *, policy, kind,
     )
     failure = None
     for destination, (remote, expected, aliases) in tuple(transfers.items()):
-        item = observed.get(remote)
-        if item is None:
-            del transfers[destination]
-            continue
+        item = observed[remote]
         version = None
         if compare:
             local_exists, remote_exists, version = _compare_file_pair(destination, item, local_info.get(destination))
@@ -379,7 +354,7 @@ def _collect_result_group(target, mapping, entries, *, policy, kind,
             del transfers[destination]
             message = None
             if output and policy != FileSyncPolicy.NEVER and not remote_exists and any(
-                    not regular[path].optional for path in aliases):
+                    not entries[path].optional for path in aliases):
                 message = f"Declared remote output file was not created or disappeared: {remote}"
                 failure = failure or message
             state = "failed" if message else "available" if version is not None else "skipped"
@@ -389,7 +364,7 @@ def _collect_result_group(target, mapping, entries, *, policy, kind,
     if failure is not None:
         raise FileNotFoundError(failure)
 
-    root = Path(mapping.local_root)
+    root = mapping.local_root
     synchronize = policy != FileSyncPolicy.NEVER
     existing = {}
     if directories:
@@ -399,12 +374,11 @@ def _collect_result_group(target, mapping, entries, *, policy, kind,
                       if entry.remote_path not in baselines or not stat.S_ISDIR(baselines[entry.remote_path].mode)]
         existing = ensure_directories(directories, root=root, create=create)
 
-    if transfers:
-        download_result_files(
-            target, transfers, source_directory=mapping.remote_root,
-            destination_directory=root, overwrite=policy != FileSyncPolicy.MISSING,
-            mark=mark, digest=output and digest_regular_files,
-        )
+    download_result_files(
+        target, transfers, source_directory=mapping.remote_root,
+        destination_directory=root, overwrite=policy != FileSyncPolicy.MISSING,
+        mark=mark, digest=output and digest_regular_files,
+    )
 
     # A selected child can create a previously absent directory implicitly.
     missing = [path for path, present in existing.items() if not present]
@@ -415,22 +389,46 @@ def _collect_result_group(target, mapping, entries, *, policy, kind,
 
 
 def _collect_remote_results(target, manifest, *, policy, digest_regular_files=True):
-    """Observe and transfer concrete results once per role."""
+    """Prepare disjoint result destinations before executing either role."""
     updates = {}
     version_at = manifest.outputs.versions_by_path().get
 
     def mark(local, state, message=None, *, version=None, capture=True):
+        facts = updates.setdefault(local, {})
         if version is not None and capture:
-            updates.setdefault(local, {})["version"] = version
-        updates.setdefault(local, {})["availability"] = state, message
+            facts["version"] = version
+        facts["availability"] = state, message
 
     error = None
     try:
-        for kind, entries in manifest.outputs.result_groups(remote=True):
+        groups = {}
+        for role, entries in manifest.outputs.result_groups(remote=True):
+            selected = {}
+            for entry in entries:
+                if entry.availability_state == "skipped":
+                    continue
+                path = entry.local_path
+                previous = selected.setdefault(path, entry)
+                if (previous.remote_path, previous.kind) != (entry.remote_path, entry.kind):
+                    raise ValueError(f"Conflicting result member: {path}")
+            transfers, errors = plan_result_downloads(
+                manifest.mapping,
+                {path: entry.remote_path for path, entry in selected.items() if entry.kind == "file"},
+                version_at if role == "output" else None, overwrite=True,
+            )
+            if errors:
+                raise next(iter(errors.values()))
+            groups[role] = selected, transfers
+        outputs, output_plan = groups["output"]
+        caches, cache_plan = groups["cache"]
+        if conflict := (outputs.keys() | output_plan.keys()) & (caches.keys() | cache_plan.keys()):
+            raise ValueError(f"Conflicting result roles: {min(conflict)}")
+
+        for role, (entries, transfers) in groups.items():
             _collect_result_group(
-                target, manifest.mapping, entries, policy=policy, kind=kind,
-                mark=partial(mark, capture=kind == "output"),
-                version_at=version_at, baselines=dict(manifest.outputs.cache_baselines) if kind == "cache" else {},
+                target, manifest.mapping, entries, transfers, policy=policy, output=role == "output",
+                mark=partial(mark, capture=role == "output"), version_at=version_at,
+                baselines=dict(manifest.outputs.cache_baselines) if role == "cache" else {},
                 digest_regular_files=digest_regular_files,
             )
     except BaseException as exc:
