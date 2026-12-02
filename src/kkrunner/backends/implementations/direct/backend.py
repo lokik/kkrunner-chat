@@ -160,18 +160,17 @@ class DirectBackend(Backend):
 
                 async def read_control():
                     nonlocal output
+                    command = None
                     try:
                         while line := await control.readline():
                             command = line.strip()
                             if command == b"cancel":
-                                if not stop_requested.done():
-                                    stop_requested.set_result(True)
-                                return
+                                break
                             if command in (b"follow", b"unfollow"):
                                 output = command == b"follow"
                     finally:
                         if not stop_requested.done():
-                            stop_requested.set_result(False)
+                            stop_requested.set_result(command == b"cancel")
 
                 def native_exit(result):
                     nonlocal facts
@@ -272,15 +271,13 @@ class DirectBackend(Backend):
                             if task.done():
                                 task.result()
                 finally:
-                    if stopping is not None:
-                        retirement = native
-                    elif tasks:
-                        for task in tasks:
-                            task.cancel()
-                        retirement = asyncio.gather(*tasks, return_exceptions=True)
-                    else:
-                        retirement = None
-                    if retirement is not None:
+                    if tasks:
+                        if stopping is not None:
+                            retirement = native
+                        else:
+                            for task in tasks:
+                                task.cancel()
+                            retirement = asyncio.gather(*tasks, return_exceptions=True)
                         try:
                             await asyncio.shield(retirement)
                         except asyncio.CancelledError:
