@@ -133,7 +133,8 @@ def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stag
         processing_required=processing, backend=BackendConfig("retired") if stage == "discovering" else None,
         files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(path),), stdout_index=0))))
     stale = save_snapshot(stale, state=RunState.RUNNING, file_state=RunFileState.WAITING)
-    record = stale if stage == "abandoned" else stale.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+    record = (stale.update_native(ExecutionStatus(RunState.RUNNING), backend_id="existing") if stage == "abandoned"
+              else stale.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
 
     def unexpected(*args, **kwargs):
         pytest.fail("Confirmed local files need no native observation")
