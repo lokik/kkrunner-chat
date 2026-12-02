@@ -55,86 +55,6 @@ def process():
         child.wait(timeout=5)
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux procfs identity")
-def test_refresh_and_reservation_release_ended_unknown_code_job(process, tmp_path):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    stdout = tmp_path / "missing.out"
-    manifest = FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(stdout)),), stdout_index=0))
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, backend=BackendConfig("direct"),
-        files=manifest, processing_required=True,
-    ))
-    record = save_snapshot(
-        record, state=RunState.RUNNING,
-        execution=record.execution.submitted(direct_identity(process.pid)),
-    )
-    assert manager.refresh((record,))[0].state == RunState.RUNNING
-    process.terminate()
-    process.wait(timeout=5)
-
-    competing = RunRecord.new(store=manager.store,
-        directory=tmp_path, backend=BackendConfig("direct"), files=manifest,
-    )
-    from kkrunner.runs import DuplicateSubmissionError
-    with pytest.raises(DuplicateSubmissionError):
-        reserve_submitting(manager, competing)
-    with manager.store.observation_lock(record):
-        pending, = manager.refresh((record,))
-        assert pending.state == RunState.FINISHED and pending.is_active
-        assert pending.return_code is None
-        with pytest.raises(DuplicateSubmissionError):
-            reserve_submitting(manager, competing)
-    manager.refresh((pending,))
-    reserved = reserve_submitting(manager, competing)
-    assert reserved.state == RunState.SUBMITTING
-    completed = manager.store.get(record.id)
-    assert completed.state == RunState.FINISHED
-    assert completed.return_code is None
-    assert completed.files.outputs.stdout.availability_state == "skipped"
-    assert completed.file_state == RunFileState.READY
-
-
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux procfs identity")
-def test_ssh_refresh_collects_available_outputs_without_exit_code(process, tmp_path, ssh_loopback):
-    local = tmp_path / "local"
-    remote = tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    (remote / "out.log").write_text("remote output\\n")
-    (remote / "result.dat").write_text("partial result")
-    endpoint = execution_configuration(DirectBackend, target=ssh_loopback)
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    manifest = FileManifest(
-        outputs=named_outputs((
-            FileEntry(local_path=str(local / "result.dat"), remote_path=str(remote / "result.dat")),
-            FileEntry(local_path=str(local / "optional.dat"), remote_path=str(remote / "optional.dat")),
-        ), stdout=FileEntry(
-            local_path=str(local / "out.log"), remote_path=str(remote / "out.log"),
-        )),
-        mapping=FileMapping(local_root=str(local), remote_root=str(remote)))
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=local, remote_directory=str(remote), target=endpoint.target,
-        backend=endpoint.backend, files=manifest, processing_required=True,
-    ))
-    record = save_snapshot(
-        record, state=RunState.RUNNING,
-        execution=record.execution.submitted(direct_identity(process.pid)),
-    )
-    process.terminate()
-    process.wait(timeout=5)
-    pending = manager.refresh((record,))[0]
-    assert pending.state == RunState.FINISHED
-    assert pending.file_state == RunFileState.DISCOVERING
-    assert not (local / "out.log").exists()
-    assert not (local / "result.dat").exists()
-    finished = manager.refresh((pending,), retrieve_ended=True)[0]
-    assert finished.state == RunState.FINISHED
-    assert finished.return_code is None
-    assert (local / "out.log").read_text() == "remote output\\n"
-    assert (local / "result.dat").read_text() == "partial result"
-    assert ordinary_outputs(finished.files.outputs)[1].availability_state == "skipped"
-
-
 def test_update_only_persists_supplied_status(tmp_path, monkeypatch):
     from kkrunner.execution import ExecutionStatus
 
@@ -187,14 +107,31 @@ def test_direct_status_preserves_unverifiable_identity_diagnostics(reference, me
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux procfs identity")
 @pytest.mark.parametrize("remote", [False, True])
-def test_direct_status_recovers_liveness_but_not_exit_code(process, tmp_path, ssh_loopback, remote):
+def test_direct_status_recovers_liveness_and_collects_without_exit_code(process, tmp_path, ssh_loopback, remote):
     from dataclasses import replace
     from kkrunner.targets import LocalTarget
+    from kkrunner.runs import DuplicateSubmissionError
 
-    ref = direct_identity(process.pid)
+    local, target_dir = (tmp_path / "local", tmp_path / "remote") if remote else (tmp_path, tmp_path)
+    local.mkdir(exist_ok=True)
+    target_dir.mkdir(exist_ok=True)
+    (target_dir / "result.dat").write_text("partial result")
+    if remote:
+        (target_dir / "out.log").write_text("remote output")
     target = ssh_loopback if remote else LocalTarget()
-    execution = ExecutionMetadata(target, WorkingDirectory(str(tmp_path), str(tmp_path) if remote else None),
-                                  ref, backend=BackendConfig("direct"))
+    manager = RunManager(RunStore(tmp_path / "runs"))
+
+    def entry(name):
+        return FileEntry(local / name, target_dir / name if remote else None)
+
+    files = FileManifest(outputs=named_outputs((entry("result.dat"), entry("optional.dat")),
+        stdout=entry("out.log")), mapping=FileMapping(local, target_dir) if remote else None)
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=local,
+        remote_directory=target_dir if remote else None, target=target, backend=BackendConfig("direct"),
+        files=files, processing_required=True))
+    ref = direct_identity(process.pid)
+    record = save_snapshot(record, state=RunState.RUNNING, execution=record.execution.submitted(ref))
+    execution = record.execution
     kind, platform, pid, tick, boot = ref.split(":")
     recycled = replace(execution, backend_id=f"{kind}:{platform}:{pid}:{int(tick) + 1}:{boot}")
     invalid = replace(execution, backend_id="old-session-uuid")
@@ -202,9 +139,34 @@ def test_direct_status_recovers_liveness_but_not_exit_code(process, tmp_path, ss
     assert running.state == RunState.RUNNING and running.return_code is None
     assert old.state == RunState.FINISHED and old.return_code is None
     assert unverifiable.state == RunState.UNKNOWN
+    assert manager.refresh((record,))[0].state == RunState.RUNNING
     process.terminate()
     process.wait(timeout=5)
     (_, finished), = status_executions(execution)
     assert finished.state == RunState.FINISHED and finished.return_code is None
     assert finished.output_pending is None
     assert "exit code unavailable" in finished.message
+
+    competing = RunRecord.new(store=manager.store, directory=local, files=files,
+        target=target, remote_directory=target_dir if remote else None, backend=BackendConfig("direct"))
+    with pytest.raises(DuplicateSubmissionError):
+        reserve_submitting(manager, competing)
+    with manager.store.observation_lock(record):
+        pending, = manager.refresh((record,))
+        assert pending.state == RunState.FINISHED and pending.is_active
+        assert pending.return_code is None and pending.file_state == RunFileState.DISCOVERING
+        with pytest.raises(DuplicateSubmissionError):
+            reserve_submitting(manager, competing)
+    if remote:
+        assert not (local / "out.log").exists() and not (local / "result.dat").exists()
+    completed, = manager.refresh((pending,), retrieve_ended=True)
+    assert completed == manager.store.get(record.id)
+    assert completed.state == RunState.FINISHED and completed.return_code is None
+    assert completed.file_state == RunFileState.READY
+    assert completed.files.outputs.stdout.availability_state == ("available" if remote else "skipped")
+    assert ordinary_outputs(completed.files.outputs)[1].availability_state == "skipped"
+    assert (local / "result.dat").read_text() == "partial result"
+    if remote:
+        assert (local / "out.log").read_text() == "remote output"
+    assert reserve_submitting(manager, competing).state == RunState.SUBMITTING
+
