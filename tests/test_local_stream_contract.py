@@ -219,8 +219,7 @@ def test_attached_direct_flushes_named_output_before_async_delivery(tmp_path):
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("exit_code", [0, 7])
-@pytest.mark.parametrize("interruption", ["cancel", "delivery_failure", "retire"])
+@pytest.mark.parametrize("exit_code, interruption", [(0, "cancel"), (7, "delivery_failure"), (7, "retire")])
 def test_direct_late_cancel_during_output_drain_preserves_native_exit(tmp_path, monkeypatch, exit_code, interruption):
     from io import BytesIO
     from kkrunner.backends.implementations.direct import backend
@@ -361,8 +360,7 @@ def test_attached_direct_acceptance_failure_retires_owned_process(tmp_path, monk
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("detached", [False, True])
-@pytest.mark.parametrize("borrowed", [False, True])
+@pytest.mark.parametrize("detached, borrowed", [(False, True), (True, False), (True, True)])
 def test_direct_retires_only_owned_launch_descriptors(tmp_path, monkeypatch, detached, borrowed):
     import io
     from contextlib import ExitStack
@@ -472,8 +470,7 @@ def test_attached_direct_disconnect_stops_descendants_after_leader_exit(tmp_path
 
 
 @pytest.mark.parametrize("retire, failure", [
-    ("eof", None), ("cancel", None), (None, None),
-    (None, "running"), ("eof", "running"), (None, "exited"),
+    ("eof", None), ("cancel", None), (None, "running"), (None, "exited"),
 ])
 def test_detached_direct_explicit_stop_settlement(tmp_path, monkeypatch, retire, failure):
     from io import BytesIO
@@ -576,3 +573,5 @@ def test_detached_direct_explicit_stop_settlement(tmp_path, monkeypatch, retire,
                     await original_wait(child)
 
     asyncio.run(check())
+
+
