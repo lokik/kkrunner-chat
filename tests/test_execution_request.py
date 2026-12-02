@@ -118,7 +118,8 @@ def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
     assert manifest.input is manifest.inputs[0] and manifest.stdin is manifest.inputs[1]
     assert manifest.stdin.write
     assert [Path(entry.local_path).name for entry in manifest.outputs.entries] == ["stdout", "stderr", "log"]
-    assert ordinary_outputs(manifest.outputs)[0].kind == "file"
+    result, = ordinary_outputs(manifest.outputs)
+    assert result.kind == "file" and result.local_path == str(tmp_path / "log")
     assert manifest.outputs.uncollected[0].kind == "tree"
     assert [entry.optional for entry in manifest.outputs.caches] == [True, False]
     with (tmp_path / "input").open("w+") as handle:
