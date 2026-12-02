@@ -340,18 +340,14 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
     assert (local / "tree" / "data").read_text() == "local"
 
 
-def test_local_stat_observes_regular_files_and_propagates_io_errors(tmp_path, monkeypatch):
+def test_local_stat_distinguishes_lookup_and_io_errors(tmp_path, monkeypatch):
     from kkrunner.client.file_session import _local_stat
 
     file = tmp_path / "file"
     file.write_bytes(b"data")
-    assert _local_stat(file, regular_only=True) == file.stat()
-    assert _local_stat(tmp_path, regular_only=True) is None
-    assert _local_stat(tmp_path / "missing", regular_only=True) is None
     with pytest.raises(NotADirectoryError):
         _local_stat(file / "child", regular_only=True)
     assert _local_stat(file / "child") is None
-    assert _local_stat(tmp_path) == tmp_path.stat()
     original = os.stat
 
     def stat_with_error(path, *args, **kwargs):

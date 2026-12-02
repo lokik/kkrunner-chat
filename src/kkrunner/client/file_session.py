@@ -33,7 +33,7 @@ def _local_stat(path, *, regular_only=False):
         if regular_only:
             raise
         return None
-    return info if not regular_only or stat.S_ISREG(info.st_mode) else None
+    return FileFingerprint.from_stat(info) if not regular_only or stat.S_ISREG(info.st_mode) else None
 
 
 def _observe_file_pairs(target, pairs, local_info, *, digest_paths=()):
@@ -44,8 +44,8 @@ def _observe_file_pairs(target, pairs, local_info, *, digest_paths=()):
     sources, digest = {}, {}
     for local, remote in pairs:
         sources[remote] = None
-        if (info := local_info.get(local)) is not None and stat.S_ISREG(info.st_mode):
-            size = info.st_size
+        if (info := local_info.get(local)) is not None and stat.S_ISREG(info.mode):
+            size = info.size
             digest[remote] = size if digest.get(remote, size) == size else None
     if not sources:
         return {}
@@ -62,17 +62,15 @@ def _compare_file_pair(local, remote, info):
     remote_exists = remote["status"] == "ok" and stat.S_ISREG(remote["fingerprint"].mode)
     if info is None or not remote_exists:
         return info is not None, remote_exists, None
-    if not stat.S_ISREG(info.st_mode):
+    if not stat.S_ISREG(info.mode):
         raise FileVersionCaptureError(f"Expected file at {local}")
-    if info.st_size != remote["fingerprint"].size:
+    if info.size != remote["fingerprint"].size:
         return True, True, None
-    fingerprint = FileFingerprint.from_stat(info)
     try:
-        _, digest = observe_file_contents(local, fingerprint)
+        _, digest = observe_file_contents(local, info)
     except FileNotFoundError:
         return False, True, None
-    version = FileVersion(fingerprint, digest) if digest is not None and digest == remote["digest"] else None
-    return True, True, version
+    return True, True, FileVersion(info, digest) if digest is not None and digest == remote["digest"] else None
 
 
 def map_submission(target, files, directory, mapping, local_root):
@@ -100,10 +98,12 @@ def map_submission(target, files, directory, mapping, local_root):
     return replace(directory, remote=mapped_path(directory.local)), files
 
 
-def _stage_regular_inputs(endpoint, manifest, plan, digests):
+def _stage_regular_inputs(endpoint, manifest, plan, digests, *, observed=None):
     """Stage resolved regular files and remove absent optional members from the plan."""
     policy = manifest.input_sync
-    uploads, candidates, local_info = [], [], {}
+    uploads, candidates = [], []
+    local_info = {path: fingerprint for path, item in (observed or {}).items()
+                  if stat.S_ISREG((fingerprint := item["fingerprint"]).mode)}
     for target, entry in plan.items():
         if entry.kind != "file":
             continue
@@ -177,7 +177,7 @@ def _stage_inputs(endpoint, manifest, plan, input_targets, *, sync, digest_input
             directories = [target for target, entry in plan.items() if entry.kind == "directory"]
             if directories:
                 endpoint.call(Operation.standalone(ensure_directories), directories, root=remote_root)
-            _stage_regular_inputs(endpoint, manifest, plan, digests)
+            _stage_regular_inputs(endpoint, manifest, plan, digests, observed=observed)
 
         # Only NEVER leaves input identities to be observed after staging.
         # Other policies already obtained every requested digest.
@@ -297,7 +297,7 @@ def _collect_result_group(target, mapping, directories, transfers, *, policy, ou
             except OSError:
                 if policy != FileSyncPolicy.NEVER and (compare_local or cache_missing):
                     raise
-        regular = info is not None and stat.S_ISREG(info.st_mode)
+        regular = info is not None and stat.S_ISREG(info.mode)
         if published and regular:
             state = "available"
         elif policy == FileSyncPolicy.NEVER and info is None or cache_missing and regular:
