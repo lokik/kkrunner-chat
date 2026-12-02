@@ -523,27 +523,21 @@ class Run:
         if self._record.store is not None:
             self._claim_observation()
         record = self._record
-        try:
-            if record.is_active and record.native_observation_pending:
+        observe_native = record.is_active and record.native_observation_pending
+        if observe_native:
+            try:
                 if record.execution.backend_id is None:
                     raise RuntimeError("Run has not been submitted")
                 if not record.execution.available:
                     raise ValueError("Unsupported backend or transport; only local history is available")
-        except BaseException:
-            self._release_observation()
-            raise
+            except BaseException:
+                self._release_observation()
+                raise
         self._exception = None
         error = None
         try:
-            record = self._record
-            # An existing execution needs native observation only when its
-            # outcome is pending or named output is explicitly requested.
-            if record.is_active and (
-                record.native_observation_pending or (
-                    record.file_state.is_finalizing and self._output_observers.enabled
-                    and record.execution.available and record.execution.backend_id is not None
-                )
-            ):
+            if observe_native or (record.file_state.is_finalizing and self._output_observers.enabled
+                                  and record.execution.target.available):
                 self._execute_native()
         except BaseException as exc:
             error = exc
@@ -732,7 +726,7 @@ class Run:
             raise interrupted or publication_interrupt
 
     def _monitor_native(self, *, follow_options):
-        """Observe an accepted native execution and publish its result."""
+        """Observe pending native facts and deliver subscribed output."""
         before = self.record
         stop = self._observation_stopped if self._can_stop_observation() else None
 
@@ -746,9 +740,11 @@ class Run:
             finally:
                 self._observer = None
 
-        reply = failure = interrupted = None
+        known = self._call is None and not before.native_observation_pending
+        reply = (before, {}) if known else None
+        failure = interrupted = None
         try:
-            if stop is None or not stop.is_set():
+            if not known and (stop is None or not stop.is_set()):
                 reply, failure, interrupted = wait_on_client_loop(
                     observe, backend_execution.follow_native, before.execution, self._output_observers.emit_bytes,
                     subscription=self._output_observers, follow_options=follow_options, call=self._call,
@@ -777,15 +773,18 @@ class Run:
             )
             return before, failure, interrupted, stopped
         status, delivery = reply
-        if not status.state.is_terminal and not self.state.is_terminal:
-            status = replace(status, state=RunState.UNKNOWN, failure_phase=None,
-                             message=status.message or "Observation ended without terminal backend status")
-        publication_interrupt = self._record_received(self._record_native, status, before=before)
-        interrupted = interrupted or publication_interrupt
+        if not known:
+            if not status.state.is_terminal and not self.state.is_terminal:
+                status = replace(status, state=RunState.UNKNOWN, failure_phase=None,
+                                 message=status.message or "Observation ended without terminal backend status")
+            publication_interrupt = self._record_received(self._record_native, status, before=before)
+            interrupted = interrupted or publication_interrupt
         # The native receipt is already committed before optional delivery.
         try:
-            delivery = backend_execution.complete_output(
-                before.execution.target, status, delivery, self._output_observers.emit_bytes,
+            backend_execution.complete_output(
+                before.execution.target, delivery, self._output_observers.emit_bytes,
+                state=status.state, failure_phase=status.failure_phase,
+                output_pending=False if known else status.output_pending,
                 subscription=self._output_observers, follow_options=follow_options,
                 lost=isinstance(failure, ObservationUnavailable), replay=interrupted is None,
                 wait=partial(run_on_client_loop_sync, observe),
@@ -828,7 +827,7 @@ class Run:
             if self._native_scope is not None:
                 raise RuntimeError("Run already has an active caller")
             starting = request is not None
-            if starting or submit_only or self.backend_id is None:
+            if starting or submit_only:
                 if self.state == RunState.CANCELLED:
                     raise SubmissionNotStarted("Run was cancelled before submission")
                 if not starting or self.state != RunState.NEW or self.backend_id is not None:

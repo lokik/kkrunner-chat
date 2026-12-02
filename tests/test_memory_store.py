@@ -251,6 +251,8 @@ def test_attach_is_lazy_and_failed_wait_releases_ownership_for_retry(store, tmp_
 
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unexpected)
     with owner:
+        with pytest.raises(ValueError, match="processing"):
+            manager.attach(stale, process_result=lambda outcome: outcome)
         attached = manager.attach(stale)
         with pytest.raises(RuntimeError, match="A live client owns this run"):
             attached.wait()
