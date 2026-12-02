@@ -1,49 +1,10 @@
 """Backend contract invariants, independent of backend implementation."""
 
-from dataclasses import replace
-from kkrunner.backends.config import BackendConfig
-from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
-from tests._helpers import execution_configuration
-from kkrunner.client.backend_execution import status_executions
-
 import pytest
-
-from kkrunner.execution import ExecutionStatus, RunState
 
 from kkrunner.backends.contracts import (
     decode_job_status,
 )
-
-
-def test_managed_batch_preserves_independent_observation_failures(monkeypatch):
-    from subprocess import CalledProcessError
-    from kkrunner.backends import backend_class
-
-    backend = backend_class("psij")
-    calls = []
-
-    def observe(identity):
-        calls.append(identity)
-        if identity == "missing":
-            raise OSError("missing")
-        if identity == "scheduler":
-            raise CalledProcessError(1, ["scheduler"])
-        if identity == "invalid":
-            raise ValueError("invalid identity")
-        return {"state": "running"}
-
-    from importlib import import_module
-    monkeypatch.setattr(import_module(backend.__module__), "_status_for_identity", observe)
-    facts = backend.status(["first", "missing", "scheduler", "last"])
-    assert calls == ["first", "missing", "scheduler", "last"]
-    assert [reply["state"] for reply in facts] == ["running", "unknown", "unknown", "running"]
-    from kkrunner.backends.support.messages import status_reply
-    assert facts[1] == status_reply(RunState.UNKNOWN, error="Cannot query execution status: missing")
-    assert facts[2] == status_reply(
-        RunState.UNKNOWN, error=f"Cannot query execution status: {CalledProcessError(1, ['scheduler'])}",
-    )
-    with pytest.raises(ValueError, match="invalid identity"):
-        backend.status(["invalid"])
 
 
 @pytest.mark.parametrize("kind", ["direct", "psij", "kkrunner", "slurm"])
@@ -71,57 +32,3 @@ def test_status_requires_a_batch_even_for_one_identity(kind):
 def test_native_status_rejects_invalid_facts(reply, error, message):
     with pytest.raises(error, match=message):
         decode_job_status(reply)
-
-
-@pytest.mark.parametrize("failure", [None, "unsupported", "invalid", "cardinality", "missing_state"])
-def test_status_partitions_and_validates_native_batches(monkeypatch, tmp_path, failure):
-    from kkrunner.backends.contracts import UnsupportedCapability
-    from kkrunner.targets import LocalTarget, SshTarget
-    from kkrunner import Run
-
-    first = ExecutionMetadata(LocalTarget(), WorkingDirectory(str(tmp_path)), backend_id="same")
-    second = replace(first, backend_id="second")
-    remote = replace(first, target=SshTarget("cluster"))
-    other = replace(first, backend=BackendConfig("psij"))
-    calls = []
-
-    def status(target, operation, identities):
-        calls.append((target, operation.backend.name, identities))
-        assert operation.method == "status"
-        if target == remote.target:
-            raise OSError("disconnected")
-        if operation.backend.name == "psij":
-            return [{"state": "finished"}]
-        assert identities == ["same", "second"]
-        if failure == "unsupported":
-            raise UnsupportedCapability("status unavailable")
-        if failure == "invalid":
-            raise ValueError("invalid native identity")
-        if failure == "cardinality":
-            return []
-        return [{"state": "running"}, {} if failure == "missing_state" else {"state": "queued"}]
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("Status observation needs no Run, path resolution or asynchronous call")
-
-    monkeypatch.setattr(Run, "__init__", unexpected)
-    for target in (LocalTarget, SshTarget):
-        monkeypatch.setattr(target, "resolve_path", unexpected)
-        monkeypatch.setattr(target, "call_async", unexpected)
-        monkeypatch.setattr(target, "call", status)
-    facts = status_executions(first, remote, other, first, second)
-    initial = (first.target, "direct", ["same", "second"])
-    if failure not in (None, "unsupported"):
-        with pytest.raises(ValueError, match={"invalid": "invalid native identity", "cardinality": "cardinality",
-                                             "missing_state": "Invalid backend status reply"}[failure]):
-            list(facts)
-        assert calls == [initial]
-        return
-    local = ExecutionStatus(RunState.RUNNING) if failure is None else ExecutionStatus(RunState.UNKNOWN, message="status unavailable")
-    assert next(facts) == (0, local)
-    assert next(facts) == (3, local)
-    assert calls == [initial]
-    assert dict(facts) == {1: ExecutionStatus(RunState.UNKNOWN, message="Cannot query execution status: disconnected"),
-                           2: ExecutionStatus(RunState.FINISHED),
-                           4: ExecutionStatus(RunState.QUEUED) if failure is None else local}
-    assert calls[1:] == [(remote.target, "direct", ["same"]), (other.target, "psij", ["same"])]

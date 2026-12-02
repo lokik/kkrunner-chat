@@ -24,12 +24,13 @@ def _manager(tmp_path):
 
 
 @pytest.mark.parametrize("mode, newer", [
-    ("invalid", None), ("terminal", None), ("interrupted", None),
+    ("invalid", None), ("invalid_identity", None), ("missing_state", None), ("terminal", None), ("interrupted", None),
     ("unsupported", None), ("connection", RunState.RUNNING), ("connection", RunState.FINISHED),
 ])
 def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path, monkeypatch, mode, newer):
     from kkrunner.backends.contracts import UnsupportedCapability
-    from kkrunner.targets import LocalTarget
+    from kkrunner.targets import LocalTarget, SshTarget
+    from kkrunner.runs.run import Run
 
     manager = _manager(tmp_path)
     single = mode in ("unsupported", "connection")
@@ -40,6 +41,14 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
             backend=execution_configuration("direct" if identity == "third" else SupervisedBackend).backend))
         records.append(record.update_native(ExecutionStatus(RunState.QUEUED), backend_id=identity) if single
                        else save_snapshot(record, state=RunState.QUEUED, execution=record.execution.submitted(identity)))
+    if mode == "terminal":
+        for target, backend in ((SshTarget("cluster"), SupervisedBackend), (LocalTarget(), "psij")):
+            remote = not target.is_local
+            record = manager.store.save(RunRecord.new(directory=tmp_path, target=target,
+                remote_directory="/work" if remote else None,
+                files=FileManifest(mapping=FileMapping(tmp_path, "/work")) if remote else None,
+                backend=execution_configuration(backend, target=target).backend))
+            records.append(save_snapshot(record, state=RunState.QUEUED, execution=record.execution.submitted("first")))
     calls, caller = [], get_ident()
     update = manager.store._update
 
@@ -58,10 +67,20 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
                 if mode == "unsupported":
                     raise UnsupportedCapability("No independent status query")
                 raise OSError("connection lost")
+            if not target.is_local:
+                assert identity == ["first"] and operation.backend.name == "kkrunner"
+                raise OSError("disconnected")
+            if operation.backend.name == "psij":
+                assert identity == ["first"]
+                return [{"state": "running"}]
             if identity == ["third"]:
                 assert all(manager.store.get(record.id).file_state == RunFileState.DONE for record in records[:2])
                 raise KeyboardInterrupt("later batch interrupted")
             assert identity == ["first", "second"]
+            if mode == "invalid_identity":
+                raise ValueError("invalid native identity")
+            if mode == "missing_state":
+                return [{"state": "finished"}, {}]
             return [{"state": "finished", "return_code": 0}] * (1 if mode == "invalid" else 2)
         assert operation.method == "acknowledge"
         record = next(item for item in records if item.execution.backend_id == identity)
@@ -73,6 +92,8 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
         return True
 
     monkeypatch.setattr(LocalTarget, "call", invoke)
+    monkeypatch.setattr(SshTarget, "call", invoke)
+    monkeypatch.setattr(Run, "__init__", lambda *a, **k: pytest.fail("Refresh needs no Run"))
     monkeypatch.setattr(manager.store, "_update", publish)
     monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
                         lambda *a, **k: pytest.fail("Refresh needs no client loop"))
@@ -94,14 +115,18 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
         refreshed = manager.refresh(requested)
         assert [record.key for record in refreshed] == [record.key for record in requested]
         assert refreshed[0] is refreshed[-1]
-        assert all(record.state == RunState.FINISHED and record.file_state == RunFileState.DONE for record in refreshed)
+        assert all(record.state == RunState.FINISHED and record.file_state == RunFileState.DONE
+                   for record in (refreshed[0], refreshed[1], refreshed[-1]))
+        assert refreshed[2].state == RunState.UNKNOWN and "disconnected" in refreshed[2].message
+        assert refreshed[3].state == RunState.RUNNING
+        assert all(manager.store.get(record.id) == record for record in refreshed)
     else:
         with pytest.raises(KeyboardInterrupt if mode == "interrupted" else ValueError):
             manager.refresh(requested)
-        unchanged = records if mode == "invalid" else records[-1:]
+        unchanged = records[-1:] if mode == "interrupted" else records
         assert all(manager.store.get(record.id) == record for record in unchanged)
-    expected = ["status"] if mode == "invalid" else ["status", "acknowledge", "acknowledge"]
-    assert calls == expected + (["status"] if mode == "interrupted" else [])
+    expected = ["status", "acknowledge", "acknowledge"] if mode in ("terminal", "interrupted") else ["status"]
+    assert calls == expected + (["status"] * (2 if mode == "terminal" else 1 if mode == "interrupted" else 0))
 
 
 @pytest.mark.parametrize("memory, phase, operation", [

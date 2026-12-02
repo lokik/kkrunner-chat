@@ -287,6 +287,9 @@ def test_psij_operations_share_validated_native_attachment(monkeypatch, operatio
     original_attach = executor.attach
 
     def attach(job, native_id):
+        if native_id in ("missing", "scheduler"):
+            from subprocess import CalledProcessError
+            raise OSError("missing") if native_id == "missing" else CalledProcessError(1, ["scheduler"])
         original_attach(job, native_id)
         job.update(initial, code, "native message")
         if operation == "cancel":
@@ -306,16 +309,22 @@ def test_psij_operations_share_validated_native_attachment(monkeypatch, operatio
         if operation == "follow":
             return asyncio.run(capture_stream(PsijBackend.follow, identity, io.BytesIO(), io.BytesIO(), output=False))
         if operation == "status":
-            return PsijBackend.status([identity])[0]
+            facts = PsijBackend.status([identity, handle("missing", executor_name, "remote"),
+                handle("scheduler", executor_name, "remote"), identity])
+            assert facts[0] == facts[3]
+            assert facts[1] == status_reply(RunState.UNKNOWN, error="Cannot query execution status: missing")
+            assert facts[2]["state"] == "unknown" and "scheduler" in facts[2]["error"]
+            return facts[0]
         return PsijBackend.cancel(identity)
 
     with pytest.raises(ValueError):
         invoke("not-a-valid-handle")
     assert calls == []
     facts = invoke(handle("native-123", executor_name, "remote"))
-    assert calls == [{"kind": "psij", "native_id": "native-123", "executor_name": executor_name, "url": "remote"}]
-    assert len(executor.attached) == 1
-    assert executor.attached[0][1] == "native-123"
+    identities = ["native-123", "missing", "scheduler", "native-123"] if operation == "status" else ["native-123"]
+    assert calls == [{"kind": "psij", "native_id": identity, "executor_name": executor_name, "url": "remote"}
+                     for identity in identities]
+    assert [identity for _, identity in executor.attached] == ["native-123"] * (2 if operation == "status" else 1)
     assert facts["state"] == expected
     if operation == "cancel":
         assert cancelled == [True]
