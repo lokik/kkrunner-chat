@@ -41,6 +41,7 @@ def test_stale_native_replies_preserve_latest_evidence(tmp_path, monkeypatch, me
     assert current.file_message == "producer diagnostic"
     resumed = current.update_native(ExecutionStatus(RunState.RUNNING))
     assert resumed.file_message is None
+    resumed = resumed.update_files(file_state=RunFileState.WAITING)
     peer = store if memory else RunStore(store.directory)
     reference = peer.get(resumed.id)
     queued = reference.update_native(ExecutionStatus(RunState.QUEUED))
