@@ -755,6 +755,8 @@ def test_ineligible_history_operations_leave_record_unchanged(tmp_path, operatio
         mapping=FileMapping(tmp_path, "/remote") if remote else None)
     record = RunRecord.new(directory=tmp_path, files=files, processing_required=required,
         **(dict(target=SshTarget("cluster"), remote_directory="/remote") if remote else {}))
+    if operation == "retry":
+        (tmp_path / "out").touch()
     if tracked:
         record = manager.store.save(record)
     if phase is None:
