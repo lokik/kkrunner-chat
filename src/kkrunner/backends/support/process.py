@@ -196,9 +196,9 @@ async def collect_piped_process(process, exited, stop_requested, emit, *,
     A failed producer pipe or sink requests group termination and records a
     separate file diagnostic. It never replaces a confirmed native exit.
     Producer output failure takes precedence over cancellation before exit.
+    The acceptance callback returns None or an awaitable.
     """
     import asyncio
-    import inspect
 
     file_error = None
 
@@ -211,29 +211,23 @@ async def collect_piped_process(process, exited, stop_requested, emit, *,
 
     async def pump(source, kind):
         discard = False
-        while True:
-            try:
-                data = await source.read(chunk_size)
-            except (Exception, asyncio.CancelledError) as exc:
-                report_error(exc)
-                return
-            if not data:
-                return
-            if not discard:
-                try:
-                    await emit(kind, data)
-                except (Exception, asyncio.CancelledError) as exc:
-                    report_error(exc)
-                    if isinstance(exc, asyncio.CancelledError):
-                        return
-                    discard = True
+        try:
+            while data := await source.read(chunk_size):
+                if not discard:
+                    try:
+                        await emit(kind, data)
+                    except Exception as exc:
+                        report_error(exc)
+                        discard = True
+        except (Exception, asyncio.CancelledError) as exc:
+            report_error(exc)
 
     pumps = []
     stopping = None
     try:
         if on_started is not None:
             notification = on_started()
-            if inspect.isawaitable(notification):
+            if notification is not None:
                 await notification
         for kind, source in (("out", process.stdout), ("err", process.stderr)):
             if source is not None:
@@ -249,15 +243,12 @@ async def collect_piped_process(process, exited, stop_requested, emit, *,
                 )
                 if on_exit is not None:
                     on_exit(result)
-            for task in pumps:
-                if task in done:
-                    task.result()
+            for task in done - {exited, stop_requested}:
+                task.result()
             if stop_requested in done and pending:
                 stop_requested.result()
                 stopping = asyncio.create_task(stop_process_group(process.pid, exited))
                 pending.add(stopping)
-            if stopping in done:
-                stopping.result()
         return result if file_error is None else dict(result, file_error=file_error)
     except BaseException:
         # Normal completion has already retrieved every pump result.
