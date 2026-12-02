@@ -295,7 +295,11 @@ async def test_named_replay_preserves_native_facts_and_failed_delivery_cursor(tm
                 raise OSError() if mode == "empty" else OSError("receiver unavailable")
             assert retry
             result = super().write(data)
-            completion.set_result(facts)
+            if not completion.done():
+                if mode == "read_retry":
+                    with path.open("ab") as stream:
+                        stream.write(b"last")
+                completion.set_result(facts)
             return result
 
     sink = Sink()
@@ -307,8 +311,8 @@ async def test_named_replay_preserves_native_facts_and_failed_delivery_cursor(tm
         expected["output_drained"] = retry
     assert reply == expected
     assert facts == {"state": "finished", "return_code": 0}
-    assert attempts == [b"output"] * (2 if mode == "retry" else 1)
-    assert sink.getvalue() == (b"output" if retry else b"")
+    assert attempts == ([b"output", b"last"] if mode == "read_retry" else [b"output"] * (2 if mode == "retry" else 1))
+    assert sink.getvalue() == (path.read_bytes() if retry else b"")
 
 
 @pytest.mark.parametrize("invalid, offset, output, message", [
