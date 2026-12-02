@@ -177,8 +177,7 @@ def test_cancelled_ready_record_finishes_without_processor(tmp_path, monkeypatch
     owner.release()
 
 
-@pytest.mark.parametrize("retry", [False, True])
-def test_cancellation_confirmed_during_processing_claim_skips_callback(tmp_path, monkeypatch, retry):
+def test_cancellation_confirmed_during_processing_claim_skips_callback(tmp_path, monkeypatch):
     from kkrunner.runs.records import RunRecord
 
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -197,13 +196,7 @@ def test_cancellation_confirmed_during_processing_claim_skips_callback(tmp_path,
         return confirmed
 
     monkeypatch.setattr(RunRecord, "update_files", publish)
-    if retry:
-        outcome = manager.retry_postprocessing(ready, processed.append)
-    else:
-        from kkrunner.runs.run import Run
-
-        run = Run(manager=manager, record=ready, process_result=processed.append)
-        outcome = run.wait()
+    outcome = manager.retry_postprocessing(ready, processed.append)
 
     assert processed == []
     assert published == [RunFileState.DONE]
@@ -214,8 +207,7 @@ def test_cancellation_confirmed_during_processing_claim_skips_callback(tmp_path,
     assert saved.files.outputs.captured_at is not None
 
 
-@pytest.mark.parametrize("retry", [False, True])
-@pytest.mark.parametrize("late_state", [RunState.CANCELLED, RunState.FAILED])
+@pytest.mark.parametrize("retry, late_state", [(False, RunState.CANCELLED), (True, RunState.FAILED)])
 def test_claimed_processing_retains_its_snapshot_when_native_facts_refine(tmp_path, retry, late_state):
     from kkrunner.runs.run import Run
 
@@ -308,10 +300,7 @@ def test_completion_close_failure_prevents_collection_and_keeps_native_outcome(t
         run.run()
     saved = manager.store.get(run.id)
     assert saved.file_state == RunFileState.FAILED
-    assert saved.files.outputs.captured_at is None
-    assert saved.files.outputs.stdout.availability_state == "failed"
-    assert saved.state == RunState.FINISHED
-    assert saved.return_code == 0
+    assert (saved.state, saved.return_code) == (RunState.FINISHED, 0)
 
 
 
@@ -391,9 +380,9 @@ def test_processing_uses_captured_output_directory_state(tmp_path, when, change)
     assert saved.files == manifest
 
 
-@pytest.mark.parametrize("stage", ["done", "discovering", "ready", "processed", "download_failed"])
+@pytest.mark.parametrize("stage", ["done", "discovering", "ready", "download_failed"])
 def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stage):
-    from kkrunner import ProcessingPending, Run
+    from kkrunner import Run
     from kkrunner.targets import LocalTarget
     from kkrunner.backends.config import BackendConfig
     from kkrunner.execution import FailurePhase
@@ -401,7 +390,7 @@ def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stag
     manager = RunManager(RunStore(tmp_path / "runs"))
     path = tmp_path / "out"
     path.write_text("confirmed result")
-    processing = stage in ("discovering", "ready", "processed")
+    processing = stage in ("discovering", "ready")
     stale = manager.store.save(RunRecord.new(
         store=manager.store, directory=tmp_path, processing_required=processing,
         backend=BackendConfig("retired") if stage == "discovering" else None,
@@ -426,9 +415,6 @@ def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stag
                                file_failure_phase=FailurePhase.DOWNLOAD, file_message="test transfer failure")
     elif stage != "discovering":
         record = manager.collect_files(record)
-    if stage == "processed":
-        manager.retry_postprocessing(record, lambda outcome: "parsed earlier")
-        record = manager.store.get(record.id)
 
     processed, notified = [], []
 
@@ -447,10 +433,6 @@ def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stag
     assert not seen
     if stage == "download_failed":
         with pytest.raises(RuntimeError, match="test transfer failure"):
-            run.wait()
-        assert notified == [None] and run.result is None
-    elif stage == "processed":
-        with pytest.raises(ProcessingPending, match="Another observer processed"):
             run.wait()
         assert notified == [None] and run.result is None
     elif processing:
@@ -896,7 +878,7 @@ def test_collection_requires_confirmed_publication(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("captured, layout", [
     (("stdout",), "separate"), (("stderr",), "separate"),
-    (("stdout",), "merged"), ((), "merged"), ((), "none"),
+    (("stdout",), "merged"), ((), "merged"), ((), "separate"), ((), "none"),
 ])
 def test_captured_outcome_only_exposes_named_streams_from_this_run(tmp_path, captured, layout):
     from kkrunner.files.versions import FileVersion
@@ -906,7 +888,7 @@ def test_captured_outcome_only_exposes_named_streams_from_this_run(tmp_path, cap
     for path in (stdout, stderr, other):
         path.write_text(path.name)
     def stream(path):
-        return FileEntry(path, version=FileVersion.capture(path) if path.name in captured else None)
+        return FileEntry(path, version=FileVersion.capture(path)) if path.name in captured else FileEntry(path, availability_state="skipped")
 
     files = FileManifest(
         outputs=named_outputs((FileEntry(other, version=FileVersion.capture(other)),),

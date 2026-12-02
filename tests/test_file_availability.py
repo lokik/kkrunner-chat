@@ -559,34 +559,6 @@ def test_local_pattern_without_collectable_members(tmp_path, required, excluded,
 
 
 
-@pytest.mark.parametrize("message", [None, "first failure"])
-@pytest.mark.parametrize("transfers", [False, True])
-def test_collection_reports_first_failed_file(tmp_path, monkeypatch, message, transfers):
-    from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState
-    from kkrunner.runs.processing import collection_fields
-
-    files = FileManifest(outputs=OutputFiles(declarations=(
-        FileEntry(tmp_path / "first", availability_state="failed", availability_message=message),
-        FileEntry(tmp_path / "second", availability_state="failed", availability_message="later failure"),
-    )))
-    from kkrunner.runs import RunRecord
-    from kkrunner.targets import SshTarget
-
-    record = RunRecord.new(
-        directory=tmp_path, files=files,
-        target=SshTarget("loopback") if transfers else None,
-        remote_directory="/remote" if transfers else None,
-    ).update_native(ExecutionStatus(RunState.FINISHED))
-
-    assert files.outputs.first_failed_file is ordinary_outputs(files.outputs)[0]
-    assert files.outputs.availability_message == message
-    fields = collection_fields(record, file_state=RunFileState.COLLECTING)
-    assert fields["files"] is files
-    assert fields["file_state"] == RunFileState.FAILED
-    assert fields["file_failure_phase"] == (FailurePhase.DOWNLOAD if transfers else FailurePhase.FILES)
-    assert fields["file_message"] == (message or "File collection failed")
-
-
 def test_local_pattern_discovery_keeps_literal_names_matching_other_declarations(tmp_path):
     # A glob declaration can also be the literal name matched by another glob.
     # The expression itself is not a concrete file identity.

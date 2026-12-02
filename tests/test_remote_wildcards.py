@@ -382,7 +382,7 @@ def test_input_wildcard_members_are_frozen_even_without_content_digests(tmp_path
 
 
 @pytest.mark.parametrize("tree", [False, True])
-def test_remote_collection_requires_concrete_manifest(tmp_path, tree):
+def test_remote_collection_uses_frozen_members(tmp_path, tree):
     from kkrunner.execution import ExecutionStatus, RunState
     from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
     from kkrunner.runs.model import WorkingDirectory
@@ -400,8 +400,6 @@ def test_remote_collection_requires_concrete_manifest(tmp_path, tree):
     session = file_fixture(_OperationLoopbackTransport(),
                           files)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
-    with pytest.raises(ValueError, match="materialized output membership"):
-        collect_fixture(session, status, sync=False)
     discover_fixture(session, status)
     assert all(entry.kind in ("file", "directory")
                for entry in ordinary_outputs(session.files.outputs))

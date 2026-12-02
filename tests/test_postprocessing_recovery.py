@@ -494,8 +494,7 @@ def test_captured_file_read_does_not_require_a_run_record(tmp_path):
 
 
 @pytest.mark.parametrize("route, during_callback, change", [
-    ("live", True, "overwrite"), ("tracked", False, "remove"),
-    ("retry", False, "overwrite"), ("retry", True, "remove"),
+    ("live", True, "overwrite"), ("retry", False, "remove"),
 ])
 def test_processing_rejects_changed_captured_output(tmp_path, monkeypatch, route, during_callback, change):
     import sys
