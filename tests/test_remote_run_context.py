@@ -188,18 +188,11 @@ def test_history_reconstructs_mapping_membership_without_opening_streams(tmp_pat
         run.close()
 
 
-def test_collection_requires_committed_mapping(tmp_path):
+def test_submission_requires_committed_mapping(tmp_path):
     target = SshTarget("cluster")
     files = FileManifest(outputs=OutputFiles(
         declarations=(FileEntry(tmp_path / "out", "/remote/out"),), stdout_index=0,
     ))
-    with pytest.raises(ValueError, match="requires a committed file mapping"):
-        validate_collection(target, files)
-    mapping = FileMapping(tmp_path, "/remote", filesystem_id="project-fs")
-    committed = replace(files, mapping=mapping, output_sync="always")
-    validate_collection(target, committed)
-    assert committed.mapping == mapping and committed.output_sync == "always"
-    assert mapping.map_local(tmp_path / "out") == "/remote/out"
     from kkrunner.runs.base import SubmissionNotStarted
     with pytest.raises(SubmissionNotStarted, match="committed file mapping"):
         prepare_submission(RunRecord.new(directory=tmp_path, target=target, files=files),

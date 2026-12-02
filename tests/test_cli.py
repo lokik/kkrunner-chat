@@ -1,6 +1,4 @@
 from kkrunner.runs.records import RunRecord
-from tests._helpers import named_outputs
-from kkrunner.files import OutputFiles
 import argparse
 import json
 from types import SimpleNamespace
@@ -20,21 +18,6 @@ def test_client_parser_uses_persisted_run_id_or_explicit_handle():
     assert parsed.from_start
     with pytest.raises(SystemExit):
         root.parse_args(["status", "run-abc", "--remote-id", "opaque"])
-
-
-def test_client_status_from_persisted_record(monkeypatch, capsys):
-    from kkrunner_cli import client
-    from kkrunner import RunFileState, RunState
-    record = SimpleNamespace(id="run-abc", state=RunState.FINISHED,
-                             file_state=RunFileState.COLLECTING,
-                             return_code=0, message=None, failure_phase=None,
-                             file_failure_phase=None, file_message=None)
-    monkeypatch.setattr(client, "_record", lambda args: record)
-    client.main(["--store", "/runs", "status", "run-abc"])
-    assert json.loads(capsys.readouterr().out) == {
-        "state": "finished", "file_state": "collecting", "return_code": 0, "error": None,
-        "failure_phase": None, "file_failure_phase": None, "file_error": None,
-    }
 
 
 def test_client_status_for_active_run_does_not_need_file_manifest(monkeypatch, capsys, tmp_path):
@@ -61,11 +44,19 @@ def test_client_status_for_active_run_does_not_need_file_manifest(monkeypatch, c
         return {"state": "running", "return_code": None}
 
     monkeypatch.setattr(SupervisedBackend, "status", staticmethod(lambda identities: [status(i) for i in identities]))
-    client.main(["--store", "/runs", "status", "run-abc"])
+    assert client.main(["--store", "/runs", "status", "run-abc"])["state"] == "running"
     assert json.loads(capsys.readouterr().out) == {
         "state": "running", "file_state": "waiting", "return_code": None,
         "error": None, "failure_phase": None, "file_failure_phase": None,
         "file_error": None,
+    }
+    record.state, record.return_code, record.file_state = RunState.FINISHED, 0, RunFileState.COLLECTING
+    monkeypatch.setattr(SupervisedBackend, "status", staticmethod(
+        lambda *_: pytest.fail("A saved result needs no observation")))
+    client.main(["--store", "/runs", "status", "run-abc"])
+    assert json.loads(capsys.readouterr().out) == {
+        "state": "finished", "file_state": "collecting", "return_code": 0, "error": None,
+        "failure_phase": None, "file_failure_phase": None, "file_error": None,
     }
 
 
@@ -210,163 +201,11 @@ def test_client_follows_a_stored_run_without_finalizing_it(tmp_path, monkeypatch
     assert store.get(run.id) == finished
 
 
-def test_follow_captured_output_does_not_depend_on_pending_postprocessing(tmp_path):
-    from types import SimpleNamespace
-    from kkrunner import RunState
-    from kkrunner.runs.observation import follow_record
-
-    stream = tmp_path / "stdout"
-    stream.write_bytes(b"finished output")
-    from kkrunner.files import FileEntry, FileManifest, FileVersion
-
-    record = SimpleNamespace(
-        state=RunState.FINISHED, is_active=True,
-        files=FileManifest(
-            outputs=OutputFiles(declarations=None,members=(FileEntry(stream, version=FileVersion.capture(stream)),), stdout_index=0, captured_at="captured")),
-        file_state=SimpleNamespace(value="ready"), return_code=0,
-        message=None, failure_phase=None, file_failure_phase=None, file_message=None,
-    )
-    seen = []
-    facts = follow_record(record, lambda data, kind: seen.append((data, kind)), from_start=True)
-    assert seen == [(b"finished output", "out")]
-    assert facts["state"] == "finished"
-    assert facts["file_state"] == "ready"
-
-
 def test_invalid_explicit_handle_does_not_select_a_backend():
     from kkrunner.backends import backend_for_handle
 
     with pytest.raises(ValueError, match="Invalid remote execution id"):
         backend_for_handle("not-a-handle")
-
-
-@pytest.mark.parametrize("reason", ["unsubmitted", "unavailable", "unsupported"])
-def test_status_without_native_observation_uses_saved_facts(monkeypatch, tmp_path, reason):
-    from kkrunner import RunFileState, RunState
-    from kkrunner.backends.config import BackendConfig
-    from kkrunner.runs import ExecutionMetadata, WorkingDirectory
-    from kkrunner.runs.observation import status_record
-    from kkrunner.targets import LocalTarget, target_from_dict
-    from kkrunner.client import backend_execution
-
-    execution = ExecutionMetadata(
-        target_from_dict({"kind": "old-transport"}) if reason == "unavailable" else LocalTarget(),
-        WorkingDirectory(str(tmp_path)),
-        backend_id=None if reason == "unsubmitted" else "native",
-        backend=BackendConfig("old-backend" if reason == "unsupported" else "direct"),
-    )
-    record = SimpleNamespace(
-        state=RunState.QUEUED, file_state=RunFileState.WAITING,
-        return_code=None, message=None, failure_phase=None,
-        file_failure_phase=None, file_message=None, execution=execution,
-    )
-    monkeypatch.setattr(backend_execution, "status_executions",
-                        lambda *args: pytest.fail("Saved status must not query a native backend"))
-    facts = status_record(record)
-    assert facts["state"] == "queued"
-    assert facts["file_state"] == "waiting"
-
-
-@pytest.mark.parametrize("streams", ["none", "shared", "separate", "uncaptured", "stale", "stderr-only", "replace-during-replay", "replace-before-open", "same-content", "metadata-only", "metadata-only-stale"])
-def test_historical_replay_only_uses_captured_named_streams(tmp_path, monkeypatch, streams):
-    import os
-    from kkrunner import RunState, RunFileState
-    from kkrunner.runs.observation import follow_record
-    from kkrunner.support import client_loop
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("Captured replay must not enter the client loop")
-
-    monkeypatch.setattr(client_loop, "run_on_client_loop_sync", unexpected)
-
-    out, err, other = (tmp_path / name for name in ("out", "err", "result"))
-    out.write_bytes(b"stdout")
-    err.write_bytes(b"stderr")
-    other.write_bytes(b"not a stream")
-    from kkrunner.files import FileEntry, FileManifest, FileVersion
-
-    other_entry = FileEntry(other, version=FileVersion.capture(other))
-    out_entry = FileEntry(out, version=FileVersion.capture(out))
-    err_entry = FileEntry(err, version=None if streams == "uncaptured" else FileVersion.capture(
-        err, digest=not streams.startswith("metadata-only"),
-    ))
-    other.write_bytes(b"overwritten non-stream result")
-    if streams in ("stale", "metadata-only-stale"):
-        err.write_bytes(b"overwritten stderr")
-    if streams == "same-content":
-        replacement = tmp_path / "replacement"
-        replacement.write_bytes(b"stderr")
-        replacement.replace(err)
-    if streams == "replace-before-open":
-        from kkrunner.runs import observation
-
-        original = observation.open_regular_file
-
-        def open_replaced(path, **kwargs):
-            if path == str(err):
-                replacement = tmp_path / "replacement"
-                replacement.write_bytes(b"newerr")
-                replacement.replace(err)
-            return original(path, **kwargs)
-
-        monkeypatch.setattr(observation, "open_regular_file", open_replaced)
-    record = SimpleNamespace(
-        state=RunState.FINISHED, is_active=False,
-        files=FileManifest(
-            outputs=named_outputs((other_entry,), captured_at="captured", stdout=None if streams in ("none", "stderr-only") else out_entry, stderr=None if streams == "none" else out_entry if streams == "shared" else err_entry, concrete=True)),
-        file_state=RunFileState.DONE, return_code=0,
-        message=None, failure_phase=None, file_failure_phase=None, file_message=None,
-    )
-    seen = []
-
-    def receive(data, kind):
-        seen.append((data, kind))
-        if streams == "replace-during-replay" and len(seen) == 1:
-            with out.open("ab") as stream:
-                stream.write(b"later output")
-            replacement = tmp_path / "replacement"
-            replacement.write_bytes(b"other execution")
-            replacement.replace(err)
-
-    stats, opens = [], []
-    original_stat, original_open = os.stat, os.open
-
-    def observe_stat(path, *args, **kwargs):
-        if path in (out, err, str(out), str(err)):
-            stats.append(os.fspath(path))
-        return original_stat(path, *args, **kwargs)
-
-    def observe_open(path, *args, **kwargs):
-        if path in (out, err, str(out), str(err)):
-            opens.append(os.fspath(path))
-        return original_open(path, *args, **kwargs)
-
-    def replay():
-        with monkeypatch.context() as patch:
-            patch.setattr(os, "stat", observe_stat)
-            patch.setattr(os, "open", observe_open)
-            return follow_record(record, receive, from_start=True)
-    if streams in ("stale", "replace-before-open", "metadata-only-stale"):
-        with pytest.raises(ValueError, match="Captured output has changed"):
-            replay()
-        assert seen == []
-    else:
-        assert replay()["state"] == "finished"
-        assert seen == {
-            "none": [],
-            "stderr-only": [(b"stderr", "err")],
-            "shared": [(b"stdout", "out")],
-            "separate": [(b"stdout", "out"), (b"stderr", "err")],
-            "same-content": [(b"stdout", "out"), (b"stderr", "err")],
-            "metadata-only": [(b"stdout", "out"), (b"stderr", "err")],
-            "replace-during-replay": [(b"stdout", "out"), (b"stderr", "err")],
-            "uncaptured": [(b"stdout", "out")],
-        }[streams]
-    if streams in ("separate", "metadata-only", "metadata-only-stale"):
-        assert stats == [str(out), str(err)]
-        assert opens == ([str(out)] if streams == "metadata-only-stale" else [str(out), str(err)])
-    elif streams == "same-content":
-        assert stats == opens == [str(out), str(err), str(err)]
 
 
 def test_explicit_handle_status_reports_transport_failure_as_unknown(monkeypatch, capsys):

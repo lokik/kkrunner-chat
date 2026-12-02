@@ -317,13 +317,6 @@ def test_duplicate_identity_is_corrupt_and_only_explicit_tolerant_listing_skips_
     assert (historical.read_bytes(), stranded.read_bytes()) == original
 
 
-def test_read_of_missing_store_does_not_create_layout(tmp_path):
-    store = RunStore(tmp_path / "absent")
-    with pytest.raises(FileNotFoundError, match="missing"):
-        store.get(dated_id("missing"))
-    assert not store.directory.exists()
-
-
 @pytest.mark.parametrize("component, state", [
     ("backend", RunState.RUNNING), ("transport", RunState.RUNNING),
     ("transport", RunState.FINISHED),

@@ -490,9 +490,11 @@ def test_final_capture_synchronizes_materialized_directory_members(tmp_path, mon
     data.mkdir()
     member = data / "result"
     member.write_text("result")
+    second = data / "second"
+    second.write_text("other result")
     entries = tuple(FileEntry(path, kind=kind, availability_state="available")
                     for path, kind in ((tree, "directory"), (empty, "directory"),
-                                       (data, "directory"), (member, "file")))
+                                       (data, "directory"), (member, "file"), (second, "file")))
     files = FileManifest(outputs=OutputFiles(declarations=None,members=entries))
     synced = []
     monkeypatch.setattr(availability, "sync_file_data",
@@ -504,9 +506,14 @@ def test_final_capture_synchronizes_materialized_directory_members(tmp_path, mon
     captured = snapshot_result_files(files, sync=sync)
     assert captured.outputs.captured_at is not None
     if sync:
-        assert synced == [("file", str(member)), ("directory", str(data)),
+        assert synced == [("file", str(member)), ("file", str(second)), ("directory", str(data)),
                           ("directory", str(empty)), ("directory", str(tree)),
                           ("directory", str(tmp_path))]
+        def fail(directory):
+            raise OSError("directory sync failed")
+        monkeypatch.setattr(durability, "fsync_directory", fail)
+        with pytest.raises(OSError, match="directory sync failed"):
+            snapshot_result_files(files, sync=True)
     else:
         assert not synced
 

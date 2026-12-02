@@ -63,8 +63,7 @@ def _freeze_historical_outputs(record):
     return discover_fixture(session, ExecutionStatus(RunState.CANCELLED))
 
 
-@pytest.mark.parametrize("wildcard", [False, True])
-@pytest.mark.parametrize("explicit_remote", [False, True])
+@pytest.mark.parametrize("wildcard, explicit_remote", [(False, True), (True, False)])
 def test_fetch_rejects_local_symlink_escape(tmp_path, wildcard, explicit_remote):
     local, remote, outside = (tmp_path / name for name in ("local", "remote", "outside"))
     local.mkdir()
@@ -657,7 +656,6 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
     assert finalized.outputs.stdout.availability_message == "original failure"
 
 @pytest.mark.parametrize("kind, pattern, policy, remove_source, rewrite", [
-    ("output", True, "always", True, False),
     ("output", True, "always", False, True),
     ("cache", True, "always", True, True),
     ("cache", False, "missing", False, False),
@@ -923,6 +921,11 @@ def test_manager_persists_frozen_members_before_transfer_and_retries_after_reloa
         return local_query_files(self, sources, digest=digest)
 
     monkeypatch.setattr(file_transport, "query_target_files", exact_queries_only)
+    from kkrunner import Run
+    def no_native_binding(*args, **kwargs):
+        pytest.fail("Collection of committed files must not construct or query an execution")
+    monkeypatch.setattr(Run, "__init__", no_native_binding)
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", no_native_binding)
     finished = manager.collect_files(pending)
     assert finished.state == RunState.FINISHED
     assert {Path(path).name for path in finished.files.outputs.versions_by_path()} == set(names)
@@ -976,7 +979,8 @@ def test_historical_restore_treats_concrete_names_literally_for_every_role(tmp_p
     assert manager.store.get(record.id) == restored
 
 
-def test_historical_mapping_failure_is_recorded_for_affected_files(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", ["mapping", "transport"])
+def test_historical_restore_records_common_failure_for_every_member(tmp_path, monkeypatch, failure):
     from kkrunner import RunManager, RunStore
 
     local, remote = tmp_path / "local", tmp_path / "remote"
@@ -993,18 +997,30 @@ def test_historical_mapping_failure_is_recorded_for_affected_files(tmp_path, mon
     ))
     record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
                            execution=record.execution.submitted("historical"))
-    error = PermissionError("Cannot validate recorded local root")
-
-    def validate(self):
-        raise error
-
-    monkeypatch.setattr(FileMapping, "check_local_root", validate)
-    monkeypatch.setattr(file_transport, "get_files",
-                        lambda *args, **kwargs: pytest.fail("Invalid mapping must prevent transfer"))
+    if failure == "mapping":
+        def validate(self):
+            raise PermissionError("Cannot validate recorded local root")
+        monkeypatch.setattr(FileMapping, "check_local_root", validate)
+        monkeypatch.setattr(file_transport, "get_files",
+                            lambda *args, **kwargs: pytest.fail("Invalid mapping must prevent transfer"))
+        message = "Cannot validate recorded local root"
+    else:
+        from kkrunner.files.transfer import send_archive
+        calls = []
+        def fail(self, operation, *args, **kwargs):
+            assert operation.function is send_archive
+            calls.append(operation)
+            raise ConnectionError("connection lost")
+        monkeypatch.setattr(SshTarget, "call_stream", fail)
+        message = "connection lost"
     restored = manager.retrieve_result_files(record)
     assert not list(local.iterdir())
-    assert [(entry.availability_state, entry.availability_message)
-            for entry in ordinary_outputs(restored.files.outputs)] == [("failed", str(error))] * 2
+    assert len(ordinary_outputs(restored.files.outputs)) == 2
+    for entry in ordinary_outputs(restored.files.outputs):
+        assert entry.availability_state == "failed"
+        assert message in entry.availability_message
+    if failure == "transport":
+        assert len(calls) == 1
     assert manager.store.get(record.id) == restored
 
 

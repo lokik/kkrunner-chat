@@ -582,42 +582,6 @@ def test_archive_sender_rejects_rewrite_preserving_size_and_mtime(tmp_path, monk
         send_archive(source, stream=io.BytesIO(), files={"data": "data"})
 
 
-def test_historical_retrieval_records_transport_failure_for_each_member(tmp_path, monkeypatch):
-    from kkrunner import RunManager, RunState, RunStore
-    from kkrunner.files import FileEntry, FileManifest
-    from kkrunner.files.manifest import FileMapping
-    from .transfer_helpers import loopback_command
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    entries = tuple(FileEntry(local / name, remote / name) for name in ("bad.dat", "good.dat"))
-    (remote / "good.dat").write_text("result")
-    monkeypatch.setattr(SshTarget, "_command", staticmethod(loopback_command))
-    batches = []
-
-    def fail(self, operation, **kwargs):
-        batches.append(operation)
-        return (sys.executable, "-c", "import sys; sys.stderr.write('connection lost'); sys.exit(255)")
-
-    monkeypatch.setattr(SshTarget, "_stream_command", fail)
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=local, remote_directory=remote,
-        target=SshTarget("loopback", compression=None, python_command=(sys.executable,)),
-        files=FileManifest(outputs=OutputFiles(declarations=entries), mapping=FileMapping(local, remote)),
-    ))
-    record = save_snapshot(record, state=RunState.FAILED, file_state=RunFileState.DONE,
-                           execution=record.execution.submitted("historical"))
-    restored = manager.retrieve_result_files(record)
-    assert len(batches) == 1
-    assert not list(local.iterdir())
-    assert len(restored.files.outputs.entries) == 2
-    for entry in restored.files.outputs.entries:
-        assert entry.availability_state == "failed"
-        assert "connection lost" in entry.availability_message
-
-
 def test_native_path_resolution_uses_target_home_only_when_needed(tmp_path, monkeypatch):
     queries = []
 

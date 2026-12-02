@@ -139,6 +139,10 @@ def test_store_validates_ids_before_accessing_history(store, bad_id):
         with pytest.raises(ValueError):
             operation()
     assert not store.runs()
+    if store.durable:
+        with pytest.raises(FileNotFoundError):
+            store.get(dated_id("missing"))
+        assert not store.directory.exists()
 
 
 def test_conflicting_ids_have_distinct_file_details(tmp_path):
