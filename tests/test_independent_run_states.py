@@ -592,13 +592,14 @@ def test_refresh_respects_publication_evidence_and_file_ownership(tmp_path, monk
     run._claim_observation()
     try:
         with monkeypatch.context() as patch:
-            patch.setattr(RunStore, "get", lambda *_: pytest.fail("Native update must use its own transactional read"))
-            assert run.refresh() == RunState.FINISHED
-        assert run.file_state == (RunFileState.DISCOVERING if publication is False else RunFileState.WAITING)
+            for method in ("get", "observation_lock"):
+                patch.setattr(RunStore, method, lambda *_: pytest.fail("Owned refresh needs only a native update"))
+            run.refresh()
+        assert (run.state, run.file_state) == (RunState.FINISHED, RunFileState.DISCOVERING if publication is False else RunFileState.WAITING)
     finally:
         run.close()
-    assert run.refresh() == RunState.FINISHED
-    assert run.file_state == (RunFileState.WAITING if publication is True else RunFileState.DONE)
+    run.refresh()
+    assert (run.state, run.file_state) == (RunState.FINISHED, RunFileState.WAITING if publication is True else RunFileState.DONE)
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Direct status requires a verifiable process identity")

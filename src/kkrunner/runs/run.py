@@ -536,8 +536,12 @@ class Run:
 
     def refresh(self):
         """Observe native facts and settle confirmed local files without invoking the processor."""
-        record = self._record
-        if record.store is not None:
+        with self._lock:
+            record = self._record
+            historical = record.store is not None and self._release_files is None
+            if not historical and record.store is not None and not record.native_status_queryable:
+                record = self._record = resolve_record(record, record.store)
+        if historical:
             refreshed, = run_observation.refresh_records((record,))
             # A local observation may have committed newer facts during the query.
             with self._lock:
@@ -846,14 +850,14 @@ class Run:
     def _publish_observation(self, status, before, *, collect=False):
         """Publish facts; only an idle handle may settle files here."""
         with self._lock:
-            if self._release_files is None and self.record.store is not None:
+            idle = self._release_files is None
+            if idle and self.record.store is not None:
                 self._commit_record(run_observation.apply_file_observation, status=status, before=before, collect=collect)
-            else:
-                if status is not None:
-                    self._commit_record(RunRecord.update_native, status, before=before,
-                                        recover_unobserved=self._release_files is None)
-                if self._release_files is None:
-                    run_observation.apply_file_observation(self._record, collect=collect, publish=self._set_file_state)
+                return
+            if status is not None:
+                self._commit_record(RunRecord.update_native, status, before=before, recover_unobserved=idle)
+            if idle and self._record.file_completion_pending:
+                run_observation.finish_observed_files(self._record, collect=collect, publish=self._set_file_state)
 
     def cancel(self):
         """Cancel synchronously, sharing the result of a concurrent request."""
