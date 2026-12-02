@@ -247,7 +247,7 @@ class RunRecord:
         return self.update_native(ExecutionStatus(
             RunState.SUBMITTING if self.submission_recovery_pending and backend_id is None else RunState.UNKNOWN,
             return_code=None if status is None else status.return_code,
-            message=message if status is None else status.message or "Observation ended without terminal backend status",
+            message=message if status is None else status.message or message or "Observation ended without terminal backend status",
             file_error=None if status is None else status.file_error,
         ), before=before, backend_id=backend_id)
 
