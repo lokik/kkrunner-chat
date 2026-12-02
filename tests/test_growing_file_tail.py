@@ -327,34 +327,29 @@ async def test_named_replay_preserves_native_facts_and_failed_delivery_cursor(tm
     assert sink.getvalue() == (b"output" if mode == "retry" else b"")
 
 
+@pytest.mark.parametrize("invalid, offset, output, message", [
+    ("control", 0, False, "requires a control channel"),
+    ("command", 0, False, "Unknown observation control command"),
+    *(("offset", offset, output, "Invalid out output offset")
+      for offset, output in ((-1, False), (True, True), (1.5, False), ("0", True))),
+])
 @async_test
-async def test_completion_command_is_only_valid_for_client_owned_observation():
-    with pytest.raises(ValueError, match="requires a control channel"):
-        await controlled_named_files(False, emit_to(None, None), output=False)
-    control = asyncio.StreamReader()
-    control.feed_data(b"complete\n")
-    native = asyncio.get_running_loop().create_future()
-    with pytest.raises(ValueError, match="Unknown observation control command"):
-        await asyncio.wait_for(controlled_named_files(
-            native, emit_to(None, None), output=False, control=control, poll_interval=.02,
-        ), 2)
-    assert native.cancelled()
-
-
-@pytest.mark.parametrize("offset, output", [(-1, False), (True, True), (1.5, False), ("0", True)])
-def test_named_observation_rejects_invalid_cursor_before_native_wait(tmp_path, offset, output):
-
-    async def completion():
+async def test_invalid_named_observation_does_not_start_or_leak_native_wait(tmp_path, invalid, offset, output, message):
+    async def unexpected():
         pytest.fail("An invalid cursor must not start native observation")
 
-    async def check():
-        with pytest.raises(ValueError, match="Invalid out output offset"):
-            await controlled_named_files(
-                completion(), emit_to(io.BytesIO(), None), stdout_path=tmp_path / "output",
-                stdout_offset=offset, output=output,
-            )
-
-    asyncio.run(check())
+    control = None if invalid == "control" else asyncio.StreamReader()
+    native = asyncio.get_running_loop().create_future() if invalid == "command" else None
+    if native is not None:
+        control.feed_data(b"complete\n")
+    with pytest.raises(ValueError, match=message):
+        await asyncio.wait_for(controlled_named_files(
+            False if invalid == "control" else native if native is not None else unexpected(),
+            emit_to(io.BytesIO(), None), stdout_path=tmp_path / "output",
+            stdout_offset=offset, output=output, control=control, poll_interval=.02,
+        ), 2)
+    if native is not None:
+        assert native.cancelled()
 
 
 def test_close_output_sources_retires_all_distinct_handles_after_error():

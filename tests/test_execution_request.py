@@ -409,21 +409,6 @@ def test_cleanup_freezes_inputs_but_protects_current_cache(tmp_path):
     assert not excluded(str(late_input))
 
 
-@pytest.mark.parametrize("argv, mpi_argv, error", [
-    (None, None, ValueError), ((), None, ValueError), (("",), None, ValueError),
-    (("true",), (), ValueError), (("true",), ("",), ValueError),
-    ((b"program",), None, TypeError), (("program",), (b"mpi",), TypeError),
-])
-def test_execution_spec_requires_nonempty_string_commands(tmp_path, argv, mpi_argv, error):
-    with pytest.raises(error):
-        ExecutionSpec.from_declarations(argv, mpi_argv=mpi_argv, directory=tmp_path)
-
-
-def test_execution_spec_rejects_untyped_mapping():
-    with pytest.raises(TypeError, match="mapping"):
-        ExecutionSpec.from_declarations(("true",),mapping={"local_root": "/local"})
-
-
 def test_file_path_uses_names_without_flushing(tmp_path, monkeypatch):
     from kkrunner.files.paths import file_path
 
@@ -445,18 +430,25 @@ def test_file_path_uses_names_without_flushing(tmp_path, monkeypatch):
         file_path(object(), tmp_path, required=True)
 
 
-@pytest.mark.parametrize("role, value, message", [
-    ("input_file", io.BytesIO(), "named file"),
-    ("input_file", object(), "named file"),
-    ("input_file", 1, "named file"),
-    *((role, value, "named file") for role in ("input_files", "output_files", "cache_files")
-      for value in (object(), 1)),
-    *((role, FileSpec("*.dat", kind="pattern"), "named file role")
-      for role in ("input_file", "stdin", "output_file", "error_file")),
-    *((role, FileSpec("uncollected", collect=False), "collect=False")
-      for role in ("input_files", "cache_files", "output_file", "error_file")),
+@pytest.mark.parametrize("argv, options, error, message", [
+    *((argv, {"mpi_argv": mpi}, error, None) for argv, mpi, error in (
+        (None, None, ValueError), ((), None, ValueError), (("",), None, ValueError),
+        (("true",), (), ValueError), (("true",), ("",), ValueError),
+        ((b"program",), None, TypeError), (("program",), (b"mpi",), TypeError),
+    )),
+    (("true",), {"mapping": {"local_root": "/local"}}, TypeError, "mapping"),
+    *((("true",), {role: (value,) if role.endswith("files") else value}, ValueError, message)
+      for role, value, message in (
+        ("input_file", io.BytesIO(), "named file"), ("input_file", object(), "named file"),
+        ("input_file", 1, "named file"),
+        *((role, value, "named file") for role in ("input_files", "output_files", "cache_files")
+          for value in (object(), 1)),
+        *((role, FileSpec("*.dat", kind="pattern"), "named file role")
+          for role in ("input_file", "stdin", "output_file", "error_file")),
+        *((role, FileSpec("uncollected", collect=False), "collect=False")
+          for role in ("input_files", "cache_files", "output_file", "error_file")),
+    )),
 ])
-def test_invalid_file_declarations(tmp_path, role, value, message):
-    with pytest.raises(ValueError, match=message):
-        ExecutionSpec.from_declarations(("true",), directory=tmp_path,
-            **{role: (value,) if role.endswith("files") else value})
+def test_invalid_execution_declarations(tmp_path, argv, options, error, message):
+    with pytest.raises(error, match=message):
+        ExecutionSpec.from_declarations(argv, directory=tmp_path, **options)
