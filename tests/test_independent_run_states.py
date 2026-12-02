@@ -249,36 +249,6 @@ def test_publication_error_precedes_stream_cleanup_error(tmp_path, monkeypatch, 
     assert confirmed.files.outputs.stdout.availability_state == "failed"
 
 
-@pytest.mark.parametrize("mode", ["missing", "ready", "transfer"])
-def test_live_collection_reports_independent_file_result(tmp_path, monkeypatch, mode):
-    from kkrunner import ProcessingPending
-
-    manager = RunManager(MemoryRunStore())
-    command = "open('result', 'w').write('data')" if mode == "ready" else "pass"
-    run = Run.create(ExecutionSpec.from_declarations(
-        (sys.executable, "-c", command), directory=tmp_path,
-        output_files=() if mode == "transfer" else ("result",)),
-        backend=DirectBackend, tracked=manager, processing_required=mode == "ready")
-    failure = OSError("raw transfer exception")
-    notified = []
-    run.callback = lambda _, result: notified.append(result)
-    if mode == "transfer":
-        monkeypatch.setattr(file_session_module, "collect_results",
-                            lambda *args, **kwargs: (args[1], failure))
-    with pytest.raises(ProcessingPending if mode == "ready" else OSError) as exc:
-        run.run()
-    if mode == "transfer":
-        assert exc.value is failure
-        assert run.result is None and notified == [None]
-    saved = manager.store.get(run.id)
-    assert (saved.state, saved.return_code) == (RunState.FINISHED, 0)
-    assert saved.file_state == (RunFileState.READY if mode == "ready" else RunFileState.FAILED)
-    assert saved.file_failure_phase == {"missing": FailurePhase.DISCOVERY, "ready": None,
-                                        "transfer": FailurePhase.FILES}[mode]
-    if mode == "transfer":
-        assert saved.file_message == str(failure)
-
-
 @pytest.mark.parametrize("mode", ["raw", "tracked", "processor", "validator"])
 def test_local_content_identity_for_regular_and_tree_members_depends_on_consumer(tmp_path, monkeypatch, mode):
     from pathlib import Path

@@ -6,6 +6,7 @@ Tests do not require SSH, PSI/J, Slurm, or a background server.
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from unittest.mock import Mock
+from types import SimpleNamespace
 from kkrunner import Run
 from kkrunner.files import FileManifest
 from kkrunner.runs.model import WorkingDirectory
@@ -40,82 +41,6 @@ def _fake_run(monkeypatch, execution, *args, **kwargs):
     return job
 
 
-class _BackendExecution:
-    """One controllable backend binding; the Run owns its lifecycle."""
-
-    def __init__(self, *, submit_error=None):
-        self.submit_error = submit_error
-        self.submit_calls = 0
-        self.status_calls = 0
-        self.native_status = ExecutionStatus(RunState.NEW)
-
-    def submit(self, record, request, *, submit_only=False, follow_options=None):
-        self.submit_calls += 1
-        if self.submit_error is not None:
-            # A lost reply is not a proof of non-submission.
-            self.native_status = ExecutionStatus(RunState.UNKNOWN, message=str(self.submit_error))
-            raise self.submit_error
-        self.native_status = ExecutionStatus(RunState.QUEUED)
-        return "opaque-job", self.native_status, None
-
-    async def _observe(self, record, *, follow_options=None):
-        self.native_status = ExecutionStatus(RunState.FINISHED, return_code=0)
-        return self.native_status, {}
-
-    def status(self, backend_id):
-        self.status_calls += 1
-        return self.native_status
-
-    @live_cancel
-    async def cancel(self, record):
-        return None
-
-    def close(self):
-        return None, None, None
-
-
-@pytest.mark.parametrize("state, code", [
-    (RunState.FINISHED, 0), (RunState.CANCELLED, -15),
-])
-def test_incomplete_live_output_does_not_replace_native_result_or_files(tmp_path, monkeypatch, caplog, state, code):
-    names = ("stdout.txt", "stderr.txt", "other-result.dat")
-    spec = ExecutionSpec.from_declarations(("true",),
-        directory=tmp_path, output_file=names[0], error_file=names[1], output_files=(names[2],),
-    )
-    for name in names:
-        (tmp_path / name).write_text("authoritative output")
-    execution = _BackendExecution()
-    phase = FailurePhase.EXECUTION if state is RunState.FAILED else None
-
-    async def observe(*args, **kwargs):
-        return ExecutionStatus(state, return_code=code, failure_phase=phase), {"output_error": "FOLLOW stream truncated"}
-
-    execution._observe = observe
-    seen = []
-
-    def process(outcome):
-        assert all((tmp_path / name).read_text() == "authoritative output" for name in names)
-        seen.append(outcome)
-        return outcome
-
-    files = WorkingDirectory(str(tmp_path)), file_fixture(LocalTarget(), spec.files)
-    run = _fake_run(monkeypatch, execution, files=files, backend_id="existing", detached=True,
-                    initial_status=ExecutionStatus(RunState.RUNNING), process_result=process)
-    run.wait()
-    assert (run.state, run.record.return_code, run.record.failure_phase) == (state, code, phase)
-    assert all(entry.availability_state == "available"
-               for _, entries in run.record.files.outputs.result_groups() for entry in entries)
-    if state is RunState.CANCELLED:
-        assert not seen
-    else:
-        assert len(seen) == 1
-        assert seen[0].state == state
-        assert seen[0].return_code == code
-    if state is RunState.FINISHED:
-        assert run.exception is None
-        assert "FOLLOW stream truncated" in caplog.text
-
-
 @pytest.mark.parametrize("error_type, terminal, deferred", [
     (OSError, False, True), (OSError, True, True), (asyncio.CancelledError, False, True), (SystemExit, True, True),
     (asyncio.CancelledError, False, False), (asyncio.CancelledError, True, False),
@@ -123,19 +48,17 @@ def test_incomplete_live_output_does_not_replace_native_result_or_files(tmp_path
 def test_observation_failure_preserves_deferred_caller_interrupt(error_type, terminal, deferred, monkeypatch):
     from kkrunner.runs import run as run_module
 
-    execution = _BackendExecution()
-    execution.native_status = (ExecutionStatus(RunState.FINISHED, return_code=0)
+    native_status = (ExecutionStatus(RunState.FINISHED, return_code=0)
                                if terminal else ExecutionStatus(RunState.RUNNING, file_error="publisher disconnected"))
     initial = (ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True) if terminal else
                ExecutionStatus(RunState.RUNNING, file_error="publisher disconnected")) if not deferred else ExecutionStatus(RunState.RUNNING)
-    job = _fake_run(monkeypatch, execution, backend_id="existing", detached=True, initial_status=initial)
     error = error_type("native observation failed")
     interruption = KeyboardInterrupt("caller interrupted")
     original_wait = run_module.wait_on_client_loop
 
     async def follow(*args, **kwargs):
         if terminal and deferred:
-            job._record_native(execution.native_status)
+            job._record_native(native_status)
         raise error
 
     def wait_for_native(*args, **kwargs):
@@ -143,7 +66,8 @@ def test_observation_failure_preserves_deferred_caller_interrupt(error_type, ter
         assert interrupted is None
         return value, error, interruption
 
-    monkeypatch.setattr(execution, "_observe", follow)
+    execution = SimpleNamespace(_observe=follow, status=Mock(return_value=native_status))
+    job = _fake_run(monkeypatch, execution, backend_id="existing", detached=True, initial_status=initial)
     if deferred:
         monkeypatch.setattr(run_module, "wait_on_client_loop", wait_for_native)
         with pytest.raises(KeyboardInterrupt) as caught:
@@ -155,7 +79,7 @@ def test_observation_failure_preserves_deferred_caller_interrupt(error_type, ter
         if not terminal:
             assert job.record.file_failure_phase == FailurePhase.OUTPUT
             assert job.record.file_message == "publisher disconnected"
-    assert execution.status_calls == int(error_type is OSError and not terminal)
+    assert execution.status.call_count == int(error_type is OSError and not terminal)
     assert job.state == (RunState.FINISHED if terminal else RunState.UNKNOWN)
     assert job.record.return_code == (0 if terminal else None)
     if not terminal and deferred:
@@ -165,12 +89,25 @@ def test_observation_failure_preserves_deferred_caller_interrupt(error_type, ter
     assert job._native_scope is None
 
 
-@pytest.mark.parametrize("delivered, drained", [(0, None), (3, False), (6, True)])
-def test_named_output_replay_after_native_completion(tmp_path, delivered, drained):
+@pytest.mark.parametrize("delivered, drained, state, delivery_error", [
+    (0, None, RunState.FINISHED, False), (3, False, RunState.FINISHED, False),
+    (6, True, RunState.FINISHED, False),
+    (0, None, RunState.FINISHED, True), (0, None, RunState.CANCELLED, True),
+])
+def test_named_output_replay_after_native_completion(tmp_path, caplog, delivered, drained, state, delivery_error):
     path = tmp_path / "out"
     data = b"saved\n"
     path.write_bytes(data)
-    seen = []
+    code = -15 if state is RunState.CANCELLED else 0
+    extras = (tmp_path / "err", tmp_path / "other-result.dat")
+    for extra in extras:
+        extra.write_bytes(data)
+    seen, processed = [], []
+    def process(outcome):
+        assert all(file.read_bytes() == data for file in (path, *extras))
+        assert (outcome.state, outcome.return_code) == (state, code)
+        processed.append(outcome)
+        return outcome
 
     class Target(LocalTarget):
         async def open_call(self, operation, argument, on_output, **options):
@@ -180,7 +117,9 @@ def test_named_output_replay_after_native_completion(tmp_path, delivered, draine
             async def invoke(emit):
                 if delivered:
                     await emit("out", data[:delivered], offset=0)
-                facts = {"state": "finished", "return_code": 0}
+                facts = {"state": state.value, "return_code": code}
+                if delivery_error:
+                    facts["output_error"] = "FOLLOW stream truncated"
                 if drained is not None:
                     facts["output_drained"] = drained
                 await emit("terminal", facts)
@@ -192,15 +131,24 @@ def test_named_output_replay_after_native_completion(tmp_path, delivered, draine
                 key: value for key, value in options.items()
                 if key in ("output", "submitting", "decode")})
 
-    spec = ExecutionSpec.from_declarations(("unused",), directory=tmp_path, output_file=path)
-    record = Run.create(spec, target=Target(), backend=BackendConfig("direct")).record
+    spec = ExecutionSpec.from_declarations(("unused",), directory=tmp_path, output_file=path,
+        **(dict(error_file=extras[0], output_files=(extras[1],)) if delivery_error else {}))
+    processor = process if delivery_error else None
+    record = Run.create(spec, target=Target(), backend=BackendConfig("direct"), process_result=processor).record
     run = Run(record=replace(record, state=RunState.RUNNING,
         file_state=RunFileState.WAITING, execution=record.execution.submitted("saved")),
-        output_listener=lambda text, kind: seen.append(text))
-    assert run.wait().return_code == 0
-    assert "".join(seen) == data.decode()
-    assert run.backend_id == "saved"
-    assert run.file_state == RunFileState.DONE
+        process_result=processor,
+        output_listener=None if delivery_error else lambda text, kind: seen.append(text))
+    outcome = run.wait()
+    assert (outcome.state, outcome.return_code, run.backend_id) == (state, code, "saved")
+    assert run.record.failure_phase is None and run.exception is None
+    assert all(entry.availability_state == "available" for entry in run.record.files.outputs.entries)
+    if delivery_error:
+        assert processed == ([outcome] if state is RunState.FINISHED else [])
+        assert run.file_state == (RunFileState.POSTPROCESSED if processed else RunFileState.DONE)
+        assert "FOLLOW stream truncated" in caplog.text
+    else:
+        assert "".join(seen) == data.decode() and run.file_state == RunFileState.DONE
 
 
 @pytest.mark.parametrize("tracked, race", [
@@ -213,7 +161,6 @@ def test_delayed_native_observation_cannot_replace_newer_evidence(tmp_path, monk
     from kkrunner import RunStore, RunManager
     from kkrunner.runs.records import RunRecord
 
-    execution = _BackendExecution()
     entered, release = Event(), Event()
     old = ExecutionStatus(RunState.QUEUED)
     exit_status = ExecutionStatus(RunState.FAILED, return_code=7)
@@ -246,10 +193,8 @@ def test_delayed_native_observation_cannot_replace_newer_evidence(tmp_path, monk
         assert await asyncio.to_thread(release.wait, 5)
         return old
 
-    execution.status = status
-    execution._observe = observe
-    execution.cancel = cancel
-    run = _fake_run(monkeypatch, execution, record=record, manager=manager)
+    run = _fake_run(monkeypatch, SimpleNamespace(status=status, _observe=observe, cancel=cancel),
+                    record=record, manager=manager)
     with ThreadPoolExecutor(max_workers=1) as pool:
         if race == "late_follow_after_exit":
             future = pool.submit(run.wait)
