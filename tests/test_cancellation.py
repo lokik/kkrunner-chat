@@ -285,14 +285,15 @@ def test_queued_cancellation_uses_confirmed_submission_facts(stage, mode, monkey
 
 @pytest.mark.parametrize("observe, first_outcome, interrupted", [
     (False, "running", False), (True, "error", False),
-    (False, "cancelled", True), (False, "error", True),
+    (False, "cancelled", True), (False, "error", True), (False, "finished", False),
 ])
 def test_concurrent_cancellation_shares_result_and_allows_retry(observe, first_outcome, interrupted, monkeypatch):
     job, execution, _ = _controlled_job(already_running=True)
     entered, release, observing = Event(), Event(), Event()
     failure = OSError("connection lost")
     interruption = KeyboardInterrupt("requester interrupted")
-    status = ExecutionStatus(RunState.CANCELLED, return_code=-15)
+    status = (ExecutionStatus(RunState.FINISHED, return_code=0) if first_outcome == "finished"
+              else ExecutionStatus(RunState.CANCELLED, return_code=-15))
     original_observe = execution._observe
     original_wait = client_loop.wait_on_client_loop
 
@@ -346,17 +347,17 @@ def test_concurrent_cancellation_shares_result_and_allows_retry(observe, first_o
                     assert caught.value is failure
                 else:
                     assert caller.result(timeout=5) == (
-                        status if first_outcome == "cancelled" else ExecutionStatus(RunState.RUNNING)
+                        status if first_outcome in ("cancelled", "finished") else ExecutionStatus(RunState.RUNNING)
                     )
             assert execution.cancel_calls == 1
-            if first_outcome != "cancelled":
+            if first_outcome not in ("cancelled", "finished"):
                 assert job.state == RunState.RUNNING
                 assert job.cancel() == status
             if observation is not None:
                 observation.result(timeout=5)
-            assert (job.state, job.record.return_code) == (RunState.CANCELLED, -15)
+            assert (job.state, job.record.return_code) == (status.state, status.return_code)
             assert job.cancel() is None
-            assert execution.cancel_calls == (1 if first_outcome == "cancelled" else 2)
+            assert execution.cancel_calls == (1 if first_outcome in ("cancelled", "finished") else 2)
         finally:
             release.set()
             execution.cancelled.set()

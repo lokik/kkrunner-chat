@@ -196,7 +196,7 @@ def test_direct_ssh_validates_executable_inside_execution_stream(tmp_path, valid
         mapping=FileMapping(local_root=local, remote_root=remote),
         **({"output_file": "out", "mpi_argv": mpi_argv, "mpi": launcher}
            if parallel else {"output_files": ("result.dat",)}))
-    run = configured_run(execution_configuration(DirectBackend, target=Target()), spec)
+    run = configured_run(execution_configuration(DirectBackend, target=Target(isolated=True)), spec)
     if valid:
         assert run.run().return_code == 0
         assert (local / "out").read_text() == "parallel\n"

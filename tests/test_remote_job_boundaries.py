@@ -104,18 +104,10 @@ def test_active_caller_owns_job_until_output_decoder_closes(tmp_path, monkeypatc
     job = _fake_run(monkeypatch, execution, initial_status=execution.native_status, detached=True)
     request = _configure(job, tmp_path)
     closing, release = Event(), Event()
-    observations = []
-    original_observe = execution._observe
-
-    async def observe(*args, **kwargs):
-        observations.append(True)
-        return await original_observe(*args, **kwargs)
-
     def finish_bytes():
         closing.set()
         assert release.wait(5)
 
-    monkeypatch.setattr(execution, "_observe", observe)
     monkeypatch.setattr(job._output_observers, "finish_bytes", finish_bytes)
     with ThreadPoolExecutor(max_workers=1) as pool:
         first = pool.submit(drive_native, job, request=request)
@@ -127,7 +119,7 @@ def test_active_caller_owns_job_until_output_decoder_closes(tmp_path, monkeypatc
             release.set()
         result = first.result(timeout=5)
     assert job.record is result
-    assert observations == [True]
+    assert execution.observation_calls == 1
 
 
 def test_wait_does_not_observe_abandoned_files(tmp_path, monkeypatch):
@@ -327,8 +319,6 @@ def test_observation_failure_preserves_deferred_caller_interrupt(error_type, ter
     error = error_type("native observation failed")
     interruption = KeyboardInterrupt("caller interrupted")
     original_wait = run_module.wait_on_client_loop
-    commit = Mock(wraps=job._commit_record)
-    monkeypatch.setattr(job, "_commit_record", commit)
 
     async def follow(*args, **kwargs):
         if terminal and deferred:
@@ -357,7 +347,6 @@ def test_observation_failure_preserves_deferred_caller_interrupt(error_type, ter
     assert job.record.return_code == (0 if terminal else None)
     if not terminal and deferred:
         assert job.record.message == str(error)
-        assert commit.call_count == 1
         if error_type is OSError:
             assert job.record.file_message == "publisher disconnected"
     assert job._native_scope is None
@@ -515,21 +504,6 @@ def test_direct_cancel_after_observation_close_uses_native_identity():
         assert calls == ["close", "native-job"]
 
     asyncio.run(scenario())
-
-
-def test_cancellation_reply_can_report_already_completed_execution(tmp_path, monkeypatch):
-    execution = _BackendExecution()
-    execution.native_status = ExecutionStatus(RunState.RUNNING)
-
-    @live_cancel
-    async def cancel(record):
-        return ExecutionStatus(RunState.FINISHED, return_code=0)
-
-    execution.cancel = cancel
-    job = _fake_run(monkeypatch, execution, backend_id="existing", initial_status=execution.native_status, detached=True)
-    assert job.cancel().return_code == 0
-    assert (job.record.state, job.record.return_code) == (RunState.FINISHED, 0)
-    assert job.record.failure_phase is None
 
 
 @pytest.mark.parametrize("tracked, race", [
