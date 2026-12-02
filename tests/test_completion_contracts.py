@@ -445,6 +445,7 @@ def test_uncertain_submission_preserves_confirmed_facts_and_application_files(tm
 @pytest.mark.parametrize("operation, definite, cleanup", [
     ("submit", True, None), ("run", False, None),
     ("run", True, "binding"), ("submit", False, "stream"),
+    ("run", True, "publication"), ("submit", True, "published"),
 ])
 def test_submission_failure_preserves_acceptance_uncertainty(
     tmp_path, monkeypatch, caplog, operation, definite, cleanup,
@@ -464,18 +465,37 @@ def test_submission_failure_preserves_acceptance_uncertainty(
     output = SimpleNamespace(name=str(tmp_path / "out"), flush=lambda: None, close=close_stream)
     run, manager = _tracked_test_run(tmp_path, monkeypatch, output_file=output)
 
-    def reject(*args, **kwargs):
-        raise failure
+    submit = Mock(side_effect=failure)
 
     def close_binding():
         closed.append("binding")
         return None, KeyboardInterrupt("binding cleanup interrupted") if cleanup == "binding" else None
 
-    monkeypatch.setattr(run, "_submit_native", reject)
+    monkeypatch.setattr(run, "_submit_native", submit)
     monkeypatch.setattr(run, "_close_call", close_binding)
+    if cleanup in ("publication", "published"):
+        update_native = RunRecord.update_native
+        attempts = []
+
+        def interrupted(record, status, **facts):
+            assert status.state is RunState.FAILED
+            assert status.failure_phase is FailurePhase.SUBMISSION
+            attempts.append(status)
+            if len(attempts) == 1:
+                if cleanup == "published":
+                    assert update_native(record, status, **facts).state is RunState.FAILED
+                raise KeyboardInterrupt("interrupted rejection publication")
+            return update_native(record, status, **facts)
+
+        monkeypatch.setattr(RunRecord, "update_native", interrupted)
+
     with pytest.raises(type(failure)) as caught:
         getattr(run, operation)()
     assert caught.value is failure
+    submit.assert_called_once()
+    assert run._native_scope is None
+    if cleanup in ("publication", "published"):
+        assert len(attempts) == 2 and attempts[0] is attempts[1]
     assert closed.count("stream") == closed.count("binding") == 1
     if cleanup == "stream":
         assert "cleanup also failed" in caplog.text
@@ -495,52 +515,6 @@ def test_submission_failure_preserves_acceptance_uncertainty(
         assert saved.is_active
         assert saved.files.outputs.stdout.availability_state == "pending"
     assert saved.message == str(failure)
-    owner = manager.store.observation_lock(saved)
-    assert owner.acquire(blocking=False)
-    owner.release()
-
-
-@pytest.mark.parametrize("operation, committed", [("run", False), ("submit", True)])
-def test_interrupted_rejection_publication_settles_without_resubmitting(
-    tmp_path, monkeypatch, operation, committed,
-):
-    from kkrunner.runs.base import FailurePhase, SubmissionNotStarted
-    from kkrunner.runs.records import RunRecord
-
-    run, manager = _tracked_test_run(tmp_path, monkeypatch, output_file="out")
-    failure = SubmissionNotStarted("confirmed submission rejection")
-    submit = Mock(side_effect=failure)
-    monkeypatch.setattr(run, "_submit_native", submit)
-    update_native = RunRecord.update_native
-    attempts = []
-
-    def interrupted(record, status, **facts):
-        assert status.state is RunState.FAILED
-        assert status.failure_phase is FailurePhase.SUBMISSION
-        attempts.append(status)
-        if len(attempts) == 1:
-            if committed:
-                saved = update_native(record, status, **facts)
-                assert saved.state is RunState.FAILED
-            raise KeyboardInterrupt("interrupted rejection publication")
-        return update_native(record, status, **facts)
-
-    monkeypatch.setattr(RunRecord, "update_native", interrupted)
-    with pytest.raises(SubmissionNotStarted) as caught:
-        getattr(run, operation)()
-    assert caught.value is failure
-    submit.assert_called_once()
-    assert len(attempts) == 2 and attempts[0] is attempts[1]
-    saved = manager.store.get(run.id)
-    assert saved == run.record
-    assert saved.state is RunState.FAILED
-    assert saved.failure_phase is FailurePhase.SUBMISSION
-    assert saved.message == str(failure)
-    assert saved.execution.backend_id is None
-    assert saved.file_state is RunFileState.DONE
-    assert saved.files.outputs.stdout.availability_state == "skipped"
-    assert not saved.is_active
-    assert run._native_scope is None
     owner = manager.store.observation_lock(saved)
     assert owner.acquire(blocking=False)
     owner.release()

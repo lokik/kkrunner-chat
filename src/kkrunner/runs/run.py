@@ -363,8 +363,7 @@ class Run:
             if not self._record.execution.target.is_local:
                 # Remote producers never borrow client output handles.
                 closing, handles = handles, ()
-                if closing:
-                    _close_distinct(closing)
+                _close_distinct(closing)
             if validate_inputs is not None:
                 validate_inputs(self._record.files)
 
@@ -384,12 +383,12 @@ class Run:
             )
             if submit_only:
                 closing, handles = handles, ()
-                if closing:
-                    _close_distinct(closing)
+                _close_distinct(closing)
                 self._release_observation()
         except BaseException as exc:
             if submit_only or not accepted:
-                if self._finish_failed_submission(exc, handles=handles):
+                self._finish_failed_submission(exc, handles=handles)
+                if self._exception is not exc:
                     raise self._exception from exc
                 raise
             error = exc
@@ -445,12 +444,10 @@ class Run:
         """Settle a rejected, cancelled or uncertain submission without notifying completion."""
         self._spec = None
         record = self._record
-        submitted = (record.state != RunState.NEW
-                     and not (record.state == RunState.CANCELLED
-                              and record.execution.backend_id is None))
-        definitely_absent = isinstance(exc, SubmissionNotStarted) or not submitted
-        cancelled = definitely_absent and record.state == RunState.CANCELLED
-        self._exception = asyncio.CancelledError("Run was cancelled before submission") if cancelled else exc
+        definitely_absent = (isinstance(exc, SubmissionNotStarted) or record.state == RunState.NEW
+                             or (record.state == RunState.CANCELLED and record.execution.backend_id is None))
+        self._exception = (asyncio.CancelledError("Run was cancelled before submission")
+                           if definitely_absent and record.state == RunState.CANCELLED else exc)
         try:
             try:
                 _close_distinct(handles)
@@ -464,7 +461,6 @@ class Run:
             # Otherwise retain the files needed by a possibly live producer.
         finally:
             self._release_observation()
-        return cancelled
 
     def _claim_observation(self):
         with self._lock:
