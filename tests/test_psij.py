@@ -358,6 +358,7 @@ def test_psij_operations_share_validated_native_attachment(monkeypatch, operatio
 
 
 @pytest.mark.parametrize("initial, code, message, expected, diagnostic", [
+    ("prepare_error", None, None, None, None), ("submit_error", None, None, None, None),
     ("NEW", None, "native message", RunState.UNKNOWN, None),
     ("FUTURE_STATE", 7, "native message", RunState.UNKNOWN, None),
     (None, None, None, RunState.UNKNOWN, None),
@@ -389,9 +390,21 @@ def test_submit_preserves_native_identity_and_initial_status(monkeypatch, tmp_pa
             super().submit(job)
             job.status = None if initial is None else NativeStatus(initial, code, message)
 
-    executor = Executor()
+    error = OSError("scheduler reply lost" if initial == "submit_error" else "cannot prepare output")
+    executor = Executor(error=error if initial == "submit_error" else None)
     monkeypatch.setattr(operations, "_create_executor", lambda options: (PSIJ, executor))
-    identity, status = confirm_submission(PsijBackend.submit(request_at(tmp_path, spec=spec)))
+    request = request_at(tmp_path, spec=spec)
+    if initial in ("prepare_error", "submit_error"):
+        if initial == "prepare_error":
+            def fail(request):
+                raise error
+            monkeypatch.setattr(operations, "prepare_outputs", fail)
+        with pytest.raises(SubmissionNotStarted if initial == "prepare_error" else OSError, match=str(error)) as caught:
+            PsijBackend.submit(request)
+        assert isinstance(caught.value, SubmissionNotStarted) is (initial == "prepare_error")
+        assert len(executor.submitted) == int(initial == "submit_error")
+        return
+    identity, status = confirm_submission(PsijBackend.submit(request))
     native, = executor.submitted
     assert decode_psij_handle(identity)["native_id"] == "123"
     assert native.callback is None
@@ -406,19 +419,3 @@ def test_submit_preserves_native_identity_and_initial_status(monkeypatch, tmp_pa
         assert diagnostic in status.message
     else:
         assert status.message == message
-
-
-@pytest.mark.parametrize("stage", ["prepare", "submit"])
-def test_psij_submission_certainty_changes_at_native_boundary(monkeypatch, tmp_path, stage):
-    error = OSError("scheduler reply lost" if stage == "submit" else "cannot prepare output")
-    executor = NativeExecutor(error=error if stage == "submit" else None)
-    monkeypatch.setattr(operations, "_create_executor", lambda options: (PSIJ, executor))
-    if stage == "prepare":
-        def fail(request):
-            raise error
-        monkeypatch.setattr(operations, "prepare_outputs", fail)
-    with pytest.raises(SubmissionNotStarted if stage == "prepare" else OSError, match=str(error)) as caught:
-        PsijBackend.submit(request_at(tmp_path))
-    assert isinstance(caught.value, SubmissionNotStarted) is (stage == "prepare")
-    assert len(executor.submitted) == int(stage == "submit")
-
