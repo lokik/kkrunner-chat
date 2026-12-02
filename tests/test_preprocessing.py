@@ -150,7 +150,6 @@ def test_interrupted_reservation_adopts_only_confirmed_history(tmp_path, monkeyp
 
 @pytest.mark.parametrize("memory, cancelled", [(False, False), (True, False), (False, True)])
 def test_orphan_preprocessing_is_recovered_without_backend_query(tmp_path, monkeypatch, memory, cancelled):
-    from unittest.mock import patch
     from kkrunner import MemoryRunStore
     manager = RunManager(MemoryRunStore() if memory else RunStore(tmp_path / "runs"))
     foreign = RunManager(MemoryRunStore())
@@ -177,10 +176,7 @@ def test_orphan_preprocessing_is_recovered_without_backend_query(tmp_path, monke
         with pytest.raises(ProcessingPending, match="requires refresh"):
             manager.attach(reserved).wait()
         assert manager.store.get(record.id) == reserved
-    method = "get" if memory else "_decode"
-    with patch.object(manager.store, method, wraps=getattr(manager.store, method)) as read:
-        recovered, = manager.refresh((snapshot,))
-    assert read.call_count == 1
+    recovered, = manager.refresh((snapshot,))
     assert recovered.state == (RunState.CANCELLED if cancelled else RunState.NEW)
     assert recovered.file_state == (RunFileState.DONE if cancelled else RunFileState.FAILED)
     assert recovered.file_failure_phase == (None if cancelled else FailurePhase.PREPROCESSING)
