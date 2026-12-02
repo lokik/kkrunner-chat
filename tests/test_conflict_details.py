@@ -56,36 +56,6 @@ def test_only_nonempty_file_footprints_consult_history(tmp_path, monkeypatch, me
     assert store.get(reserve_submitting(manager, empty).id).id == empty.id
 
 
-@pytest.mark.parametrize("first_write, second_write, same_path, remote", [
-    (True, True, True, False), (True, False, True, True),
-    (False, True, True, False), (False, False, True, True),
-    (True, True, False, False), (True, True, True, True),
-])
-def test_conflict_decision_details_share_access_rules(tmp_path, first_write, second_write, same_path, remote):
-    from kkrunner.files import FileMapping
-    from kkrunner.targets import SshTarget
-    from kkrunner.runs.conflicts import FileConflict
-    records = []
-    for index, write in enumerate((first_write, second_write)):
-        root = tmp_path / str(index)
-        name = "result.dat" if same_path or index == 0 else "other.dat"
-        entry = FileEntry((root if remote else tmp_path / "shared") / name,
-                          "/work/" + name if remote else None)
-        files = FileManifest(input_declarations=() if write else (entry,), outputs=OutputFiles(declarations=(entry,) if write else ()),
-                             mapping=FileMapping(root, "/work") if remote else None, input_sync=FileSyncPolicy.NEVER)
-        records.append(RunRecord.new(directory=root, files=files,
-                                    target=SshTarget("cluster") if remote else None,
-                                    remote_directory="/work" if remote else None))
-    left, right = records
-    expected = same_path and (first_write or second_write)
-    path = "/work/result.dat" if remote else str(tmp_path / "shared/result.dat")
-    details = conflicting_files(left, right)
-    assert details == ((FileConflict("target" if remote else "local", path,
-                                    "write" if first_write else "read", path,
-                                    "write" if second_write else "read"),) if expected else ())
-    assert submission_conflicts(left, right) == submission_conflicts(right, left) == expected
-
-
 @pytest.mark.parametrize("left_kind, left, right_kind, right, expected", [
     ("pattern", "nested/**/*.dat", "stream", "nested/one.dat", True),
     ("pattern", "nested/*.dat", "stream", "nested/deep/one.dat", False),

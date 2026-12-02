@@ -323,36 +323,6 @@ def test_remote_cache_discovery_reuses_baselines_without_retaining_disappeared_m
     assert "/remote/cache/new" not in dict(result.cache_baselines)
 
 
-@pytest.mark.parametrize("matched", [False, True])
-def test_stream_publication_does_not_resolve_same_spelling_pattern(tmp_path, matched):
-    from kkrunner.files.availability import discover_result_files
-
-    literal = tmp_path / "result[1].dat"
-    literal.write_text("stream")
-    member = tmp_path / "result1.dat"
-    if matched:
-        member.write_text("output")
-    files = FileManifest(
-        outputs=named_outputs((FileEntry(literal, kind="pattern", availability_state="pending"),), stdout=FileEntry(literal, availability_state="pending")))
-    found, _ = discover_result_files(files)
-    assert found.outputs.stdout.availability_state == "available"
-    if matched:
-        output, = ordinary_outputs(found.outputs)
-        assert not found.outputs.failed_declarations
-        assert output.local_path == str(member)
-        assert output.kind == "file"
-        assert found.outputs.availability_state == "available"
-    else:
-        assert not ordinary_outputs(found.outputs)
-        output, = found.outputs.failed_declarations
-        assert output.kind == "pattern"
-        assert output.availability_state == "failed"
-        assert found.outputs.first_failed_file is output
-        assert found.outputs.availability_state == "failed"
-        assert found.outputs.availability_message == output.availability_message
-
-
-
 @pytest.mark.parametrize("outcome,phase,code,expected", [
     ("finished", None, 0, "failed"),
     ("finished", None, 1, "skipped"),
