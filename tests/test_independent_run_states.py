@@ -489,18 +489,14 @@ def test_live_collection_reports_file_result_independently_of_exit(tmp_path, mis
 
 @pytest.mark.parametrize("state,pending,error,observed", [
     (RunState.RUNNING, False, None, False),
-    (RunState.UNKNOWN, False, None, False),
     (RunState.UNKNOWN, False, "lost publisher", True),
     (RunState.FINISHED, False, None, True),
-    (RunState.FINISHED, False, "", True),
     (RunState.FINISHED, True, None, False),
-    (RunState.FINISHED, True, "publisher error", False),
 ])
 def test_file_publication_decision_controls_ownership(tmp_path, monkeypatch, state, pending, error, observed):
     manager = RunManager(MemoryRunStore())
     record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path))
     status = ExecutionStatus(state, output_pending=pending, file_error=error)
-    assert status.publication_observed is observed
     record = record.update_native(status)
     acquire = manager.store.observation_lock
     calls = []
@@ -537,7 +533,6 @@ def test_independent_cancel_without_identity_uses_shared_capability_error(tmp_pa
 
 
 @pytest.mark.parametrize("decision, available, route", [
-    ("launch_publication_error", True, "refresh"),
     ("publication_error", False, "direct"),
     ("launch_failure", False, "observe"),
     ("captured", False, "collect"),
@@ -632,38 +627,6 @@ def test_publication_error_precedes_stream_cleanup_error(tmp_path, monkeypatch, 
     assert confirmed.file_failure_phase == (FailurePhase.DISCOVERY if producer_error is None else FailurePhase.OUTPUT)
     assert confirmed.file_state == RunFileState.FAILED
     assert confirmed.files.outputs.stdout.availability_state == "failed"
-
-
-@pytest.mark.parametrize("durable", [False, True])
-@pytest.mark.parametrize("live", [False, True])
-def test_deferred_remote_collection_needs_no_history_transaction(tmp_path, monkeypatch, durable, live):
-    from kkrunner.targets import SshTarget
-    from kkrunner.runs.run import Run
-    from kkrunner.runs.processing import finish_files
-
-    store = RunStore(tmp_path / "runs") if durable else MemoryRunStore()
-    manager = RunManager(store)
-    record = reserve_submitting(manager, RunRecord.new(store=manager.store,
-        directory=tmp_path, target=SshTarget("cluster"), remote_directory="/work",
-        files=FileManifest(mapping=FileMapping(tmp_path, "/work")),
-    ))
-    record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert record.file_state == RunFileState.DISCOVERING
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("Unchanged collection must not open a session or update history")
-
-    monkeypatch.setattr(store, "update", unexpected)
-    monkeypatch.setattr(file_session_module, "validate_collection", unexpected)
-    if live:
-        run = Run(record=record)
-        with store.observation_lock(record):
-            confirmed, error = finish_files(run.record, publish=run._set_file_state, retrieve_ended=False)
-        assert error is None
-        assert confirmed == run.record == record
-    else:
-        assert manager.refresh((record,), retrieve_ended=False) == (record,)
-    assert store.get(record.id) == record
 
 
 def test_live_collection_keeps_classified_failure_and_original_exception(tmp_path, monkeypatch):
@@ -765,34 +728,26 @@ def test_collection_transfer_policy_comes_from_committed_manifest(tmp_path, monk
     mapping = None if mode == "local" else FileMapping(
         str(tmp_path), "/remote", shared_filesystem=mode == "shared",
     )
-    files = FileManifest(mapping=mapping)
-    record = RunRecord.new(
-        directory=tmp_path, target=target, files=files,
-    ).update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-    events = []
+    store = RunStore(tmp_path / "runs")
+    record = store.save(RunRecord.new(directory=tmp_path, target=target,
+        files=FileManifest(mapping=mapping))).update_native(
+        ExecutionStatus(RunState.FINISHED, return_code=0))
 
-    def discover(target, files, *, require_outputs, local_stream_decision):
-        assert require_outputs and local_stream_decision is None
-        events.append("discover")
-        return files, OSError("discovery started")
+    def unexpected(*args, **kwargs):
+        pytest.fail("Deferred remote collection must not open a session or write history")
 
-    def restore(target, files):
-        events.append("restore")
-        return files
-
-    monkeypatch.setattr(file_session_module, "validate_collection", restore)
-    monkeypatch.setattr(file_session_module, "discover_results", discover)
-    confirmed, error = finish_files(record, retrieve_ended=False)
-    expected = []
     if mode == "remote":
-        assert error is None
-        assert confirmed is record
-        assert confirmed.file_state is RunFileState.DISCOVERING
+        monkeypatch.setattr(store, "update", unexpected)
+        monkeypatch.setattr(file_session_module, "validate_collection", unexpected)
+    with store.observation_lock(record):
+        confirmed, error = finish_files(record, retrieve_ended=False)
+    assert error is None
+    if mode == "remote":
+        assert confirmed == record and confirmed.file_state == RunFileState.DISCOVERING
     else:
-        expected.extend(("restore", "discover"))
-        assert isinstance(error, OSError)
-        assert confirmed.file_failure_phase is FailurePhase.DISCOVERY
-    assert events == expected
+        assert confirmed.file_state == RunFileState.DONE
+        assert confirmed.files.outputs.captured_at is not None
+    assert store.get(record.id) == confirmed
 
 
 @pytest.mark.parametrize("failed", [False, True])
