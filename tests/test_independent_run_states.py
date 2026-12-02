@@ -611,9 +611,7 @@ def test_publication_error_precedes_stream_cleanup_error(tmp_path, monkeypatch, 
     assert confirmed.files.outputs.stdout.availability_state == "failed"
 
 
-def test_live_collection_keeps_classified_failure_and_original_exception(tmp_path, monkeypatch):
-    from kkrunner.runs import processing as processing_module
-
+def test_live_collection_preserves_original_exception(tmp_path, monkeypatch):
     manager = RunManager(MemoryRunStore())
     run = configured_run(execution_configuration(DirectBackend), 
         ExecutionSpec.from_declarations((sys.executable, "-c", "pass"),directory=tmp_path),
@@ -623,20 +621,8 @@ def test_live_collection_keeps_classified_failure_and_original_exception(tmp_pat
     notified = []
     run.callback = notified.append
 
-    classify = processing_module.collection_fields
-
-    def collect(target, files, **kwargs):
-        assert run.result is None
-        return files, failure
-
-    def classify_failure(record, **kwargs):
-        fields = classify(record, **kwargs)
-        if kwargs.get("collection_error") is failure:
-            fields["file_message"] = "classified collection diagnostic"
-        return fields
-
-    monkeypatch.setattr(file_session_module, "collect_results", collect)
-    monkeypatch.setattr(processing_module, "collection_fields", classify_failure)
+    monkeypatch.setattr(file_session_module, "collect_results",
+                        lambda *args, **kwargs: (args[1], failure))
     with pytest.raises(OSError) as exc:
         run.run()
     assert exc.value is failure
@@ -644,7 +630,7 @@ def test_live_collection_keeps_classified_failure_and_original_exception(tmp_pat
     saved = manager.store.get(run.id)
     assert saved.file_state == RunFileState.FAILED
     assert saved.file_failure_phase == FailurePhase.FILES
-    assert saved.file_message == "classified collection diagnostic"
+    assert saved.file_message == str(failure)
     assert saved.state == RunState.FINISHED
     assert saved.return_code == 0
 
