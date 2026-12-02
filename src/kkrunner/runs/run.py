@@ -695,7 +695,7 @@ class Run:
                 except BaseException as exc:
                     failure = exc
             if reply is None or call is not None and reply[0].output_pending is None:
-                retired, close_interrupt = self._close_native()
+                retired, close_interrupt = self._close_native() if call is not None else (None, None)
                 queried = self.record
                 if retired is not None and queried.execution.backend_id is not None:
                     reply = retired
