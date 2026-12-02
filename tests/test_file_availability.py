@@ -141,17 +141,15 @@ def test_input_stat_error_does_not_authorize_output_cleanup(tmp_path, monkeypatc
 
 @pytest.mark.parametrize("kind, required, excluded, expected", [
     ("pattern", True, False, "failed"), ("pattern", False, False, "skipped"),
-    ("pattern", True, "input", "skipped"), ("pattern", True, "uncollected", "skipped"),
-    ("pattern", True, "aliases", "skipped"),
+    ("pattern", True, "protected", "skipped"),
     ("tree", True, False, "failed"),
 ])
 def test_local_pattern_without_collectable_members(tmp_path, monkeypatch, required, excluded, expected, kind):
     pattern = str(tmp_path / ("result-*.dat" if kind == "pattern" else "tree"))
     path = tmp_path / "result-input.dat"
+    caches, inputs, uncollected = (), (), ()
     if excluded:
         path.write_bytes(b"input")
-    caches = ()
-    if excluded == "aliases":
         source, cache = tmp_path / "source", tmp_path / "cache"
         path.rename(source)
         path.symlink_to(source)
@@ -162,10 +160,14 @@ def test_local_pattern_without_collectable_members(tmp_path, monkeypatch, requir
         outside.write_bytes(b"cache")
         link.symlink_to(outside)
         caches = (FileEntry(cache), FileEntry(tmp_path / "result-cache-link*.dat", kind="pattern"))
+        exact_input, scratch = tmp_path / "result-primary.dat", tmp_path / "result-scratch.dat"
+        for member in (exact_input, scratch):
+            member.write_bytes(b"protected")
+        inputs, uncollected = (FileEntry(source), FileEntry(exact_input)), (FileEntry(scratch),)
     manifest = FileManifest(
-        input_declarations=(FileEntry(source),) if excluded == "aliases" else (FileEntry(path),) if excluded == "input" else (),
+        input_declarations=inputs,
         outputs=OutputFiles(declarations=(FileEntry(pattern, kind=kind, optional=not required, availability_state="pending"),),
-                            uncollected=(FileEntry(path),) if excluded == "uncollected" else (), caches=caches))
+                            uncollected=uncollected, caches=caches))
     found, _ = discover_result_files(manifest)
     assert (found.outputs.declarations is None) and not ordinary_outputs(found.outputs)
     if expected == "failed":
@@ -186,7 +188,7 @@ def test_local_pattern_without_collectable_members(tmp_path, monkeypatch, requir
         assert not found.outputs.failed_declarations
     if excluded:
         assert path.read_bytes() == b"input"
-    if excluded == "aliases":
+        assert exact_input.read_bytes() == scratch.read_bytes() == b"protected"
         from kkrunner.files.snapshots import matching_file
         assert matching_file(found, path) is None
         assert matching_file(found, tmp_path / "result-cache.dat") is None

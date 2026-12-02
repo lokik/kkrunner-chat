@@ -235,41 +235,50 @@ def test_remote_cache_detects_mtime_and_replacement(tmp_path, transfer_log, dire
             direction != "output" and name != names[0])
 
 
-@pytest.mark.parametrize("initial", [None, "different length"])
-def test_missing_output_policy_preserves_copy_appearing_during_observation(tmp_path, initial, transfer_log):
+@pytest.mark.parametrize("role, initial", [("input", None), ("output", None), ("output", "different length")])
+def test_missing_policy_never_overwrites_a_late_destination(tmp_path, role, initial, transfer_log):
     from kkrunner.files import FileEntry, FileManifest
 
     local, remote = paired_directories(tmp_path)
-    artifact, source = local / "result.dat", remote / "result.dat"
-    source.write_text("remote")
+    local_file, remote_file = local / "result.dat", remote / "result.dat"
+    source, destination = (local_file, remote_file) if role == "input" else (remote_file, local_file)
+    source.write_text("source")
     if initial is not None:
-        artifact.write_text(initial)
+        destination.write_text(initial)
     observed = []
 
-    class Observed(_OperationLoopbackTransport):
+    class Target(_OperationLoopbackTransport):
         def call(self, operation, *args, **kwargs):
             result = super().call(operation, *args, **kwargs)
-            if operation.function is _query_files and str(source) in args[0]:
+            if operation.function is _query_files and str(remote_file) in args[0]:
                 observed.append(kwargs.get("digest", False))
                 if len(observed) == 1:
-                    artifact.write_text("local!")
+                    destination.write_text("another producer")
             return result
 
-    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(artifact, source),)),
-        mapping=FileMapping(local, remote), output_sync=FileSyncPolicy.MISSING)
-    session = file_fixture(Observed(), files)
-    status = ExecutionStatus(RunState.FINISHED, return_code=0)
-    if initial is None:
-        with pytest.raises(FileExistsError):
-            discover_and_collect(session, status, sync=False)
+    if role == "input":
+        spec = ExecutionSpec.from_declarations(("unused",), directory=local,
+            input_files=(local_file.name,), **_launch(local, remote, input_files=FileSyncPolicy.MISSING))
+        _, session = mapped_file_session(_executor(Target()), spec)
+        with pytest.raises(FileExistsError, match="exist"):
+            file_session_module.prepare_submission(session.record, spec=spec, sync=False)
+        assert list(remote.iterdir()) == [destination]
     else:
-        discover_and_collect(session, status, sync=False)
-    assert observed == [False if initial is None else {str(source): len(initial)}]
-    assert artifact.read_text() == "local!"
-    assert any(destination == artifact for _, destination in transfer_log.downloads) == (initial is None)
-    entry, = ordinary_outputs(session.files.outputs)
-    assert entry.availability_state == ("failed" if initial is None else "skipped")
-    assert entry.version is None
+        files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_file, remote_file),)),
+            mapping=FileMapping(local, remote), output_sync=FileSyncPolicy.MISSING)
+        session = file_fixture(Target(), files)
+        status = ExecutionStatus(RunState.FINISHED, return_code=0)
+        if initial is None:
+            with pytest.raises(FileExistsError):
+                discover_and_collect(session, status, sync=False)
+        else:
+            discover_and_collect(session, status, sync=False)
+        assert observed == [False if initial is None else {str(remote_file): len(initial)}]
+        assert any(path == destination for _, path in transfer_log.downloads) == (initial is None)
+        entry, = ordinary_outputs(session.files.outputs)
+        assert entry.availability_state == ("failed" if initial is None else "skipped")
+        assert entry.version is None
+    assert destination.read_text() == "another producer"
 
 
 @pytest.mark.parametrize("role", ("input", "output"))
@@ -458,27 +467,6 @@ def test_output_directory_members_have_individual_versions(tmp_path, transfer_lo
     assert (local / "tree/extra").read_bytes() == b"preserve"
     assert not (local / "tree/changed-later").exists()
     assert transfer_log.downloads == [(remote / "tree/changed", local / "tree/changed")]
-
-
-def test_missing_input_policy_rejects_late_destination(tmp_path):
-    local, remote = paired_directories(tmp_path)
-    source, destination = local / "input", remote / "input"
-    source.write_text("local")
-
-    class Target(_OperationLoopbackTransport):
-        def call(self, operation, *args, **kwargs):
-            result = super().call(operation, *args, **kwargs)
-            if operation.function is _query_files and str(destination) in args[0]:
-                destination.write_text("another producer")
-            return result
-
-    spec = ExecutionSpec.from_declarations(("unused",), directory=local,
-        input_files=("input",), **_launch(local, remote, input_files=FileSyncPolicy.MISSING))
-    _, session = mapped_file_session(_executor(Target()), spec)
-    with pytest.raises(FileExistsError, match="exist"):
-        file_session_module.prepare_submission(session.record, spec=spec, sync=False)
-    assert destination.read_text() == "another producer"
-    assert list(remote.iterdir()) == [destination]
 
 
 def test_outstanding_input_digests_and_cache_baselines_share_one_observation(tmp_path, monkeypatch):
