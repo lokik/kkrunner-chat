@@ -678,61 +678,6 @@ async def test_exited_process_with_open_output_pipe_reports_native_exit_and_pend
         await asyncio.wait_for(task, 5)
 
 
-def test_supervisor_releases_its_input_handle_after_spawn(tmp_path, monkeypatch, _spec):
-    import builtins
-
-    source = tmp_path / "input"
-    source.write_bytes(b"input payload")
-    opened = []
-    released = None
-    original_open = builtins.open
-
-    class InputHandle:
-        def __init__(self, path, mode):
-            self.file = original_open(path, mode)
-
-        def fileno(self):
-            return self.file.fileno()
-
-        def close(self):
-            self.file.close()
-            released.set()
-
-    def open_input(path, mode):
-        handle = InputHandle(path, mode)
-        opened.append(handle)
-        return handle
-
-    monkeypatch.setattr(remote_process_worker, "open", open_input, raising=False)
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
-
-    async def check():
-        nonlocal released
-        released = asyncio.Event()
-        release = tmp_path / "release"
-        rd, wr = submission_pair()
-        spec = _spec(tmp_path, wr, detached=True, argv=[
-            sys.executable, "-c",
-            "from pathlib import Path; import sys, time\n"
-            "while not Path('release').exists(): time.sleep(.01)\n"
-            "sys.stdout.buffer.write(sys.stdin.buffer.read())",
-        ])
-        spec["stdin"] = str(source)
-        task = asyncio.create_task(remote_process_worker._run(spec))
-        try:
-            with socket.socket(fileno=rd) as pipe:
-                assert (await asyncio.to_thread(_read_submission, pipe))["remote_id"] == _remote_id(spec)
-            await asyncio.wait_for(released.wait(), 2)
-            assert not task.done()
-            assert len(opened) == 1 and opened[0].file.closed
-        finally:
-            release.touch()
-            assert await asyncio.wait_for(task, 5) == 0
-        assert (tmp_path / "stdout").read_bytes() == b"input payload"
-
-    asyncio.run(check())
-
-
 @async_test
 async def test_interrupted_output_drain_does_not_publish_terminal_receipt(tmp_path, monkeypatch, _spec):
     reported = []

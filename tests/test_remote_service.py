@@ -244,8 +244,8 @@ def test_failed_initial_receipt_cannot_leave_calculation_running(tmp_path, monke
     assert not marker.exists()
 
 
-@pytest.mark.parametrize("launch_failure, close_error", [(False, OSError), (True, OSError), (False, RuntimeError)])
-def test_supervisor_stdin_close_failure_preserves_terminal_receipt(tmp_path, monkeypatch, launch_failure, close_error):
+@pytest.mark.parametrize("launch_failure, close_error", [(False, OSError), (True, OSError), (False, RuntimeError), (False, None)])
+def test_supervisor_stdin_ownership_and_close_failure_preserve_terminal_receipt(tmp_path, monkeypatch, launch_failure, close_error):
     from builtins import open as builtin_open
 
     source = tmp_path / "input"
@@ -262,7 +262,9 @@ def test_supervisor_stdin_close_failure_preserves_terminal_receipt(tmp_path, mon
 
         def close(self):
             self.stream.close()
-            raise close_error("stdin close failed")
+            if close_error is not None:
+                raise close_error("stdin close failed")
+            (tmp_path / "input-closed").touch()
 
     spawn = remote_process_worker.start_piped_process
 
@@ -277,9 +279,12 @@ def test_supervisor_stdin_close_failure_preserves_terminal_receipt(tmp_path, mon
     monkeypatch.setattr(remote_process_worker, "start_piped_process", start)
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
     reader, writer = submission_pair()
-    spec = dict(directory=str(tmp_path), stdin=str(source), channels={"out": None, "err": None},
+    spec = dict(directory=str(tmp_path), stdin=str(source), channels={"out": str(tmp_path / "stdout") if close_error is None else None, "err": None},
         receipt_id="d" * 32, initial_follower_fd=writer, initial_output=False, detached=True,
-        argv=[sys.executable, "-c", "import time; time.sleep(30)" if close_error is RuntimeError else "pass"])
+        argv=[sys.executable, "-c", "import time; time.sleep(30)" if close_error is RuntimeError else
+              "from pathlib import Path; import sys, time\n"
+              "while not Path('input-closed').exists(): time.sleep(.01)\n"
+              "sys.stdout.buffer.write(sys.stdin.buffer.read())" if close_error is None else "pass"])
     try:
         code = asyncio.run(asyncio.wait_for(remote_process_worker._run(spec), 5))
     finally:
@@ -287,7 +292,7 @@ def test_supervisor_stdin_close_failure_preserves_terminal_receipt(tmp_path, mon
             reply = process_operations._read_submission(pipe)
     saved = remote_mailbox.read_receipt(spec["receipt_id"])
     receipt = saved["status"]
-    assert reply["remote_id"] == saved["remote_id"] and opened[0].closed
+    assert reply["remote_id"] == saved["remote_id"] and len(opened) == 1 and opened[0].closed
     assert receipt["return_code"] == code
     if launch_failure:
         assert receipt["state"] == "failed" and code == 127
@@ -302,6 +307,9 @@ def test_supervisor_stdin_close_failure_preserves_terminal_receipt(tmp_path, mon
         assert receipt["failure_phase"] is receipt["error"] is None
     if close_error is OSError:
         assert "stdin close failed" in receipt["file_error"]
+    elif close_error is None:
+        assert "file_error" not in receipt
+        assert (tmp_path / "stdout").read_bytes() == b"input"
 
 
 @pytest.mark.parametrize("failure_point", ("socketpair", "popen", "json"))
