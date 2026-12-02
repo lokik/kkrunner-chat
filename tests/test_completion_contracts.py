@@ -165,7 +165,7 @@ def test_cancelled_ready_record_finishes_without_processor(tmp_path, monkeypatch
 
     monkeypatch.setattr(run, "_execute_native", unexpected)
     from kkrunner.runs import run as run_module
-    monkeypatch.setattr(run_module, "acknowledge_receipts", unexpected)
+    monkeypatch.setattr(run_module, "acknowledge_receipt", unexpected)
     assert run.wait().state == RunState.CANCELLED
 
     assert run.exception is None
@@ -266,7 +266,10 @@ def test_unexpected_completion_failure_retains_captured_files(tmp_path, monkeypa
         tracked=manager, process_result=(lambda outcome: outcome) if processing else None,
     )
     from kkrunner.runs import processing as processing_module, run as run_module
-    monkeypatch.setattr(processing_module if processing else run_module, "captured_outcome", fail)
+    if processing:
+        monkeypatch.setattr(processing_module, "read_captured_result", fail)
+    else:
+        monkeypatch.setattr(run_module, "captured_outcome", fail)
 
     with pytest.raises(OSError, match="completion interrupted") as caught:
         run.run()
@@ -1203,7 +1206,7 @@ def test_settlement_resolves_unconfirmed_publication_before_release(tmp_path, mo
         owner.release()
         notified.append(result)
 
-    monkeypatch.setattr(run_module, "acknowledge_receipts", acknowledge)
+    monkeypatch.setattr(run_module, "acknowledge_receipt", acknowledge)
     run.callback = notify
     run._finish(error=observation_failure if observe_error else None)
 
@@ -1218,11 +1221,11 @@ def test_settlement_resolves_unconfirmed_publication_before_release(tmp_path, mo
 @pytest.mark.parametrize("terminal", [False, True])
 @pytest.mark.parametrize("observation_fails", [False, True])
 def test_file_completion_closes_streams_before_pending_or_incomplete_result(
-    tmp_path, terminal, observation_fails,
+    tmp_path, monkeypatch, terminal, observation_fails,
 ):
     from kkrunner.runs.base import ExecutionSpec
     from types import SimpleNamespace
-    from kkrunner.runs.files import receipt_ready_to_acknowledge
+    from kkrunner.runs.files import acknowledge_receipt
 
     run = configured_run(execution_configuration(), ExecutionSpec.from_declarations(("true",),directory=tmp_path))
     original = OSError("observation failed")
@@ -1247,7 +1250,10 @@ def test_file_completion_closes_streams_before_pending_or_incomplete_result(
     assert run.record.is_active
     assert run.record.file_failure_phase is None
     assert run.record.file_message is None
-    assert not receipt_ready_to_acknowledge(run.record)
+    with monkeypatch.context() as patch:
+        patch.setattr("kkrunner.client.backend_execution.acknowledge_native",
+                      lambda *_: pytest.fail("Unconfirmed publication cannot be acknowledged"))
+        assert not acknowledge_receipt(run.record)
     if terminal:
         assert run.record.files.outputs.captured_at is None
         run._record_native(ExecutionStatus(RunState.FINISHED, return_code=0))
@@ -1341,7 +1347,7 @@ def test_unconfirmed_ownership_release_prevents_receipt_ack(tmp_path, monkeypatc
     # A release failure is different from a completed release followed by an
     # ACK failure. A receipt must not be sent while ownership is uncertain.
     monkeypatch.setattr(run, "_release_observation", fail_release)
-    monkeypatch.setattr(run_module, "acknowledge_receipts",
+    monkeypatch.setattr(run_module, "acknowledge_receipt",
                         lambda *a, **k: pytest.fail("Ownership release was not confirmed"))
     notified = []
     run.callback = lambda result: notified.append((result, run.result, run.exception))

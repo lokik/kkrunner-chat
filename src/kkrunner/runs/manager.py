@@ -10,7 +10,7 @@ from threading import Lock
 
 from kkrunner.files.paths import file_references
 from kkrunner.files.transport import requires_file_transfer
-from kkrunner.execution import FailurePhase, RunFileState, RunState
+from kkrunner.execution import RunFileState, RunState
 from kkrunner.runs.conflicts import (
     FileReservation, conflicting_runs, filesystem_namespace,
 )
@@ -212,30 +212,16 @@ class RunManager:
         with self._scoped_reservation(scope, owner=owner):
             yield
 
-    def _reactivate_file_reservation(self, record, file_state, *, files=None):
+    def _reactivate_file_reservation(self, record, file_state):
         """Check the new phase's footprint and publish it under the same reservation locks."""
         with self._reservation_transaction(record.store) as check:
             def update(latest):
-                candidate = latest._with_files(file_state=file_state, files=files)
+                candidate = latest._with_files(file_state=file_state)
                 if candidate.is_active:
                     check(candidate)
                 return candidate
 
             return record.update(update)
-
-    def _reopen_download_owned(self, current):
-        """Restore the reservation under the existing file ownership lock."""
-        if current.file_failure_phase == FailurePhase.DISCOVERY:
-            raise ValueError("Result discovery failed; there is no download plan to retry")
-        if (current.file_state != RunFileState.FAILED
-                or current.file_failure_phase != FailurePhase.DOWNLOAD
-                or not current.state.is_terminal
-                or current.files.outputs.captured_at is not None):
-            raise ValueError("Only failed downloads of ended jobs can be retried")
-        # File ownership keeps the manifest stable while reserving.
-        return self._reactivate_file_reservation(
-            current, RunFileState.COLLECTING, files=current.files.with_outputs(current.files.outputs.publish_results(retry_failed=True)),
-        )
 
     def collect_files(self, run):
         """Finish confirmed output collection, including an explicit download retry.
@@ -248,11 +234,11 @@ class RunManager:
             if not current.file_completion_pending:
                 if current.file_state in (RunFileState.READY, RunFileState.DONE, RunFileState.POSTPROCESSED):
                     return current
-                if not current.state.is_terminal or not current.execution.target.available:
-                    raise ValueError("File collection requires a confirmed exit and an available target")
                 if current.file_state != RunFileState.FAILED:
+                    if not current.state.is_terminal or not current.execution.target.available:
+                        raise ValueError("File collection requires a confirmed exit and an available target")
                     raise ValueError("Backend output has not been confirmed ready for collection")
-                current = self._reopen_download_owned(current)
+                current = self._reactivate_file_reservation(current, RunFileState.COLLECTING)
             current = run_observation.finish_observed_files(current, ownership, retrieve_ended=True)
             if current.file_state.is_finalizing and not current.execution.target.available:
                 raise ValueError("File collection requires a confirmed exit and an available target")

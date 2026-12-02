@@ -350,7 +350,7 @@ def test_cancel_records_native_facts_without_collecting_files(tmp_path, monkeypa
     monkeypatch.setattr(type(target), "call", cancel)
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unexpected)
     monkeypatch.setattr(file_session_module, "validate_collection", unexpected)
-    monkeypatch.setattr("kkrunner.runs.files.acknowledge_receipts", unexpected)
+    monkeypatch.setattr("kkrunner.client.backend_execution.acknowledge_native", unexpected)
     if history:
         monkeypatch.setattr("kkrunner.support.client_loop._client_loop", unexpected)
         attempt = lambda: manager.cancel(stale if owner == "history_disk" else record.id)
@@ -584,7 +584,7 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
     elif route == "refresh":
         confirmed, = manager.refresh((record,))
     elif route == "observe":
-        monkeypatch.setattr("kkrunner.runs.files.acknowledge_receipts", unexpected)
+        monkeypatch.setattr("kkrunner.client.backend_execution.acknowledge_native", unexpected)
         confirmed = run_observation.apply_file_observation(record)
     elif decision == "pending":
         with pytest.raises(ValueError, match="available target"):

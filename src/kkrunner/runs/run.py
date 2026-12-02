@@ -251,8 +251,7 @@ class Run:
                 )
                 if record.file_state.is_finalizing:
                     receipt = confirmed
-            if (confirmed.state.is_terminal and file_error is None
-                    and confirmed.file_state == RunFileState.READY
+            if (file_error is None and confirmed.file_state == RunFileState.READY
                     and self._process_result is not None):
                 claimed = self._set_file_state(RunFileState.POSTPROCESSING)
                 confirmed, result, file_error = complete_processing(
