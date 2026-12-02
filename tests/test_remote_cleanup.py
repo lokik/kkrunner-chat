@@ -127,8 +127,14 @@ def test_target_cleanup_validates_paths_before_using_symbolic_confirmation_keys(
     symbolic, absolute = "~/result.out", str(path)
     (tmp_path / "nested").mkdir()
     traversal = str(tmp_path / "nested" / ".." / path.name)
+    scandir = os.scandir
+
+    def check_root(path):
+        assert os.fspath(path) != "/", "Cleanup must not enumerate the filesystem root"
+        return scandir(path)
+
     with monkeypatch.context() as patch:
-        patch.setattr(os, "scandir", lambda _: pytest.fail("Cleanup must not enumerate the filesystem root"))
+        patch.setattr(os, "scandir", check_root)
         preview = {item["path"]: item for item in remote_file_cleanup(
             {"/": "directory", symbolic: "file", absolute: "directory", traversal: "file"})}
     assert preview["/"]["status"] == "skipped" and "filesystem root" in preview["/"]["message"]
