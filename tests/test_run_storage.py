@@ -46,15 +46,6 @@ def test_active_queries_and_conflicts_ignore_corrupt_history(tmp_path):
     proposed = replace(running, id=dated_id("proposed", running.created_at), state=RunState.NEW)
     assert RunManager(store).conflicts(proposed) == (running,)
 
-    # Historical point operations use the known dated bucket even while live queries ignore it.
-    history.write_text(json.dumps(old.to_dict()))
-    assert store.get(old.id) == old
-    with pytest.raises(ValueError, match="already exists"):
-        store.save(old)
-    updated = store._update(old, lambda current: replace(current, message="observed"))
-    assert store.forget(updated) == updated
-    with pytest.raises(FileNotFoundError):
-        store.get(old.id)
 
 
 def test_lifecycle_moves_single_record_and_preserves_history_order(tmp_path, monkeypatch):

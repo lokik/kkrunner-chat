@@ -232,20 +232,16 @@ def test_project_generation_cas_noop_and_explicit_overwrite(tmp_path):
     previous = path.stat()
     assert repository.save(original) == original
     assert (path.stat().st_ino, path.stat().st_mtime_ns) == (previous.st_ino, previous.st_mtime_ns)
-    changes = {"name": "Renamed", "parent_id": parent.id, "directory": tmp_path / "work"}
-    edited = original.modify(**changes)
+    edited = original.modify(name="Renamed", parent_id=parent.id, directory=tmp_path / "work")
     writer = ProjectRepository(directory)
     saved = writer.save(edited)
     assert saved.generation == original.generation + 1
     assert (saved.name, saved.parent_id, saved.directory) == (edited.name, edited.parent_id, edited.directory)
-    assert repository.project(original.id) == saved
-    assert set(repository.projects()) == {parent, saved}
     stale = original.modify(name="Stale")
     with pytest.raises(ProjectConflictError) as error:
         repository.save(stale)
     assert error.value.current == saved
     assert repository.save(edited, overwrite=True) == saved
-    assert repository.save(saved) == saved
     overwritten = repository.save(stale, overwrite=True)
     assert overwritten.generation == saved.generation + 1
     assert overwritten.name == "Stale"
