@@ -152,8 +152,13 @@ def recover_observation(execution, failure):
                     and status.state.is_terminal and not status.output_pending)
 
 
-def follow_saved_execution(execution, on_output, *, follow_options):
-    """Read-only observation of a saved execution; never publish history."""
+def follow_saved_execution(execution, on_output, *, from_start=False, stdout_path=None, stderr_path=None):
+    """Read-only observation of a native identity; never publish history."""
+    follow_options = dict(
+        stdout_path=stdout_path, stderr_path=stderr_path,
+        stdout_offset=0 if from_start and stdout_path is not None else None,
+        stderr_offset=0 if from_start and stderr_path is not None else None,
+    )
     lost = False
     try:
         status, delivery = run_on_client_loop_sync(follow_native, execution, on_output,

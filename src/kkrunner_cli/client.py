@@ -42,30 +42,23 @@ def _direct(args):
     from kkrunner.backends import backend_for_handle
     from kkrunner.backends.config import BackendConfig
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
-    from kkrunner.support.client_loop import run_on_client_loop_sync
+    from kkrunner.client.backend_execution import cancel_native, follow_saved_execution, status_executions
+    from kkrunner.backends.support.messages import status_reply
     from kkrunner.targets import LocalTarget, SshTarget
-    from kkrunner.targets.contracts import Operation
 
     backend = backend_for_handle(args.remote_id)
     target = SshTarget(args.host, options=args.ssh_option) if args.host else LocalTarget()
     execution = ExecutionMetadata(target, WorkingDirectory("."), args.remote_id,
                                   backend=BackendConfig(backend.name))
-    if args.action == "status":
-        from kkrunner.backends.support.messages import status_reply
-        from kkrunner.client.backend_execution import status_executions
-        status, = status_executions(execution)
-        return status_reply(status.state, status.return_code, failure_phase=status.failure_phase,
-                            error=status.message, output_pending=status.output_pending,
-                            file_error=status.file_error)
-    if args.action == "cancel":
-        return target.call(Operation.for_backend(backend, "cancel"), args.remote_id)
-    offset = 0 if args.from_start else None
-    from kkrunner.client.backend_execution import follow_native
-    return run_on_client_loop_sync(
-        follow_native, execution, _emit_output, subscription=None,
-        stdout_offset=offset, stderr_offset=offset,
-        stdout_path=args.stdout_path, stderr_path=args.stderr_path,
-    )
+    if args.action == "follow":
+        return follow_saved_execution(
+            execution, _emit_output, from_start=args.from_start,
+            stdout_path=args.stdout_path, stderr_path=args.stderr_path,
+        )
+    status = cancel_native(execution) if args.action == "cancel" else status_executions(execution)[0]
+    return status_reply(status.state, status.return_code, failure_phase=status.failure_phase,
+                        error=status.message, output_pending=status.output_pending,
+                        file_error=status.file_error)
 
 
 def _persisted(args):
