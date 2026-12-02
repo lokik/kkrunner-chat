@@ -41,7 +41,7 @@ def plan_result_downloads(mapping, requests, version_at=None, *, overwrite=False
         previous, digest, aliases = transfers.get(destination, (remote, None, []))
         if previous != remote:
             raise ValueError(f"Different result sources map to {destination}")
-        for key in (path,) if path == destination else (path, destination):
+        for key in (path,) if aliases or path == destination else (path, destination):
             version = version_at(key) if version_at is not None else None
             if version is None or version.digest is None:
                 continue
@@ -56,14 +56,11 @@ def plan_result_downloads(mapping, requests, version_at=None, *, overwrite=False
 def download_result_files(target, transfers, *, source_directory, destination_directory,
                           overwrite, mark, digest=True, best_effort=False):
     """Execute a canonical retrieval plan and publish results to its aliases."""
-    if not transfers:
-        return
-    received, members = {}, []
+    received = {}
     error = batch_error = None
     try:
         for path, (remote, expected, _) in transfers.items():
             if remote is not None:
-                members.append((remote, path, expected if expected is not None else digest))
                 continue
             try:
                 if (directory_entry_path(path) != path or expected is None
@@ -72,9 +69,10 @@ def download_result_files(target, transfers, *, source_directory, destination_di
                 received[path] = FileVersion.capture(path, expected=FileVersion(None, expected))
             except (OSError, ValueError) as exc:
                 received[path] = str(exc)
-        if members:
+        if len(received) < len(transfers):
             transport.get_files(
-                target, members,
+                target, ((remote, path, expected if expected is not None else digest)
+                         for path, (remote, expected, _) in transfers.items() if remote is not None),
                 source_directory=source_directory, destination_directory=destination_directory,
                 results=received, overwrite=overwrite, best_effort=best_effort,
             )
@@ -83,10 +81,8 @@ def download_result_files(target, transfers, *, source_directory, destination_di
             raise
         batch_error = str(exc)
     finally:
-        if batch_error is not None:
-            for destination in transfers:
-                received.setdefault(destination, batch_error)
-        for destination, result in received.items():
+        for destination in received if batch_error is None else transfers:
+            result = received.get(destination, batch_error)
             version = result if isinstance(result, FileVersion) else None
             state, message = ("available", None) if version is not None else ("failed", result)
             for path in transfers[destination][2]:
