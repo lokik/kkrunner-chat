@@ -3,16 +3,14 @@ from tests._helpers import execution_configuration, configured_run
 from kkrunner.client.backend_execution import status_executions
 
 from kkrunner.backends.contracts import decode_reply
-from tests._helpers import native_run
 from dataclasses import replace
 import sys
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
-from kkrunner import RunFileState
+from kkrunner import Run, RunFileState
 from kkrunner.backends import SupervisedBackend
 from kkrunner.targets import SshTarget
 from kkrunner.files import FileMapping, FileManifest
@@ -32,28 +30,6 @@ def loopback_ssh(monkeypatch):
 
 def _executor(*, backend=SupervisedBackend):
     return execution_configuration(backend, target=SshTarget("loopback", python_command=(sys.executable,)))
-
-
-def _launch(local_root, remote_root):
-    return FileMapping(local_root=local_root, remote_root=remote_root)
-
-
-def _record(runner):
-    return replace(runner.record, processing_required=True)
-
-
-def _processed(status, client, *, record, output_listener=None):
-
-    def process(outcome):
-        return SimpleNamespace(
-            return_code=outcome.return_code,
-            output=b"" if outcome.output_file is None else Path(outcome.output_file).read_bytes(),
-            error=b"" if outcome.error_file is None else Path(outcome.error_file).read_bytes(),
-        )
-
-
-    return native_run(client=client, record=record, process_result=process,
-                      initial_status=status, output_listener=output_listener)
 
 
 def _wait_for_state(runner, expected, timeout=5):
@@ -143,10 +119,9 @@ def test_remote_attach_replays_output_and_restores_stage_out(tmp_path, monkeypat
     )
     spec = ExecutionSpec.from_declarations((sys.executable, "-c", command),
         output_file=output_file, error_file=error_file, directory=str(workdir),
-        output_files=(generated,), mapping=_launch(local_root, remote_root),
+        output_files=(generated,), mapping=FileMapping(local_root, remote_root),
     )
     original = configured_run(_executor(), spec, tracked=False, detached=True,
-                              process_result=lambda outcome: outcome,
                               output_listener=lambda text, kind: original_ready.set() if "ready" in text else None)
     seen = []
     def receive(text, kind):
@@ -158,7 +133,7 @@ def test_remote_attach_replays_output_and_restores_stage_out(tmp_path, monkeypat
         try:
             if attach_after_exit:
                 original.submit()
-                run = _record(original)
+                run = original.record
                 release.touch()
                 deadline = time.monotonic() + 10
                 while True:
@@ -173,11 +148,11 @@ def test_remote_attach_replays_output_and_restores_stage_out(tmp_path, monkeypat
                 original_result = pool.submit(original.run)
                 assert original_ready.wait(5)
                 _wait_for_state(original, RunState.RUNNING)
-                run = _record(original)
+                run = original.record
                 status, = status_executions(run.execution)
 
             assert run.execution.backend_id is not None
-            attached = _processed(status, _executor(), record=run, output_listener=receive)
+            attached = Run(record=run.update_native(status), output_listener=receive)
             if attach_after_exit:
                 monkeypatch.setattr("kkrunner.client.backend_execution.follow_native",
                                     lambda *a, **k: pytest.fail("Confirmed exit must not re-enter native observation"))
@@ -200,8 +175,10 @@ def test_remote_attach_replays_output_and_restores_stage_out(tmp_path, monkeypat
     assert attached.backend_id == run.execution.backend_id
     assert attached.state == RunState.FINISHED and result.return_code == 0
     assert "".join(text for text, kind in seen if kind == "out") == "ready\ndone\n"
-    assert result.output == output_file.read_bytes() == b"ready\ndone\n"
-    assert result.error == error_file.read_bytes() == b""
+    assert result.output_file == str(output_file) and output_file.read_bytes() == b"ready\ndone\n"
+    assert result.error_file == str(error_file) and error_file.read_bytes() == b""
     assert generated.read_text() == "generated"
     status, = status_executions(run.execution)
     assert status.state == RunState.UNKNOWN
+
+

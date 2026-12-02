@@ -153,10 +153,13 @@ def test_lost_publisher_preserves_known_job_exit(tmp_path, monkeypatch):
     from kkrunner.execution import ExecutionStatus
 
     run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec.from_declarations((sys.executable, "-c", "pass"),directory=tmp_path),
+        ExecutionSpec.from_declarations((sys.executable, "-c", "pass"),directory=tmp_path, output_file="out"),
         tracked=False,
     )
-    job = run
+    (tmp_path / "out").write_text("previous output")
+    def unexpected(*args, **kwargs):
+        pytest.fail("A lost producer must not start file collection")
+    monkeypatch.setattr(file_session_module, "validate_collection", unexpected)
 
     def pending(execution):
         return (ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True),)
@@ -175,6 +178,10 @@ def test_lost_publisher_preserves_known_job_exit(tmp_path, monkeypatch):
     assert record.file_state == RunFileState.FAILED
     assert record.file_failure_phase == FailurePhase.OUTPUT
     assert record.file_message == "publisher lost"
+    assert record.files.outputs.stdout.availability_state == "failed"
+    assert record.files.outputs.stdout.availability_message == "publisher lost"
+    assert record.files.outputs.captured_at is None
+    assert (tmp_path / "out").read_text() == "previous output"
     run.close()
 
 
@@ -801,3 +808,40 @@ def test_collection_keeps_native_outcome_and_existing_file_diagnostics(tmp_path,
         assert ("cannot synchronize diagnostic" if route == "sync_failure" else "file observation failed") in saved.file_message
         assert saved.files.outputs.captured_at is None
     assert manager.store.get(record.id) == saved
+
+
+def test_remote_wait_without_confirmed_exit_and_refresh_do_not_download(tmp_path, monkeypatch):
+    from kkrunner import Run
+    from kkrunner.targets import SshTarget
+    from kkrunner.backends.contracts import decode_reply
+
+    path = tmp_path / "out"
+    path.write_text("previous output")
+    target = SshTarget("cluster")
+    files = FileManifest(outputs=named_outputs(stdout=FileEntry(path, "/remote/out")),
+                         mapping=FileMapping(tmp_path, "/remote"))
+    record = RunRecord.new(directory=tmp_path, remote_directory="/remote",
+        target=target, backend=execution_configuration(SupervisedBackend).backend, files=files, detached=True)
+    record = replace(record, file_state=RunFileState.WAITING).update_native(
+        ExecutionStatus(RunState.RUNNING), backend_id="native")
+    run = Run(record=record)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Unknown or deferred remote results must not start collection")
+
+    async def follow(target, operation, identity, receive, **options):
+        assert identity == "native"
+        return decode_reply({"state": "unknown", "error": "observer disconnected"})
+
+    monkeypatch.setattr(SshTarget, "follow", follow)
+    monkeypatch.setattr(file_session_module, "validate_collection", unexpected)
+    outcome = run.wait()
+    assert outcome.state == RunState.UNKNOWN and outcome.files is None
+    for status in (ExecutionStatus(RunState.RUNNING), ExecutionStatus(RunState.UNKNOWN),
+                   ExecutionStatus(RunState.FINISHED, return_code=0)):
+        monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda *a: (status,))
+        assert run.refresh() == status.state
+        assert run.record.files == files
+        assert path.read_text() == "previous output"
+    assert run.file_state == RunFileState.DISCOVERING
+    assert run.record.return_code == 0

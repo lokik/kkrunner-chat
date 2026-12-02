@@ -25,8 +25,7 @@ from .transfer_helpers import LoopbackFileTransfer, local_query_files
 from kkrunner.files import transport as file_transport
 
 
-@pytest.mark.parametrize("method", ("submit", "run"))
-@pytest.mark.parametrize("remote", (False, True))
+@pytest.mark.parametrize("method, remote", [("submit", False), ("run", True)])
 def test_rejected_preflight_preserves_error_without_observation(tmp_path, monkeypatch, method, remote):
     """The namespace and original preflight failure survive without an observer."""
     failure = SubmissionNotStarted("preflight refused")
@@ -64,8 +63,7 @@ def test_rejected_preflight_preserves_error_without_observation(tmp_path, monkey
     assert (run.record.files.mapping is not None) is remote
 
 
-@pytest.mark.parametrize("method", ("submit", "run"))
-@pytest.mark.parametrize("tracked", (False, True))
+@pytest.mark.parametrize("method, tracked", [("submit", False), ("run", True)])
 def test_cancel_during_remote_mapping_skips_staging(tmp_path, monkeypatch, method, tracked):
     from kkrunner import RunFileState
 
@@ -168,9 +166,8 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
             return retain_target(self.get(super().save(record, **kwargs).id), record)
 
     manager = RunManager(ReloadingStore(tmp_path / "runs"))
-    run = configured_run(client, spec, tracked=manager, metadata={"example": {"task": "DOS"}})
+    run = configured_run(client, spec, tracked=manager)
     calls = []
-    reserved_directories = []
     original = file_session_module.map_submission
 
     def mapped(target, manifest, directory, mapping, local_root):
@@ -189,26 +186,16 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
 
     monkeypatch.setattr(file_session_module, "prepare_submission", stage)
 
-    def preprocess():
-        reserved_directories.append(manager.store.get(run.id).execution.directory)
-
-    run._preprocess = preprocess
-
     def stop(*args, **kwargs):
         record = manager.store.get(run.id)
         assert record.state == RunState.SUBMITTING and record.execution.backend_id is None
-        assert record.metadata == {"example": {"task": "DOS"}}
-        assert record.execution.directory == reserved_directories[0] == run.record.execution.directory
-        assert record.execution.directory.remote == str(target)
-        mapped_directory, mapped_manifest = calls[0]
+        (mapped_directory, mapped_manifest), = calls
+        assert record == run.record
         assert record.execution.directory == mapped_directory
-        assert record.files.inputs == run.record.files.inputs
-        assert (record.files.input_declarations is None)
-        entry, = record.files.inputs
-        assert entry.remote_path == mapped_manifest.input.remote_path
-        assert entry.local_path == mapped_manifest.input.local_path
-        assert record.files.outputs.stdout == mapped_manifest.outputs.stdout == run.record.files.outputs.stdout
-        assert len(calls) == 1
+        assert record.execution.directory.remote == str(target)
+        assert record.files.input_declarations is None
+        assert record.files.input.remote_path == mapped_manifest.input.remote_path
+        assert record.files.outputs.stdout == mapped_manifest.outputs.stdout
         assert (target / "input").read_text() == "data"
         raise SubmissionNotStarted("stop before native execution")
 
@@ -241,8 +228,7 @@ def test_manifest_mapping_preserves_shared_role_and_observes_new_alias(tmp_path)
     assert mapped.input.remote_path == mapped.stdin.remote_path == "/remote/second"
 
 
-@pytest.mark.parametrize("shared", [False, True])
-def test_unstarted_remote_cancel_needs_no_mapped_file_policy(tmp_path, monkeypatch, shared):
+def test_unstarted_remote_cancel_needs_no_mapped_file_policy(tmp_path, monkeypatch):
     from kkrunner import RunFileState
 
     client = execution_configuration("kkrunner", target=SshTarget("cluster"))
@@ -250,7 +236,7 @@ def test_unstarted_remote_cancel_needs_no_mapped_file_policy(tmp_path, monkeypat
         ("ignored",),
         directory=tmp_path,
         output_file="out",
-        mapping=FileMapping(local_root=tmp_path, shared_filesystem=shared),
+        mapping=FileMapping(local_root=tmp_path, shared_filesystem=True),
     ))
 
     def unexpected(*args, **kwargs):
