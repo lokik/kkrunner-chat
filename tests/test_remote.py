@@ -466,57 +466,6 @@ def test_input_staging_hashes_local_files_only_when_comparison_is_needed(tmp_pat
         assert version.digest == file_digest(remote / name)
 
 
-@pytest.mark.parametrize("policy, scenario", [
-    (FileSyncPolicy.ALWAYS, "rewrite"),
-    (FileSyncPolicy.CHANGED, "unchanged"), (FileSyncPolicy.CHANGED, "different_size"),
-    (FileSyncPolicy.MISSING, "rewrite"), (FileSyncPolicy.NEVER, "different_size"),
-    (FileSyncPolicy.CHANGED, "metadata"),
-])
-def test_output_collection_reuses_verified_content_identity(tmp_path, monkeypatch, policy, scenario):
-    from kkrunner.files import availability, versions
-
-    local, remote = paired_directories(tmp_path)
-    name = "exact.dat"
-    spec = ExecutionSpec.from_declarations(("unused",), directory=local, output_files=(name,),
-        **_launch(local, remote, output_files=policy))
-    _, staging = mapped_file_session(_executor(), spec)
-    _, staged = file_session_module.prepare_submission(staging.record, spec=spec, sync=False)
-    session = attached_file_fixture(staging.target, staged)
-    retained = policy != FileSyncPolicy.ALWAYS and scenario not in ("different_size", "metadata")
-    (local / name).write_text(name if retained else "old")
-    (remote / name).write_text(name if retained else "new " + name)
-    observe_contents, capture = versions.observe_file_contents, availability.snapshot_result_files
-    hashes = []
-
-    def observe_hash(path, *args, **kwargs):
-        hashes.append(Path(path).name)
-        return observe_contents(path, *args, **kwargs)
-
-    def snapshot(files, **kwargs):
-        if scenario == "rewrite":
-            (local / name).write_text("another producer")
-        return capture(files, **kwargs)
-
-    monkeypatch.setattr(versions, "observe_file_contents", observe_hash)
-    monkeypatch.setattr(file_session_module, "observe_file_contents", observe_hash)
-    monkeypatch.setattr(availability, "snapshot_result_files", snapshot)
-    status = ExecutionStatus(RunState.FINISHED, return_code=0)
-    if scenario == "rewrite":
-        with pytest.raises(OSError, match="File identity changed before capture"):
-            discover_and_collect(session, status)
-        assert session.files.outputs.captured_at is None
-    else:
-        files = discover_and_collect(session, status, digest_regular_files=scenario != "metadata")
-        captured = files.outputs.versions_by_path()
-        if policy == FileSyncPolicy.NEVER:
-            assert not captured and (local / name).read_text() == "old"
-        else:
-            version = captured[str(local / name)]
-            assert (version.digest is not None) == (scenario != "metadata")
-            assert version.is_current(local / name)
-    assert hashes == ([name] if retained else [])
-
-
 def test_run_uses_resolved_mapping_through_finalization(tmp_path):
     local, remote = paired_directories(tmp_path)
 

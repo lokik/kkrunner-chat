@@ -47,7 +47,8 @@ def test_remote_wildcard_roles_share_one_execution_and_keep_individual_members(t
     assert not any(source == remote / "restart-base.dat" for source, _ in transfer_log.downloads)
 
 
-def test_concrete_results_share_observation_across_declarations(tmp_path, transfer_log):
+@pytest.mark.parametrize("digest", [True, False])
+def test_concrete_results_share_observation_across_declarations(tmp_path, transfer_log, digest):
     from kkrunner import RunState
     from kkrunner.execution import ExecutionStatus
     from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
@@ -86,13 +87,17 @@ def test_concrete_results_share_observation_across_declarations(tmp_path, transf
     discover_fixture(session, status)
     for name in ("part-later.dat", "tree/later.dat"):
         (remote / name).write_text("not selected")
-    result = collect_fixture(session, status, sync=False)
+    result = collect_fixture(session, sync=False, digest_regular_files=digest)
     assert calls == [tuple(str(remote / name) for name in names)]
     assert [pairs for direction, pairs, _ in transfer_log.batches if direction == "get"] == [
         tuple((remote / name, local / name) for name in names)
     ]
     assert not (local / "part-later.dat").exists()
     assert not (local / "tree/later.dat").exists()
+    versions = result.outputs.versions_by_path()
+    assert set(versions) == {str(local / name) for name in names}
+    for path, version in versions.items():
+        assert (version.digest is not None) == digest and version.is_current(path)
 
 
 def test_all_local_patterns_are_resolved_before_upload(tmp_path, transfer_log):
