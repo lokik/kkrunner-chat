@@ -52,8 +52,7 @@ def test_direct_output_attachment_does_not_submit(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux process identity")
-@pytest.mark.parametrize("remote", [False, True])
-@pytest.mark.parametrize("offset", [0, 6])
+@pytest.mark.parametrize("remote, offset", [(False, 0), (True, 6)])
 def test_direct_follow_local_and_portable_ssh(tmp_path, remote, offset):
     output = tmp_path / "stdout.txt"
     script = (

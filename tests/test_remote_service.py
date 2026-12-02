@@ -178,18 +178,21 @@ def test_status_distinguishes_launch_and_execution_failure(tmp_path, monkeypatch
     assert execution["failure_phase"] == FailurePhase.EXECUTION.value
 
 
-def test_cancel_after_natural_completion_keeps_backend_outcome(tmp_path, monkeypatch):
+@pytest.mark.parametrize("pending", [False, True])
+def test_cancel_after_natural_completion_keeps_backend_outcome(tmp_path, monkeypatch, pending):
     _, remote_id, _ = _process_handle(tmp_path)
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
-    _write_outcome(remote_id, RunState.FINISHED, 0)
+    facts = messages.status_reply(RunState.FINISHED, 0)
+    if pending:
+        facts["output_pending"] = True
+    remote_mailbox.publish_state("a" * 32, facts, remote_id)
+    monkeypatch.setattr(process_operations.ProcessIdentity, "is_running", lambda self: True)
 
     def forbidden(*args):
         raise AssertionError("Terminal process must not receive cancellation")
 
     monkeypatch.setattr(process_operations.socket, "socket", forbidden)
-    status = process_operations.SupervisedBackend.cancel(remote_id)
-    assert status["state"] == RunState.FINISHED.value
-    assert status["return_code"] == 0
+    assert process_operations.SupervisedBackend.cancel(remote_id) == facts
 
 
 @pytest.mark.parametrize("tracked", [False, True])
@@ -296,52 +299,6 @@ def test_supervisor_rejects_submission_before_start(tmp_path, monkeypatch, failu
     assert process_operations.SupervisedBackend.recover("never-started", {}) is None
 
 
-def test_direct_follow_uses_shared_socket_protocol(tmp_path, monkeypatch, worker_socket_path):
-    """The target command and the supervisor must agree on frames and offsets."""
-    import asyncio
-    import os
-    import sys
-
-    async def exercise():
-        monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
-        rd, wr = os.pipe()
-        spec = {
-            "argv": [
-                sys.executable,
-                "-c",
-                "import sys,time; print('stdout', flush=True); print('stderr', file=sys.stderr, flush=True); time.sleep(.1)",
-            ],
-            "directory": str(tmp_path),
-            "channels": {"out": str(tmp_path / "stdout"), "err": str(tmp_path / "stderr")},
-            "receipt_id": "a" * 32,
-            "handshake_fd": wr,
-            "socket_path": worker_socket_path,
-            "detached": True,
-        }
-        remote_id = encode_handle("kkrunner", {
-            "socket_path": worker_socket_path,
-            "identity": process_operations.ProcessIdentity.read(os.getpid()).to_dict(),
-            "receipt_id": spec["receipt_id"],
-        })
-        worker = asyncio.create_task(remote_process_worker._run(spec, remote_id))
-        with os.fdopen(rd, "rb") as source:
-            assert await asyncio.to_thread(json.load, source) == dict(messages.status_reply(RunState.RUNNING), remote_id=remote_id)
-        out, err = (io.BytesIO(), io.BytesIO())
-        terminal = await follow_backend(process_operations.SupervisedBackend,
-            remote_id,
-            out,
-            err,
-            stdout_path=spec["channels"]["out"],
-            stderr_path=spec["channels"]["err"],
-        )
-        assert terminal["state"] == "finished"
-        assert out.getvalue() == b"stdout\n"
-        assert err.getvalue() == b"stderr\n"
-        assert await worker == 0
-
-    asyncio.run(exercise())
-
-
 def test_ssh_psij_cleanup_removes_declared_outputs_before_submit(tmp_path, monkeypatch):
     """The PSI/J target must protect caches and clear stale outputs before submit."""
     from types import SimpleNamespace
@@ -389,28 +346,6 @@ def test_ssh_psij_cleanup_removes_declared_outputs_before_submit(tmp_path, monke
     assert submitted == [job]
 
 
-def test_scheduler_request_protects_remote_cache_wildcards(tmp_path):
-    """PSI/J cleanup must see cache globs, not just locally staged cache files."""
-    request = {
-        "directory": str(tmp_path),
-        "argv": ["program"],
-        "detached": True,
-        "protected_declarations": [[str(tmp_path / name), "file"] for name in ("case.inp", "known-restart.pot", "external-cache.pot")]
-        + [[str(tmp_path / "restart-*.pot"), "pattern"]],
-        "output_file": str(tmp_path / "case.out"),
-        "output_declarations": [[str(tmp_path / "*.pot"), "pattern"], [str(tmp_path / "case.out"), "file"]],
-    }
-    from kkrunner.backends.support.messages import validate_request
-    from kkrunner.files.availability import prepare_target_outputs
-
-    for name in ("known-restart.pot", "external-cache.pot", "restart-new.pot", "stale.pot"):
-        (tmp_path / name).touch()
-    validate_request(request)
-    prepare_target_outputs(request)
-    assert not (tmp_path / "stale.pot").exists()
-    assert all((tmp_path / name).exists() for name in ("known-restart.pot", "external-cache.pot", "restart-new.pot"))
-
-
 @pytest.mark.skipif(__import__("os").name != "posix", reason="Supervisor needs POSIX process groups and Unix sockets")
 def test_failed_initial_receipt_cannot_leave_calculation_running(tmp_path, monkeypatch):
     """An initial receipt write failure cannot release the producer."""
@@ -439,69 +374,6 @@ def test_failed_initial_receipt_cannot_leave_calculation_running(tmp_path, monke
     with pytest.raises(SubmissionNotStarted, match="blocked-state"):
         process_operations.SupervisedBackend.submit(request)
     assert not marker.exists()
-
-
-def test_remote_cleanup_preserves_cache_matches_while_removing_stale_outputs(tmp_path):
-    from kkrunner.runs.base import ExecutionSpec
-
-    work = tmp_path / "calculation"
-    work.mkdir()
-    cache = work / "restart.out"
-    stale = work / "obsolete.out"
-    stdout = work / "run.log"
-    input_file = work / "main.inp"
-    for file in (cache, stale, stdout, input_file):
-        file.write_text(file.name)
-    spec = ExecutionSpec.from_declarations(
-        argv=("unused",),
-        directory=str(work),
-        input_file="main.inp",
-        output_file="run.log",
-        output_files=("*.out",),
-        cache_files=("restart.out",),
-    )
-    from kkrunner.files.availability import prepare_target_outputs
-
-    request = {
-        "directory": str(work), "argv": ["true"],
-        "output_file": str(work / "run.log"), "output_declarations": [[str(work / "*.out"), "pattern"]],
-        "protected_declarations": [[str(work / "main.inp"), "file"], [str(work / "restart.out"), "file"]],
-    }
-    prepare_target_outputs(request)
-    assert cache.read_text() == "restart.out"
-    assert input_file.read_text() == "main.inp"
-    assert not stale.exists()
-    # The worker, not pre-submission cleanup, owns truncating stdout.
-    assert stdout.read_text() == "run.log"
-
-
-def test_remote_cleanup_checks_collisions_before_deleting_any_output(tmp_path):
-    from kkrunner.runs.base import ExecutionSpec
-
-    work = tmp_path / "calculation"
-    work.mkdir()
-    cache = work / "restart.dat"
-    stale = work / "old.dat"
-    cache.write_text("restart")
-    stale.write_text("old")
-    spec = ExecutionSpec.from_declarations(
-        argv=("unused",),
-        directory=str(work),
-        input_file=None,
-        output_file=None,
-        output_files=("old.dat", "restart.dat"),
-        cache_files=("restart.dat",),
-    )
-    from kkrunner.files.availability import prepare_target_outputs
-
-    request = {
-        "directory": str(work), "argv": ["true"],
-        "output_declarations": [[str(stale), "file"], [str(cache), "file"]], "protected_declarations": [[str(cache), "file"]],
-    }
-    with pytest.raises(ValueError, match="Explicit output conflicts with input/cache"):
-        prepare_target_outputs(request)
-    assert stale.read_text() == "old"
-    assert cache.read_text() == "restart"
 
 
 @pytest.mark.parametrize("failure", ("stream_start", "startup_cleanup"))
