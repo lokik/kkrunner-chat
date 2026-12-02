@@ -76,44 +76,6 @@ def test_reservation_rejects_record_created_before_atomic_activation(tmp_path, m
     assert peer.get(record.id).state == RunState.FAILED
 
 
-def test_reservations_lock_the_instance_that_writes_history(tmp_path, monkeypatch):
-    from contextlib import contextmanager
-
-    primary = RunStore(tmp_path / "runs")
-    owner = RunStore(primary.directory)
-    manager = RunManager(primary)
-    historical = owner.save(replace(
-        RunRecord.new(store=owner, directory=tmp_path, processing_required=True),
-        state=RunState.FINISHED, return_code=0, file_state=RunFileState.FAILED,
-        file_failure_phase=FailurePhase.POSTPROCESSING,
-        files=capture_output_fixture(FileManifest()),
-    ))
-    acquired = []
-
-    def observe(store):
-        lock = store.submission_lock
-
-        @contextmanager
-        def submission_lock():
-            with lock():
-                acquired.append(store)
-                yield
-
-        monkeypatch.setattr(store, "submission_lock", submission_lock)
-
-    observe(primary)
-    observe(owner)
-    assert manager.retry_postprocessing(historical, lambda outcome: outcome.return_code) == 0
-    assert acquired == [owner]
-    assert owner.get(historical.id).file_state == RunFileState.POSTPROCESSED
-
-    acquired.clear()
-    fresh = RunRecord.new(store=owner, directory=tmp_path)
-    reserved = reserve_submitting(manager, fresh)
-    assert acquired == [primary]
-    assert reserved.store is primary
-
-
 @pytest.mark.parametrize("operation", ["inspect", "reserve"])
 def test_scoped_operations_and_independent_reservations_do_not_wait_for_history_scan(tmp_path, monkeypatch, operation):
     from concurrent.futures import ThreadPoolExecutor

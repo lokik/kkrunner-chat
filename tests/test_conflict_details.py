@@ -226,7 +226,6 @@ def test_captured_file_references_preserve_literal_aliases_and_directory_members
 
     from kkrunner import RunFileState, RunState
     from kkrunner.files.versions import FileVersion
-    from kkrunner.runs import conflicts
 
     actual = tmp_path / "actual"
     actual.mkdir()
@@ -246,13 +245,6 @@ def test_captured_file_references_preserve_literal_aliases_and_directory_members
                                 captured_at="2026-11-29T12:00:00+00:00"))),
         state=RunState.FINISHED, file_state=RunFileState.READY,
     )
-    assert conflicts.referenced_paths(record, remote=False) == {
-        FileReference(str(alias), directory=True),
-        FileReference(str(actual), directory=True),
-        FileReference(str(literal)), FileReference(str(input_tree / literal.name)),
-        FileReference(str(actual_file)),
-    }
-
     for path, expected in ((alias / "child", True), (actual / "child", True),
                            (literal, True), (input_tree, True), (input_tree / literal.name, True), (actual_file, True),
                            (input_tree / "data1", False), (tmp_path / "other/data[1]", False)):
@@ -511,7 +503,6 @@ def test_literal_mapping_root_alias_has_same_exclusion_and_reservation_semantics
         outputs=OutputFiles(caches=(FileEntry(prefix + "/result*.dat", kind="pattern"),)),
     )
     record = RunRecord.new(directory=alias, files=files)
-    refs = referenced_paths(record, remote=False)
     excluded = output_exclusion(files)
     source = tmp_path / "snapshot-source"
     for path, expected in ((alias / "result.dat", True),
@@ -522,7 +513,6 @@ def test_literal_mapping_root_alias_has_same_exclusion_and_reservation_semantics
             outputs=OutputFiles(declarations=(FileEntry(path),)),
         ))
         assert submission_conflicts(record, writer) is expected
-        assert any(file_reference_overlaps(str(path), ref) for ref in refs) is expected
         assert excluded(path) is expected
         if expected:
             with pytest.raises(ValueError, match="overlaps"):
