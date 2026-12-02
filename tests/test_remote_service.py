@@ -128,36 +128,6 @@ def test_supervisor_rejects_submission_before_start(tmp_path, monkeypatch, failu
     assert process_operations.SupervisedBackend.recover("never-started", {}) is None
 
 
-@pytest.mark.skipif(__import__("os").name != "posix", reason="Supervisor needs POSIX process groups and Unix sockets")
-def test_failed_initial_receipt_cannot_leave_calculation_running(tmp_path, monkeypatch):
-    """An initial receipt write failure cannot release the producer."""
-    from kkrunner.backends.contracts import confirm_submission
-
-    marker = tmp_path / "must-not-run"
-    request = {
-        "submission_key": "a" * 32,
-        "backend": "kkrunner",
-        "detached": True,
-        "directory": str(tmp_path),
-        "argv": [
-            __import__("sys").executable,
-            "-c",
-            "from pathlib import Path; Path('must-not-run').write_text('bad')",
-        ],
-        "output_file": str(tmp_path / "run.out"),
-        "error_file": None,
-    }
-
-    # The supervisor publishes its own identity. A real filesystem error
-    # must reach the launcher as rejection.
-    blocked = tmp_path / "blocked-state"
-    blocked.write_text("not a directory")
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(blocked))
-    with pytest.raises(SubmissionNotStarted, match="blocked-state"):
-        confirm_submission(process_operations.SupervisedBackend.submit(request))
-    assert not marker.exists()
-
-
 @pytest.mark.parametrize("launch_failure, close_error", [
     (False, OSError), ("missing", OSError), (False, RuntimeError), (False, None),
     ("missing", None), ("unexpected", None),
@@ -243,10 +213,17 @@ def test_supervisor_stdin_ownership_and_close_failure_preserve_terminal_receipt(
 
 @pytest.mark.parametrize("failure_point, key", [
     ("socketpair", "never-launched"), ("popen", "never-launched"), ("json", "never-launched"),
-    ("attached", "never-launched"), *(("key", key) for key in ("", 42, "run\x00key")),
+    ("attached", "never-launched"), ("receipt", "never-launched"),
+    *(("key", key) for key in ("", 42, "run\x00key")),
 ])
 def test_remote_submission_failure_does_not_leave_a_worker_or_receipt(tmp_path, monkeypatch, failure_point, key):
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
+    receipt_failure = failure_point == "receipt"
+    if receipt_failure and os.name != "posix":
+        pytest.skip("Supervisor requires POSIX")
+    state = tmp_path / "state"
+    if receipt_failure:
+        state.write_text("not a directory")
+    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(state))
     created = []
     real_pair = socket.socketpair
 
@@ -266,20 +243,26 @@ def test_remote_submission_failure_does_not_leave_a_worker_or_receipt(tmp_path, 
         raise TypeError("invalid worker specification")
 
     monkeypatch.setattr(process_operations.socket, "socketpair", pair)
-    monkeypatch.setattr(process_operations.subprocess, "Popen", fail_popen)
+    if not receipt_failure:
+        monkeypatch.setattr(process_operations.subprocess, "Popen", fail_popen)
     if failure_point == "json":
         monkeypatch.setattr(process_operations, "json", SimpleNamespace(dumps=fail_json))
     output = tmp_path / "existing.out"
     output.touch()
-    error = {"attached": "requires an initial observer", "key": "Invalid submission key"}.get(failure_point)
+    error = {"attached": "requires an initial observer", "key": "Invalid submission key",
+             "receipt": str(state)}.get(failure_point)
+    from kkrunner.backends.contracts import confirm_submission
     with pytest.raises(TypeError if failure_point == "json" else SubmissionNotStarted, match=error):
-        process_operations.SupervisedBackend.submit({"argv": (sys.executable,), "directory": str(tmp_path),
-            "detached": failure_point != "attached", "submission_key": key,
-            "output_declarations": [[str(output), "file"]]})
-    if error is not None:
+        confirm_submission(process_operations.SupervisedBackend.submit({
+            "argv": (sys.executable, "-c", "from pathlib import Path; Path('must-not-run').touch()"),
+            "directory": str(tmp_path), "detached": failure_point != "attached", "submission_key": key,
+            "output_declarations": [[str(output), "file"]]}))
+    if error is not None and not receipt_failure:
         assert output.exists()
-    assert process_operations.SupervisedBackend.recover("never-launched", {}) is None
-    assert len(created) == (2 if failure_point in ("popen", "json") else 0)
+    assert not (tmp_path / "must-not-run").exists()
+    if not receipt_failure:
+        assert process_operations.SupervisedBackend.recover("never-launched", {}) is None
+    assert len(created) == (2 if failure_point in ("popen", "json", "receipt") else 0)
     for fd in created:
         with pytest.raises(OSError):
             os.fstat(fd)
