@@ -807,13 +807,17 @@ def test_exact_ssh_download_allows_explicit_cross_directory_source_alias(tmp_pat
     target = tmp_path / "actual"
     target.write_bytes(b"payload")
     source = source_dir / "alias"
+    # A confined transfer must recheck the selected member after source substitution.
+    source.write_bytes(b"original")
+    selected = source.relative_to(source_dir)
+    source.unlink()
     source.symlink_to(target)
     result = tmp_path / "result"
     transport = _LoopbackSshTransport(compression=None)
     _download_one(transport, source, result)
     assert result.read_bytes() == b"payload"
     with pytest.raises(OSError):
-        file_transport.get_files(transport, [("alias", "alias", True)], source_dir, tmp_path / "batch")
+        file_transport.get_files(transport, [(str(selected), "alias", True)], source_dir, tmp_path / "batch")
     assert not (tmp_path / "batch" / "alias").exists()
     confined = tmp_path / "confined"
     with pytest.raises(OSError):
