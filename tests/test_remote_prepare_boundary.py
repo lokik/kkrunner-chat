@@ -140,32 +140,3 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
     with pytest.raises(SubmissionNotStarted, match="stop before native"):
         run.run()
     assert manager.store.get(run.id).state is RunState.FAILED
-
-
-def test_submission_keeps_original_canonical_local_root(tmp_path, monkeypatch):
-    first, second = tmp_path / "first", tmp_path / "second"
-    first.mkdir()
-    second.mkdir()
-    root = tmp_path / "root"
-    root.symlink_to(first, target_is_directory=True)
-    spec = ExecutionSpec.from_declarations(
-        ("ignored",),
-        directory=root,
-        output_file="out",
-        mapping=FileMapping(local_root=root, remote_root="/remote"),
-    )
-    client = execution_configuration("kkrunner", target=SshTarget("cluster"))
-    run = configured_run(client, spec)
-    root.unlink()
-    root.symlink_to(second, target_is_directory=True)
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("A changed mapping must not reach remote execution or staging")
-
-    monkeypatch.setattr(SshTarget, "run", unexpected)
-    monkeypatch.setattr(run, "_submit_native", unexpected)
-    with pytest.raises(ValueError, match="outside mapped root"):
-        run.submit()
-    assert run.spec is None
-
-

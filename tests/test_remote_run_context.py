@@ -41,7 +41,8 @@ def test_mapping_resolves_target_root_once_and_preserves_lexical_namespace(tmp_p
     assert calls == [("sh", "-c", 'printf "%s" "$HOME"')] * queries
 
 
-def test_mapping_protects_root_and_preserves_internal_aliases(tmp_path):
+def test_mapping_protects_root_and_preserves_internal_aliases(tmp_path, monkeypatch):
+    from tests._helpers import configured_run, execution_configuration
     root, outside = tmp_path / "local", tmp_path / "outside"
     actual = root / "actual"
     actual.mkdir(parents=True)
@@ -66,8 +67,20 @@ def test_mapping_protects_root_and_preserves_internal_aliases(tmp_path):
 
     record = RunRecord.new(directory=root, remote_directory="/remote", target=SshTarget("cluster"),
                            files=FileManifest(mapping=mapping))
+    alias = tmp_path / "submission-root"
+    alias.symlink_to(root, target_is_directory=True)
+    spec = ExecutionSpec.from_declarations(("ignored",), directory=alias,
+        output_file="out", mapping=FileMapping(alias, "/remote"))
+    run = configured_run(execution_configuration("kkrunner", target=record.execution.target), spec)
     root.rename(tmp_path / "moved")
     root.symlink_to(outside, target_is_directory=True)
+    def unexpected(*args, **kwargs):
+        pytest.fail("Changed mapping must not reach remote execution or staging")
+    monkeypatch.setattr(SshTarget, "run", unexpected)
+    monkeypatch.setattr(run, "_submit_native", unexpected)
+    with pytest.raises(ValueError, match="outside mapped root"):
+        run.submit()
+    assert run.spec is None
     assert RunRecord.from_dict(record.to_dict()).files.mapping == mapping
     for field, value in (("local_root", str(root / ".." / root.name)), ("remote_root", "~/remote"),
                          ("remote_root", "/remote//job"), ("remote_root", "/scratch/../remote")):
