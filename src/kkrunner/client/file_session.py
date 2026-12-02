@@ -36,15 +36,15 @@ def _local_stat(path, *, regular_only=False):
     return FileFingerprint.from_stat(info) if not regular_only or stat.S_ISREG(info.st_mode) else None
 
 
-def _observe_file_pairs(target, pairs, local_info, *, digest_paths=()):
+def _observe_file_pairs(target, pairs, *, digest_paths=()):
     """Observe remote members once, using already observed local metadata.
 
     Request digests only for possible equality or independent identity consumption.
     """
     sources, digest = {}, {}
-    for local, remote in pairs:
+    for remote, info in pairs:
         sources[remote] = None
-        if (info := local_info.get(local)) is not None and stat.S_ISREG(info.mode):
+        if info is not None and stat.S_ISREG(info.mode):
             size = info.size
             digest[remote] = size if digest.get(remote, size) == size else None
     if not sources:
@@ -52,7 +52,7 @@ def _observe_file_pairs(target, pairs, local_info, *, digest_paths=()):
     for remote in digest_paths:
         if remote in sources:
             digest.setdefault(remote, None)
-    selection = (True if not local_info and len(digest) == len(sources)
+    selection = (True if len(digest) == len(sources) and all(size is None for size in digest.values())
                  else digest or False)
     return file_transport.query_target_files(target, list(sources), digest=selection)
 
@@ -101,28 +101,28 @@ def map_submission(target, files, directory, mapping, local_root):
 def _stage_regular_inputs(endpoint, manifest, plan, digests):
     """Stage resolved regular files and remove absent optional members from the plan."""
     policy = manifest.input_sync
-    uploads, candidates, local_info = [], [], {}
+    uploads, candidates = [], []
+    observe_local = cache(partial(_local_stat, regular_only=True))
     for target, entry in plan.items():
         if entry.kind != "file":
             continue
         if policy == FileSyncPolicy.ALWAYS:
-            if _local_stat(entry.local_path, regular_only=True) is not None:
+            if observe_local(entry.local_path) is not None:
                 uploads.append(target)
                 continue
             if not entry.optional:
                 raise FileNotFoundError(f"Local input file does not exist: {entry.local_path}")
-        if policy == FileSyncPolicy.CHANGED and entry.local_path not in local_info:
-            local_info[entry.local_path] = _local_stat(entry.local_path, regular_only=True)
         candidates.append(target)
 
-    observed = _observe_file_pairs(endpoint, ((plan[path].local_path, path) for path in candidates),
-                                   local_info, digest_paths=digests)
+    compare = policy == FileSyncPolicy.CHANGED
+    observed = _observe_file_pairs(endpoint, ((path, observe_local(plan[path].local_path) if compare else None)
+                                              for path in candidates), digest_paths=digests)
     for target in candidates:
         entry, remote = plan[target], observed[target]
         source = entry.local_path
-        local_exists, remote_exists, match = _compare_file_pair(source, remote, local_info.get(source))
+        local_exists, remote_exists, match = _compare_file_pair(source, remote, observe_local(source) if compare else None)
         if policy == FileSyncPolicy.MISSING and not remote_exists:
-            local_exists = _local_stat(source, regular_only=True) is not None
+            local_exists = observe_local(source) is not None
         if not local_exists and not remote_exists:
             if not entry.optional:
                 raise FileNotFoundError(f"Input file exists neither locally nor remotely: {source}")
@@ -301,7 +301,7 @@ def _collect_result_group(target, mapping, directories, transfers, *, policy, ou
                 local_info[destination] = info
 
     observed = _observe_file_pairs(
-        target, ((path, remote) for path, (remote, _, _) in transfers.items()), local_info,
+        target, ((remote, local_info.get(path)) for path, (remote, _, _) in transfers.items()),
     )
     failure = None
     for destination, (remote, expected, aliases) in tuple(transfers.items()):
