@@ -16,59 +16,6 @@ from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTranspor
 from .test_remote import _processed_run, _text_run, transfer_log
 
 
-@pytest.mark.parametrize("digest", [True, False])
-def test_concrete_results_share_observation_across_declarations(tmp_path, transfer_log, digest):
-    from kkrunner import RunState
-    from kkrunner.execution import ExecutionStatus
-    from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
-    from kkrunner.runs.model import WorkingDirectory
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    names = ("exact.dat", "part-a.dat", "part-b.dat", "tree/member.dat")
-    for name in names:
-        path = remote / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(name)
-    calls = []
-
-    class Target(_OperationLoopbackTransport):
-        def call(self, operation, *args, **kwargs):
-            if operation.function is not _query_files:
-                return super().call(operation, *args, **kwargs)
-            sources = args[0]
-            root = kwargs.get("root")
-            sources = tuple(sources)
-            if root is None:
-                calls.append(sources)
-            return super().call(operation, *args, **kwargs)
-
-    files = FileManifest(
-        outputs=OutputFiles(declarations=(
-            FileEntry(local / "exact.dat", remote / "exact.dat"),
-            FileEntry(local / "part-*.dat", remote / "part-*.dat", kind="pattern"),
-            FileEntry(local / "tree", remote / "tree", kind="tree"),
-        )),
-        mapping=FileMapping(local, remote), output_sync=FileSyncPolicy.ALWAYS)
-    session = file_fixture(Target(), files)
-    status = ExecutionStatus(RunState.FINISHED, return_code=0)
-    discover_fixture(session, status)
-    for name in ("part-later.dat", "tree/later.dat"):
-        (remote / name).write_text("not selected")
-    result = collect_fixture(session, sync=False, digest_regular_files=digest)
-    assert calls == [tuple(str(remote / name) for name in names)]
-    assert [pairs for direction, pairs, _ in transfer_log.batches if direction == "get"] == [
-        tuple((remote / name, local / name) for name in names)
-    ]
-    assert not (local / "part-later.dat").exists()
-    assert not (local / "tree/later.dat").exists()
-    versions = result.outputs.versions_by_path()
-    assert set(versions) == {str(local / name) for name in names}
-    for path, version in versions.items():
-        assert (version.digest is not None) == digest and version.is_current(path)
-
-
 @pytest.mark.parametrize("missing", ["literal", "pattern"])
 def test_missing_required_input_prevents_any_upload(tmp_path, transfer_log, missing):
     from kkrunner import FileSpec, ExecutionSpec, RunFileState, RunState

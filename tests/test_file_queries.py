@@ -230,35 +230,13 @@ def test_literal_query_observes_repeated_paths_once(tmp_path, monkeypatch, error
     assert results[str(second)]["digest"] == queries.file_digest(second)
 
 
-def test_batch_metadata_missing_types_and_nanoseconds(tmp_path):
-    regular = tmp_path / "file"
-    regular.write_bytes(b"contents")
-    os.utime(regular, ns=(1729000000123456789, 1729000000123456789))
-    alias = tmp_path / "alias"
-    alias.symlink_to(regular)
-    broken = tmp_path / "broken"
-    broken.symlink_to(tmp_path / "missing")
-    paths = [regular, tmp_path, alias, broken, tmp_path / "missing"]
-    results = queries.query_files(paths, digest=True)
-    assert list(results) == list(map(str, paths))
-    assert results[str(regular)] == {
-        "status": "ok",
-        "fingerprint": list(queries.stat_identity(regular.stat())),
-        "digest": hashlib.sha256(b"contents").hexdigest(),
-    }
-    assert results[str(regular)]["fingerprint"][3:5] == [8, regular.stat().st_mtime_ns]
-    assert stat.S_ISDIR(results[str(tmp_path)]["fingerprint"][2])
-    assert stat.S_ISREG(results[str(alias)]["fingerprint"][2])  # stat follows links
-    assert all(results[str(path)] == {"status": "missing"} for path in paths[3:])
-    assert queries.query_files([]) == {}
-
-
 @pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
 def test_query_batch_and_discovery_unusual_names(tmp_path, factory):
     names = ["a b.dat", "tab\tline\nquote'\".dat", "-option.dat", "žluťoučký.dat", "[literal]*.dat"]
     paths = [tmp_path / name for name in names]
     for path in paths:
         path.write_bytes(b"data")
+    os.utime(paths[0], ns=(1729000000123456789, 1729000000123456789))
     (tmp_path / ".hidden.dat").write_bytes(b"hidden")
     (tmp_path / "directory.dat").mkdir()
     (tmp_path / "nested").mkdir()
@@ -288,6 +266,10 @@ def test_query_batch_and_discovery_unusual_names(tmp_path, factory):
         entries = query_target_files(transport, [alias, tmp_path / "missing", paths[0], alias], digest=True)
         assert list(entries) == list(map(str, (alias, tmp_path / "missing", paths[0])))
         assert entries[str(alias)]["digest"] == regular["digest"]
+        broken = tmp_path / "broken"
+        broken.symlink_to(tmp_path / "missing")
+        assert query_target_files(transport, [broken], digest=True)[str(broken)] == {"status": "missing"}
+        assert query_target_files(transport, []) == {}
 
     check()
 

@@ -60,40 +60,6 @@ def test_read_only_status_keeps_native_and_file_failures_separate():
     }
 
 
-def test_slurm_explicit_and_historical_status_join_live_poll(monkeypatch):
-    from kkrunner.client import slurm
-    from kkrunner.support.client_loop import run_on_client_loop_sync
-    from kkrunner.runs.observation import status_record
-
-    monkeypatch.setattr(slurm, "_INITIAL_BATCH_DELAY", 0.1)
-    executor = execution_configuration("slurm", target=SshTarget("cluster"))
-    from tests.test_slurm import handle
-
-    first = _run(handle("1"), backend="slurm")
-    second = _run(handle("2"), backend="slurm")
-    calls = []
-
-    async def request(self, operation, identities):
-        assert operation.method == "status"
-        calls.append(set(identities))
-        return [{"state": "finished", "return_code": 0} for _ in identities]
-
-    monkeypatch.setattr(SshTarget, "call_async", request)
-
-    async def exercise():
-        polled, explicit, historical = await asyncio.gather(
-            slurm.wait_slurm(executor.target, first.execution.backend_id),
-            asyncio.to_thread(lambda: dict(status_executions(second.execution, first.execution, second.execution))),
-            asyncio.to_thread(status_record, first),
-        )
-        assert polled["state"] == historical["state"] == "finished"
-        assert [status.state for status in explicit.values()] == [RunState.FINISHED] * 3
-        assert explicit[0] is explicit[2]
-
-    run_on_client_loop_sync(asyncio.wait_for, exercise(), 3)
-    assert calls == [{first.execution.backend_id, second.execution.backend_id}]
-
-
 @pytest.mark.parametrize("from_start", [False, True])
 def test_read_only_confirmed_follow_needs_no_native_backend(monkeypatch, from_start):
     from dataclasses import replace

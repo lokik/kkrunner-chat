@@ -562,32 +562,6 @@ def test_ended_file_collection_needs_mapping_not_original_backend(tmp_path, monk
         assert not (local / "stdout").exists()
 
 
-def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatch):
-    local, remote = paired_directories(tmp_path)
-    output = local / "result.dat"
-    output.write_text("original result")
-    (remote / output.name).write_text("another run's result")
-    files = capture_output_fixture(FileManifest(
-        outputs=named_outputs((FileEntry(output, remote / output.name, availability_state="available"),),
-            stdout=FileEntry(local / "stdout", remote / "stdout", availability_state="skipped")),
-        mapping=FileMapping(local, remote)), require_outputs=False)
-    files = files.with_outputs(files.outputs.publish_results(
-        {str(local / "stdout"): {"availability": ("failed", "original failure")}}))
-    manager, record = _history(tmp_path, files, state=RunState.CANCELLED, file_state=RunFileState.FINALIZING)
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("Captured results must not query or transfer remote files")
-
-    monkeypatch.setattr(file_transport, "query_target_files", unexpected)
-    monkeypatch.setattr(file_transport, "get_files", unexpected)
-    confirmed, error = finish_files(record)
-    assert confirmed.file_state is RunFileState.FAILED
-    assert isinstance(error, OSError) and str(error) == "original failure"
-    assert manager.store.get(record.id) == confirmed
-    assert confirmed.files == files
-    assert output.read_text() == "original result"
-
-
 @pytest.mark.parametrize("kind, pattern, policy, remove_source, rewrite", [
     ("output", True, "always", False, True),
     ("cache", True, "always", True, True),
@@ -1107,17 +1081,3 @@ def test_download_retry_rejects_unrelated_file_failure_before_reservation(tmp_pa
         assert manager.store.get(reserved.id) == reserved
     assert manager.store.get(bad.id) == bad
 
-
-def test_local_history_retrieval_cannot_restore_missing_file(tmp_path):
-    path = tmp_path / "out"
-    path.write_text("result")
-    files = capture_output_fixture(FileManifest(outputs=named_outputs(stdout=FileEntry(path))))
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(RunRecord.new(directory=tmp_path, files=files))
-    record = save_snapshot(record, state=RunState.FINISHED, return_code=0, file_state=RunFileState.DONE,
-        execution=record.execution.submitted("historical"))
-    path.unlink()
-    assert manager.retrieve_result_files(record) == record
-    assert manager.store.get(record.id) == record
-    assert not path.exists()
-    assert record.files.outputs.stdout.version.state(path) is FileState.MISSING

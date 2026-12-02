@@ -161,22 +161,14 @@ def test_target_cleanup_keeps_symbolic_confirmation_keys(tmp_path, monkeypatch):
     path = tmp_path / "result.out"
     path.write_text("result")
     symbolic, absolute = "~/result.out", str(path)
-    preview = {item["path"]: item for item in remote_file_cleanup({symbolic: "file", absolute: "directory"})}
+    (tmp_path / "nested").mkdir()
+    traversal = str(tmp_path / "nested" / ".." / path.name)
+    preview = {item["path"]: item for item in remote_file_cleanup({symbolic: "file", absolute: "directory", traversal: "file"})}
+    assert preview[traversal]["status"] == "skipped" and "Parent traversal" in preview[traversal]["message"]
     assert preview[symbolic]["status"] == "ok" and preview[absolute]["status"] == "skipped"
     deleted, = remote_file_cleanup({symbolic: "file"}, expected={symbolic: preview[symbolic]})
     assert deleted["path"] == symbolic and deleted["status"] == "deleted"
     assert not path.exists()
-
-
-def test_target_cleanup_does_not_normalize_away_parent_traversal(tmp_path):
-    path = tmp_path / "result.out"
-    path.write_text("keep")
-    (tmp_path / "nested").mkdir()
-    declared = str(tmp_path / "nested" / ".." / "result.out")
-    preview, = remote_file_cleanup({declared: "file"})
-    assert preview["status"] == "skipped"
-    assert "Parent traversal" in preview["message"]
-    assert path.read_text() == "keep"
 
 
 def test_cleanup_refuses_filesystem_root_before_walking(monkeypatch):

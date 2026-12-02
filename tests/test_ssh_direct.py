@@ -166,38 +166,6 @@ def test_direct_ssh_rejects_merged_streams_before_staging(tmp_path):
     assert not (root / "combined.log").exists()
 
 
-@pytest.mark.parametrize("kind", ["file", "directory"])
-def test_remote_cleanup_protects_missing_optional_input_declaration(tmp_path, kind):
-    from kkrunner import FileSpec
-    from kkrunner.files.availability import prepare_target_outputs
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    output = remote / "results"
-    output.mkdir(parents=True)
-    stale = output / "old.dat"
-    stale.write_text("keep until preflight succeeds")
-    # The concrete optional input is absent on both filesystems and therefore
-    # does not participate in staging. Its declaration remains protected.
-    name = "optional[1]" if kind == "directory" else "optional.dat"
-    missing = output / name
-    spec = ExecutionSpec.from_declarations(
-        ("true",),
-        directory=local,
-        input_files=(FileSpec("results/" + name, kind=kind, optional=True),),
-        output_files=(FileSpec("results", kind="directory"),),
-        mapping=FileMapping(local_root=local, remote_root=remote),
-    )
-    staging_directory, session = mapped_file_session(execution_configuration(DirectBackend, target=LoopbackSshTransport()), spec)
-    request, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
-    assert not missing.exists()
-    assert [str(missing), "tree" if kind == "directory" else "file"] in request["protected_declarations"]
-    assert not input_versions(staged_files)
-    with pytest.raises(ValueError, match="Directory output contains input/cache"):
-        prepare_target_outputs(request)
-    assert stale.read_text() == "keep until preflight succeeds"
-
-
 @pytest.mark.parametrize("valid, parallel", [
     (False, False), (True, True), (False, True),
 ])

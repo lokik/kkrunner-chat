@@ -67,7 +67,8 @@ def test_remote_request_maps_only_selected_inputs_and_protects_declarations(tmp_
         mpi_argv=("parallel", str(tmp_path / "input.dat")),
         mpi=16, mpi_uses_stdin=False,
         directory=tmp_path, input_file="input.dat",
-        input_files=("*.dat", "absent.dat"), output_file="output.dat",
+        input_files=("*.dat", FileSpec("absent.dat", optional=True),
+                     FileSpec("absent[1]", kind="directory", optional=True)), output_file="output.dat",
         cache_files=("restart*", FileSpec("cache[1]", kind="directory")),
     )
     selected = (FileEntry(tmp_path / name, "/remote/job/" + name) for name in selection)
@@ -89,7 +90,8 @@ def test_remote_request_maps_only_selected_inputs_and_protects_declarations(tmp_
     assert request["protected_declarations"] == [
         *([ "/remote/job/" + name, "file"] for name in selection),
         *([] if selection else [["/remote/job/input.dat", "file"]]),
-        ["/remote/job/absent.dat", "file"], ["/remote/job/restart*", "pattern"],
+        ["/remote/job/absent.dat", "file"], ["/remote/job/absent[1]", "tree"],
+        ["/remote/job/restart*", "pattern"],
         ["/remote/job/cache[1]", "tree"],
     ]
     assert "input_file" not in request
