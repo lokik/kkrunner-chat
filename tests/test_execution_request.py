@@ -310,7 +310,7 @@ def test_literal_and_pattern_cleanup_and_discovery_keep_distinct_roles(tmp_path,
     options = {
         "literal": dict(output_files=(FileSpec(literal),)),
         "both": dict(output_files=(FileSpec(literal), pattern)),
-        "stdout": dict(output_file=literal, output_files=(pattern,)),
+        "stdout": dict(output_file=literal, output_files=(FileSpec(literal), pattern)),
         "input": dict(input_file=literal, output_files=(pattern,)),
     }[role]
     spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path, **options)

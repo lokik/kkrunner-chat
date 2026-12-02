@@ -1,15 +1,9 @@
 from kkrunner import ExecutionSpec, FileSpec
-from tests._helpers import named_outputs, ordinary_outputs
-
-from dataclasses import replace
-
 import pytest
 
 from kkrunner.files.manifest import (
     FileEntry,
     FileManifest,
-    FileMapping,
-    FileSyncPolicy,
 )
 
 
@@ -77,22 +71,16 @@ def test_file_and_tree_declarations_still_conflict(tmp_path, role):
         ExecutionSpec.from_declarations(("true",), directory=tmp_path, **declarations)
 
 
-def test_result_declarations_share_collision_namespace_without_conflating_globs(tmp_path):
-    from kkrunner import FileSpec
-
-    stream = tmp_path / "out[1]"
+def test_uncollected_and_cache_roles_share_namespace_without_conflating_globs(tmp_path):
     cache = tmp_path / "cache[1]"
-    plan = FileManifest.from_declarations(directory=tmp_path, output_file=stream,
-                    output_files=(FileSpec(stream), FileSpec(stream, kind="pattern"),
-                                  FileSpec(cache, collect=False)),
-                    cache_files=(FileSpec(cache, kind="pattern"),))
-    files = plan
-    assert files.outputs.stdout.local_path == str(stream)
-    assert [(entry.local_path, entry.kind) for entry in ordinary_outputs(files.outputs)] == [(str(stream), "pattern")]
+    files = FileManifest.from_declarations(
+        directory=tmp_path,
+        output_files=(FileSpec(cache, collect=False),),
+        cache_files=(FileSpec(cache, kind="pattern"),),
+    )
     assert [(entry.local_path, entry.kind) for entry in files.outputs.uncollected] == [(str(cache), "file")]
     assert [(entry.local_path, entry.kind) for entry in files.outputs.caches] == [(str(cache), "pattern")]
 
-    from dataclasses import replace
     with pytest.raises(ValueError, match="Duplicate file declaration: cache"):
         FileManifest.from_declarations(output_files=(FileSpec(cache, collect=False),), cache_files=(FileSpec(cache),))
     with pytest.raises(ValueError, match="input/output collision"):
