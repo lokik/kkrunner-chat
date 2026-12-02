@@ -2,14 +2,13 @@
 
 from tests._helpers import paired_directories, ordinary_outputs
 import pytest
+from unittest.mock import Mock, call
 
-from ._helpers import file_fixture
 from .transfer_helpers import LoopbackFileTransfer
 import kkrunner.client.file_session as file_session_module
 from kkrunner.files.availability import materialize_inputs
 from kkrunner.files import transport
 from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping, FileSyncPolicy, OutputFiles
-from kkrunner.files.queries import query_files
 from kkrunner.files.transport import query_target_files
 from kkrunner.targets import LocalTarget, SshTarget
 
@@ -53,13 +52,10 @@ def test_changed_inputs_do_not_reopen_comparison(tmp_path, monkeypatch, request_
         source.write_text("different size")
         target.write_text("same")
         entries[str(target)] = FileEntry(source, target)
-    calls, local_reads, uploads = [], [], []
+    calls, uploads = [], []
     sources = dict.fromkeys(entry.local_path for entry in entries.values())
-    local_stat, put_files = file_session_module._local_stat, transport.put_files
-
-    def observe_local(path, **kwargs):
-        local_reads.append(path)
-        return local_stat(path, **kwargs)
+    observe_local = Mock(wraps=file_session_module._local_stat)
+    put_files = transport.put_files
 
     def observe(target, paths, *, digest=False):
         calls.append((list(paths), digest))
@@ -85,7 +81,7 @@ def test_changed_inputs_do_not_reopen_comparison(tmp_path, monkeypatch, request_
     with pytest.raises(FileNotFoundError) if disappear else nullcontext():
         file_session_module._stage_regular_inputs(LoopbackFileTransfer(), files, entries, digests)
     assert calls == [(list(entries), dict.fromkeys(entries, len("different size")))]
-    assert local_reads == list(sources)
+    assert observe_local.call_args_list == [call(path, regular_only=True) for path in sources]
     assert uploads == [(entry.local_path, path, request_digests) for path, entry in entries.items()]
     assert digests == ({path: file_digest(path) for path in entries} if request_digests else {})
     if disappear:
@@ -162,8 +158,7 @@ def test_input_materialization_combines_member_requiredness(tmp_path, policy, ex
     declarations = (explicit, tree) if reverse else (tree, explicit)
     mapping = FileMapping(local, remote)
     files = FileManifest(input_declarations=declarations, mapping=mapping, input_sync=policy)
-    session = file_fixture(LoopbackFileTransfer(), files)
-    plan, inputs, _ = materialize_inputs(files, remote_target=session.target, separate=True)
+    plan, inputs, _ = materialize_inputs(files, remote_target=LoopbackFileTransfer(), separate=True)
 
     assert tuple(plan) == inputs and set(plan) == {str(remote / "tree"), str(remote / "tree" / "common"),
                                    str(remote / "tree" / "remote-only")}
@@ -186,8 +181,7 @@ def test_input_pattern_uses_recorded_target_namespace(tmp_path):
     cache = FileEntry(local / "cache", remote / "cache")
     files = FileManifest(input_declarations=declarations, mapping=FileMapping(local, remote),
         outputs=OutputFiles(caches=(FileEntry(local / "part-*.dat", target_pattern, kind="pattern", write=True), cache)))
-    session = file_fixture(SshTarget("cluster"), files)
-    plan, inputs, _ = materialize_inputs(files, remote_target=session.target, separate=True)
+    plan, inputs, _ = materialize_inputs(files, remote_target=SshTarget("cluster"), separate=True)
     target = str(remote / member.name)
     assert list(plan) == [target, cache.remote_path]
     assert inputs == (target,)
@@ -196,33 +190,32 @@ def test_input_pattern_uses_recorded_target_namespace(tmp_path):
     assert plan[target].write
 
 
-def test_remote_input_capture_uses_each_target_receipt(tmp_path):
+@pytest.mark.parametrize("policy, missing", [(FileSyncPolicy.MISSING, False), (FileSyncPolicy.MISSING, True), (FileSyncPolicy.ALWAYS, False)])
+def test_remote_input_capture_uses_each_target_receipt(tmp_path, monkeypatch, policy, missing):
     local, remote = paired_directories(tmp_path)
     source = local / "source"
+    source.write_text("shared")
     first, second, cache = (str(remote / name) for name in ("first", "second", "cache"))
-    for name in ("first", "second", "cache"):
+    for name in (() if missing else ("first", "second")):
         (remote / name).write_text(name)
-    plan = {first: FileEntry(source, first),
-            second: FileEntry(source, second),
-            cache: FileEntry(local / "cache", cache)}
-    files = FileManifest(input_declarations=(plan[first], plan[second]), mapping=FileMapping(local, remote),
-                         input_sync=FileSyncPolicy.MISSING)
-    calls = []
-
-    class Target(LoopbackFileTransfer):
-        def call(self, operation, *args, **kwargs):
-            calls.append(operation.function)
-            return super().call(operation, *args, **kwargs)
-
-    session = file_fixture(Target(), files)
-    captured = file_session_module._stage_inputs(session.target, files, plan, (first, second), sync=False)
-    assert calls == [query_files]
+    (local / "cache").write_text("cache")
+    (remote / "cache").write_text("cache")
+    plan = {first: FileEntry(source, first), second: FileEntry(source, second), cache: FileEntry(local / "cache", cache)}
+    files = FileManifest(input_declarations=(plan[first], plan[second]), mapping=FileMapping(local, remote), input_sync=policy)
+    observe = Mock(wraps=file_session_module._local_stat)
+    query = Mock(wraps=transport.query_target_files)
+    monkeypatch.setattr(file_session_module, "_local_stat", observe)
+    monkeypatch.setattr(transport, "query_target_files", query)
+    captured = file_session_module._stage_inputs(LoopbackFileTransfer(), files, plan, (first, second), sync=False)
+    assert query.call_count == (policy == FileSyncPolicy.MISSING)
+    assert observe.call_args_list == [call(path, regular_only=True) for path in (
+        [str(source), str(local / "cache")] if policy == FileSyncPolicy.ALWAYS else [str(source)] if missing else [])]
     assert [entry.remote_path for entry in captured.inputs] == [first, second]
     assert [entry.version.digest for entry in captured.inputs] == [
-        item["digest"] for item in query_target_files(LocalTarget(), [first, second], digest=True).values()
-    ]
+        item["digest"] for item in query_target_files(LocalTarget(), [first, second], digest=True).values()]
+    assert [(remote / name).read_text() for name in ("first", "second")] == (
+        ["shared", "shared"] if missing or policy == FileSyncPolicy.ALWAYS else ["first", "second"])
     assert list(plan) == [first, second, cache]
-
 
 @pytest.mark.parametrize("case", ["separate", "aliases", "retained", "published", "conflict", "role-conflict", "role-alias"])
 def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path, monkeypatch, case):
