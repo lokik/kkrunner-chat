@@ -1,5 +1,4 @@
 """Durable completion and retry ownership without application result readers."""
-from kkrunner.files import FileEntry, FileManifest
 from kkrunner.files import FileEntry, FileManifest, FileVersion
 from kkrunner import MemoryRunStore
 from tests._helpers import named_outputs
@@ -41,47 +40,6 @@ def test_processing_retry_rejects_ineligible_history(tmp_path, required, state, 
     with pytest.raises(ValueError, match=message):
         manager.retry_postprocessing(record, lambda _: pytest.fail("Ineligible processor"))
     assert manager.store.get(record.id) == record
-
-
-def test_retry_preserves_processing_owner_and_native_outcome(tmp_path, monkeypatch):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    output = tmp_path / "run.out"
-    output.write_text("saved data")
-    files = capture_output_fixture(FileManifest(outputs=named_outputs(stdout=FileEntry(output))))
-    failed = save_snapshot(
-        manager.store.save(RunRecord.new(directory=tmp_path, files=files, processing_required=True)),
-        state=RunState.FINISHED, return_code=0, file_state=RunFileState.FAILED,
-        file_failure_phase=FailurePhase.POSTPROCESSING, file_message="original parser error",
-    )
-    with pytest.raises(TypeError, match="callable result processor"):
-        manager.retry_postprocessing(failed, 42)
-    assert manager.store.get(failed.id) == failed
-    assert not manager.store.runs(active=True)
-    monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
-                        lambda *a, **k: pytest.fail("Local retry needs no event loop"))
-
-    def process(outcome):
-        current = manager.store.get(failed.id)
-        assert current.file_state == RunFileState.POSTPROCESSING
-        with pytest.raises(RuntimeError, match="live client"):
-            manager.forget(current, force=True)
-        with pytest.raises(RuntimeError, match="Another client owns postprocessing"):
-            manager.retry_postprocessing(failed.id, lambda _: pytest.fail("Competing processor"))
-        assert current.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)) == current
-        current.update_native(ExecutionStatus(RunState.FAILED, return_code=7))
-        raise ValueError("parser error")
-
-    with pytest.raises(ValueError, match="parser error"):
-        manager.retry_postprocessing(failed.id, process)
-    latest = manager.store.get(failed.id)
-    assert (latest.state, latest.return_code, latest.message) == (RunState.FINISHED, 0, None)
-    assert latest.file_state == RunFileState.FAILED
-    assert latest.file_failure_phase == FailurePhase.POSTPROCESSING
-    assert latest.file_message == "parser error"
-    completed, result = manager.retry_postprocessing(latest, lambda outcome: output.read_text())
-    assert result == "saved data" and completed == manager.store.get(failed.id)
-    assert completed.file_state == RunFileState.POSTPROCESSED
-    assert completed.file_failure_phase is None and completed.file_message is None
 
 
 @pytest.mark.parametrize("role, route, when", [
@@ -172,7 +130,7 @@ def test_processing_respects_captured_input_and_output_identity(tmp_path, role, 
         assert saved.files == files
 
 
-def test_historical_retry_releases_global_locks_before_file_validation(tmp_path, monkeypatch):
+def test_historical_retry_owns_only_selected_files_and_preserves_native_outcome(tmp_path, monkeypatch):
     from kkrunner.runs import DuplicateSubmissionError
 
     disk, memory = RunStore(tmp_path / "runs"), MemoryRunStore()
@@ -187,10 +145,15 @@ def test_historical_retry_releases_global_locks_before_file_validation(tmp_path,
         state=RunState.FINISHED,
         return_code=0,
         file_state=RunFileState.FAILED,
-        file_failure_phase=FailurePhase.POSTPROCESSING,
+        file_failure_phase=FailurePhase.POSTPROCESSING, file_message="original parser error",
         execution=record.execution.submitted("original"),
         files=capture_output_fixture(record.files),
     )
+    with pytest.raises(TypeError, match="callable result processor"):
+        manager.retry_postprocessing(failed, 42)
+    assert disk.get(record.id) == failed and not disk.runs(active=True)
+    monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
+                        lambda *a, **k: pytest.fail("Local retry needs no event loop"))
 
     active = other.reserve(RunRecord.new(store=memory, directory=tmp_path, files=manifest))
     monkeypatch.setattr(manager, "refresh", lambda *_: pytest.fail("Retry must not refresh conflicts"))
@@ -220,16 +183,36 @@ def test_historical_retry_releases_global_locks_before_file_validation(tmp_path,
         with pytest.raises(DuplicateSubmissionError):
             reserve_submitting(other, competing)
 
+    def process(outcome):
+        current = disk.get(record.id)
+        assert current.file_state == RunFileState.POSTPROCESSING
+        with pytest.raises(RuntimeError, match="live client"):
+            manager.forget(current, force=True)
+        with pytest.raises(RuntimeError, match="Another client owns postprocessing"):
+            manager.retry_postprocessing(failed.id, lambda _: pytest.fail("Competing processor"))
+        assert current.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)) == current
+        current.update_native(ExecutionStatus(RunState.FAILED, return_code=7))
+        raise ValueError("parser error")
+
     with ThreadPoolExecutor(max_workers=2) as pool:
-        future = pool.submit(manager.retry_postprocessing, failed, lambda outcome: "parsed")
+        future = pool.submit(manager.retry_postprocessing, failed.id, process)
         try:
             assert validating.wait(5)
             assert disk.get(record.id).file_state == RunFileState.POSTPROCESSING
             pool.submit(reserve_other).result(timeout=3)
         finally:
             release.set()
-        assert future.result(timeout=5)[1] == "parsed"
-    assert disk.get(record.id).state == RunState.FINISHED
+        with pytest.raises(ValueError, match="parser error"):
+            future.result(timeout=5)
+    latest = disk.get(record.id)
+    assert (latest.state, latest.return_code, latest.message) == (RunState.FINISHED, 0, None)
+    assert latest.file_state == RunFileState.FAILED
+    assert latest.file_failure_phase == FailurePhase.POSTPROCESSING and latest.file_message == "parser error"
+    completed, result = manager.retry_postprocessing(latest, lambda outcome: output.read_text())
+    assert result == "saved result" and completed == disk.get(record.id)
+    assert completed.file_state == RunFileState.POSTPROCESSED
+    assert completed.file_failure_phase is None and completed.file_message is None
+
 
 @pytest.mark.parametrize("reading", [False, True])
 def test_interrupted_claim_preserves_captured_result_on_live_run_and_retry(tmp_path, monkeypatch, reading):
