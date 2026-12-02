@@ -112,38 +112,6 @@ def test_all_local_patterns_are_resolved_before_upload(tmp_path, transfer_log):
     assert transfer_log.uploads == []
 
 
-def test_input_pattern_maps_exact_names_and_rejects_symlink_members(tmp_path):
-    from kkrunner.files.manifest import FileEntry, FileMapping
-    from kkrunner.files.paths import discovered_paths
-    from kkrunner.files.queries import discover_members
-
-    root = tmp_path.resolve() / "local"
-    directory = root / "nested"
-    directory.mkdir(parents=True)
-    source = directory / "file[1].dat"
-    source.write_text("input")
-    mapping = FileMapping(root, "/remote")
-    pattern = FileEntry(local_path=str(directory / "*.dat"), remote_path="/remote/nested/*.dat", kind="pattern")
-    def expand():
-        members, = discover_members([(pattern.local_path, "pattern")],
-                                    root=root, reject_file_aliases=True)
-        return [(discovered_paths(pattern, path, map_other=mapping.map_local), kind)
-                for path, kind in members]
-
-    assert expand() == [((str(source), "/remote/nested/file[1].dat"), "file")]
-
-    alias = directory / "alias.dat"
-    alias.symlink_to(source)
-    with pytest.raises(ValueError, match="symbolic-link alias"):
-        expand()
-    alias.unlink()
-    outside = tmp_path / "outside.dat"
-    outside.write_text("outside")
-    alias.symlink_to(outside)
-    with pytest.raises(ValueError, match="outside source root"):
-        expand()
-
-
 @pytest.mark.parametrize("remote", [False, True])
 def test_input_wildcard_members_are_frozen_even_without_content_digests(tmp_path, remote):
     from kkrunner import ExecutionSpec

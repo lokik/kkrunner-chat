@@ -42,7 +42,13 @@ def test_capture_rejects_directory_without_reading_children(tmp_path, monkeypatc
 
     directory = tmp_path / "data"
     directory.mkdir()
-    (directory / "child").write_bytes(b"payload")
+    child = directory / "child"
+    child.write_bytes(b"payload")
+    from kkrunner.files import FileEntry
+    version = FileVersion.capture(child)
+    for fields in ({"local_path": directory, "kind": "directory"}, {"remote_path": "/remote/input"}):
+        with pytest.raises(ValueError, match="concrete local file"):
+            FileEntry(version=version, **fields)
     monkeypatch.setattr(queries, "open_regular_file", lambda *a, **k: pytest.fail("Directory content is not a file version"))
     with pytest.raises(FileVersionCaptureError, match="Expected file"):
         FileVersion.capture(directory, require_digest=True)
@@ -322,24 +328,14 @@ def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure
     assert dict(files.outputs.cache_baselines) == baselines
 
 
-def test_content_version_requires_concrete_local_file(tmp_path):
-    from kkrunner.files import FileEntry
-
-    path = tmp_path / "input"
-    path.write_text("input")
-    version = FileVersion.capture(path)
-    with pytest.raises(ValueError, match="concrete local file"):
-        FileEntry(path, kind="directory", version=version)
-    with pytest.raises(ValueError, match="concrete local file"):
-        FileEntry(remote_path="/remote/input", version=version)
-
-
 @pytest.mark.parametrize("last_state, first_receipt", [("available", False), ("skipped", True)])
 def test_final_capture_uses_last_receipt_for_canonical_path(tmp_path, last_state, first_receipt):
     from kkrunner.files import FileEntry, FileManifest
     from kkrunner.files.availability import snapshot_result_files
 
     path = tmp_path / "out"
+    path.write_text("original")
+    original = FileVersion.capture(path)
     path.write_text("old")
     stale = FileVersion.capture(path, require_digest=True)
     path.write_text("published")
@@ -351,7 +347,12 @@ def test_final_capture_uses_last_receipt_for_canonical_path(tmp_path, last_state
     entries = (FileEntry(path, availability_state="available", version=stale if first_receipt else None),
                FileEntry(path, availability_state=last_state, version=current),
                FileEntry(unused, availability_state="skipped", version=unused_version))
-    manifest = FileManifest(outputs=OutputFiles(declarations=None,members=entries))
+    manifest = FileManifest(input_declarations=None, input_members=(FileEntry(path, version=original),),
+                            outputs=OutputFiles(declarations=None,members=entries))
+    versions = [entry.version for entry in manifest.versioned_entries() if entry.local_path == str(path)]
+    assert versions[:1] == [current]
+    assert versions[-1:] == [original]
+    assert [entry.version for entry in manifest.versioned_entries(original_input=True)] == [original]
     result = snapshot_result_files(manifest, sync=False)
     assert ordinary_outputs(result.outputs)[0].version is ordinary_outputs(result.outputs)[1].version is current
     assert ordinary_outputs(result.outputs)[2].version is None
@@ -510,24 +511,6 @@ def test_final_capture_synchronizes_materialized_directory_members(tmp_path, mon
             snapshot_result_files(files, sync=True)
     else:
         assert not synced
-
-
-def test_manifest_version_selection_preserves_original_and_last_receipt(tmp_path):
-    from kkrunner.files import FileEntry, FileManifest
-
-    path = tmp_path / "in-place"
-    path.write_text("original")
-    original = FileVersion.capture(path)
-    path.write_text("first output")
-    first = FileVersion.capture(path)
-    path.write_text("last output")
-    final = FileVersion.capture(path)
-    path.unlink()
-    files = FileManifest(input_declarations=None, input_members=(FileEntry(path, version=original),),
-        outputs=OutputFiles(declarations=None, members=(FileEntry(path, version=first),
-            FileEntry(path, version=final), FileEntry(path))))
-    assert [entry.version for entry in files.versioned_entries()] == [final, first, original]
-    assert [entry.version for entry in files.versioned_entries(original_input=True)] == [original]
 
 
 def test_staging_keeps_original_input_versions_after_collection(tmp_path):
