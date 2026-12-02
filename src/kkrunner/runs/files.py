@@ -33,21 +33,13 @@ def receipt_ready_to_acknowledge(run):
     return run.file_failure_phase != FailurePhase.DOWNLOAD
 
 
-def acknowledge_receipts(record, *, submission=False, result=False):
-    """Reconcile eligible receipts on the calling thread, without a client loop."""
-    execution = record.execution
-    if execution.backend_id is None or not execution.available:
-        return False
-    if submission:
+def acknowledge_receipts(record):
+    """Reconcile the final receipt on the calling thread, without a client loop."""
+    if receipt_ready_to_acknowledge(record):
         try:
-            backend_execution.acknowledge_native(execution, "acknowledge_submission")
-        except (OSError, SubprocessError, RuntimeError):
-            pass
-    if result and receipt_ready_to_acknowledge(record):
-        try:
-            return backend_execution.acknowledge_native(execution, "acknowledge")
+            return backend_execution.acknowledge_native(record.execution)
         except (OSError, SubprocessError, RuntimeError, ValueError):
-            return False
+            pass
     return False
 
 
