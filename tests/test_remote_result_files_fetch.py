@@ -1127,6 +1127,7 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
     monkeypatch.setattr(SshTarget, "call", call)
     monkeypatch.setattr(file_transport, "query_target_files", lambda *a, **k: pytest.fail("Restore must not query or rediscover files"))
     monkeypatch.setattr(durability, "fsync_directory", sync)
+    monkeypatch.setattr(durability, "sync_file_data", lambda *_: pytest.fail("Historical copies are not result capture"))
     restored = manager.retrieve_result_files(record)
     expected = {"cache", "ignored", "present", "occupied"}
     if not changed_input:
@@ -1495,64 +1496,6 @@ def test_historical_restore_validates_all_mappings_before_transfer(tmp_path, mon
     with pytest.raises(ValueError, match="outside source root"):
         retrieve_result_files(record, reserve=unexpected)
     assert not first.exists() and not second.exists()
-
-
-def test_historical_copy_does_not_require_result_durability(tmp_path, monkeypatch):
-    from pathlib import Path
-    from kkrunner import RunStore
-    from kkrunner.runs import RunManager
-    from kkrunner.support import durability
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    path = local / "result"
-    path.write_text("original")
-    version = FileVersion.capture(path, require_digest=True)
-    path.unlink()
-    (remote / path.name).write_text("original")
-    files = FileManifest(
-        outputs=OutputFiles(declarations=None,members=(FileEntry(path, remote / path.name, version=version,
-                                       availability_state="available"),),
-                            captured_at="2026-12-01T00:00:00+00:00"),
-        mapping=FileMapping(local, remote))
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=local, remote_directory=remote, target=SshTarget("loopback"), files=files,
-    ))
-    record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
-                           execution=record.execution.submitted("historical"))
-    original = durability.fsync_directory
-
-    def sync(directory):
-        assert not Path(directory).is_relative_to(local)
-        return original(directory)
-
-    monkeypatch.setattr(durability, "fsync_directory", sync)
-
-    def no_file_sync(*args):
-        pytest.fail("Historical copies do not cross a result durability barrier")
-
-    monkeypatch.setattr(durability, "sync_file_data", no_file_sync)
-
-    def interrupt(candidate, updater):
-        raise KeyboardInterrupt
-
-    with monkeypatch.context() as patch:
-        patch.setattr(manager.store, "update", interrupt)
-        with pytest.raises(KeyboardInterrupt):
-            manager.retrieve_result_files(record)
-    assert manager.store.get(record.id).files.outputs == files.outputs
-    assert path.read_text() == "original"
-    with monkeypatch.context() as patch:
-        def unexpected(*args, **kwargs):
-            pytest.fail("An existing result must not be downloaded again")
-        patch.setattr(file_transport, "get_files", unexpected)
-        assert manager.retrieve_result_files(record).files.outputs == files.outputs
-    path.unlink()  # A non-durable restored copy may be lost after a crash.
-    restored = manager.retrieve_result_files(manager.store.get(record.id))
-    assert path.read_text() == "original"
-    assert restored.files.outputs == files.outputs
 
 
 def test_download_retry_rejects_unrelated_file_failure_before_reservation(tmp_path):

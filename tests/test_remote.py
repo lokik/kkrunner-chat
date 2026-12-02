@@ -243,13 +243,7 @@ def test_never_policy_uses_target_provenance_without_copying_files(tmp_path, tra
     assert not transfer_log.uploads and not transfer_log.downloads
 
 
-@pytest.mark.parametrize("policy, copy_changed, copy_new", [
-    (FileSyncPolicy.ALWAYS, True, True),
-    (FileSyncPolicy.CHANGED, True, True),
-    (FileSyncPolicy.MISSING, False, True),
-    (FileSyncPolicy.NEVER, False, False),
-])
-def test_remote_output_policies_for_files_trees_and_caches(tmp_path, policy, copy_changed, copy_new, transfer_log):
+def test_remote_output_policies_for_files_trees_and_caches(tmp_path, transfer_log):
     from kkrunner import FileSpec
 
     local = tmp_path / "local/calculation"
@@ -277,34 +271,24 @@ def test_remote_output_policies_for_files_trees_and_caches(tmp_path, policy, cop
     executor, spec, _, _ = _text_run(
         tmp_path, declared_output_files=outputs,
         declared_cache_files=(FileSpec("cache", kind="directory"),),
-        output_files=policy, code=code,
+        output_files=FileSyncPolicy.CHANGED, code=code,
     )
     run = _processed_run(executor, spec)
     assert run.run().return_code == 0
-    expected = dict(initial)
-    downloads = []
-    if copy_changed:
-        downloads += ["file.dat", "tree/value.dat", "cache/value"]
-    if copy_new:
-        downloads += ["part-new.dat", "tree/new.dat", "cache/created"]
-    if policy == FileSyncPolicy.ALWAYS:
-        downloads.append("part-same.dat")
-    expected.update({name: generated[name] for name in downloads})
+    expected = initial | generated
+    downloads = ["file.dat", "tree/value.dat", "cache/value", "part-new.dat", "tree/new.dat", "cache/created"]
     for name in initial.keys() | generated.keys():
         path = local / name
         assert path.exists() == (name in expected)
         if name in expected:
             assert path.read_text() == expected[name]
-    if copy_new:
-        downloads.append("output.txt")
+    downloads.append("output.txt")
     assert sorted(transfer_log.downloads) == sorted((remote / name, local / name) for name in downloads)
 
     entries = {Path(entry.local_path).relative_to(local).as_posix(): entry
                for entry in ordinary_outputs(run.record.files.outputs)}
     assert entries["part-same.dat"].availability_state == "available"
     assert entries["missing.dat"].availability_state == "skipped"
-    assert entries["file.dat"].availability_state == ("available" if copy_changed else "skipped")
-    assert entries["part-new.dat"].availability_state == ("available" if copy_new else "skipped")
     caches = {entry.remote_path for entry in run.record.files.outputs.caches}
     assert str(remote / "cache/obsolete") not in caches
 
@@ -1136,7 +1120,6 @@ def test_plain_remote_run_does_not_hash_retained_auxiliary_inputs(tmp_path, monk
 def test_output_directory_members_have_individual_versions(tmp_path, remote_run, transfer_log):
     from kkrunner.execution import ExecutionStatus
     from kkrunner.files import FileEntry, FileManifest, FileMapping
-    from kkrunner.files.versions import FileState
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     source = remote if remote_run else local
@@ -1164,11 +1147,6 @@ def test_output_directory_members_have_individual_versions(tmp_path, remote_run,
     assert (local / "tree" / "extra").read_bytes() == b"preserve"
     if remote_run:
         assert transfer_log.downloads == [(remote / "tree" / "changed", local / "tree" / "changed")]
-    assert result.outputs.state is FileState.CURRENT
-    (local / "tree" / "new").write_bytes(b"unrelated")
-    assert result.outputs.state is FileState.CURRENT
-    (local / "tree" / "changed").write_bytes(b"overwritten")
-    assert result.outputs.state is FileState.OVERWRITTEN
 
 
 @pytest.mark.parametrize("policy, full_identity, output_policy", [

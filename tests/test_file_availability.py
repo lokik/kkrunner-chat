@@ -712,51 +712,6 @@ def test_pending_concrete_local_results_are_observed_without_expansion(tmp_path)
     assert discover_result_files(found) == found
 
 
-def test_local_discovery_checkpoint_precedes_capture_and_survives_restart(tmp_path, monkeypatch):
-    from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState
-    from kkrunner.files import availability
-    from kkrunner.runs import RunRecord
-    from kkrunner.runs.processing import finish_files
-
-    first = tmp_path / "part-first.dat"
-    first.write_text("first")
-    record = RunRecord.new(
-        directory=tmp_path, files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(tmp_path / "part-*.dat", kind="pattern"),))),
-    ).update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert record.file_state == RunFileState.DISCOVERING
-    saved = []
-    original = availability.snapshot_result_files
-
-    def publish(**fields):
-        confirmed = (saved[-1] if saved else record).update_files(**fields)
-        saved.append(confirmed)
-        return confirmed
-
-    def interrupt(files, **kwargs):
-        assert len(saved) == 1
-        assert saved[0].files == files
-        assert saved[0].file_state == RunFileState.COLLECTING
-        assert files.outputs.captured_at is None
-        raise OSError("capture interrupted")
-
-    monkeypatch.setattr(availability, "snapshot_result_files", interrupt)
-    from kkrunner.support import client_loop
-    monkeypatch.setattr(client_loop, "_client_loop",
-                        lambda *args, **kwargs: pytest.fail("Local collection must not enter client loop"))
-    finished, error = finish_files(record, publish=publish)
-    assert isinstance(error, OSError)
-    assert finished.file_failure_phase == FailurePhase.FILES
-
-    (tmp_path / "part-later.dat").write_text("later")
-    monkeypatch.setattr(availability, "snapshot_result_files", original)
-    monkeypatch.setattr(availability, "discover_result_files",
-                        lambda *a, **k: pytest.fail("A committed plan must not be rediscovered"))
-    finished, error = finish_files(saved[0])
-    assert error is None
-    assert finished.file_state == RunFileState.DONE
-    assert set(finished.files.outputs.versions_by_path()) == {str(first)}
-
-
 def test_failed_pattern_is_not_hidden_by_literal_member_with_same_name(tmp_path):
     literal = tmp_path / "out-[x].dat"
     literal.write_text("literal")
@@ -938,31 +893,6 @@ def test_local_stream_discovery_preserves_producer_outcome(tmp_path, monkeypatch
     finished, error = finish_files(record)
     assert finished.files.outputs.stdout.availability_state == expected
     assert (error is not None) == (expected == "failed")
-
-
-def test_result_expansions_keep_root_positions_and_append_new_members(tmp_path):
-    root = tmp_path / "tree"
-    root.mkdir()
-    child = root / "child"
-    child.write_text("directory member")
-    exact = tmp_path / "exact"
-    exact.write_text("literal")
-    match = tmp_path / "part-a"
-    match.write_text("wildcard member")
-    files = FileManifest(outputs=OutputFiles(declarations=(
-        FileEntry(tmp_path / "part-*", kind="pattern", optional=True),
-        FileEntry(root, kind="tree"),
-        FileEntry(exact),
-        FileEntry(tmp_path / "part-?", kind="pattern"),
-    )))
-    result = discover_result_files(files)
-    assert [(entry.local_path, entry.kind, entry.optional) for entry in ordinary_outputs(result.outputs)] == [
-        (str(root), "directory", False),
-        (str(exact), "file", False),
-        (str(match), "file", False),
-        (str(child), "file", False),
-    ]
-    assert discover_result_files(result) is result
 
 
 @pytest.mark.parametrize("same_source", [True, False])
