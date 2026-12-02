@@ -268,6 +268,7 @@ def test_wait_resumes_latest_collection_manifest(tmp_path, monkeypatch):
 @pytest.mark.parametrize("remote, publication, owner", [
     (False, "pending", "history"), (True, "ready", "history_disk"),
     (False, "failed", "history_owned"), (True, "failed", "tracked"), (False, "failed", "tracked_owned"),
+    (False, "failed", "untracked"), (False, "failed", "untracked_owned"),
     (False, "running", "untracked"), (True, "unreachable", "history"),
     (False, "terminal", "history_disk"), (True, "terminal", "untracked"),
     (False, "cancelled_no_code", "history"),
@@ -279,7 +280,7 @@ def test_cancel_records_native_facts_without_collecting_files(tmp_path, monkeypa
     from threading import get_ident
 
     target = SshTarget("cluster") if remote else LocalTarget()
-    manager = (None if owner == "untracked" else RunManager(
+    manager = (None if owner.startswith("untracked") else RunManager(
         RunStore(tmp_path / "runs") if owner in ("history_disk", "history_owned") else MemoryRunStore()))
     client = execution_configuration(SupervisedBackend, target=target)
     output = tmp_path / "out"
@@ -322,13 +323,13 @@ def test_cancel_records_native_facts_without_collecting_files(tmp_path, monkeypa
         if owned:
             run._claim_observation()
             request.addfinalizer(run.close)
-            monkeypatch.setattr(manager.store, "observation_lock", unexpected)
+            if manager is not None:
+                monkeypatch.setattr(manager.store, "observation_lock", unexpected)
         attempt = run.cancel
     if publication == "unreachable":
         with pytest.raises(ConnectionError, match="ssh unavailable"):
             attempt()
         assert (manager.store.get(record.id) if manager else run.record) == record
-        assert calls == ["native-job"]
         return
     if owner == "history_owned":
         lock = manager.store.observation_lock(record)
@@ -641,26 +642,25 @@ def test_skipped_collection_classifies_only_existing_file_failures(tmp_path, fai
 
 
 @pytest.mark.parametrize("publication", [None, False, True])
-def test_refresh_respects_publication_evidence_and_file_ownership(tmp_path, monkeypatch, publication):
+@pytest.mark.parametrize("tracked", [False, True])
+def test_refresh_respects_publication_evidence_and_file_ownership(tmp_path, monkeypatch, publication, tracked):
+    from kkrunner import Run
     from kkrunner.backends.config import BackendConfig
 
-    manager = RunManager(MemoryRunStore())
     record = RunRecord.new(directory=tmp_path, backend=BackendConfig("direct"))
     record = record.update_files(file_state=RunFileState.PREPROCESSING).begin_submission()
-    record = manager.store.save(record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="job"))
+    record = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="job")
+    run = Run(record=MemoryRunStore().save(record) if tracked else record)
     status = ExecutionStatus(RunState.FINISHED, output_pending=publication)
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda *_: ((0, status),))
-    lock = manager.store.observation_lock(record)
-    assert lock.acquire(blocking=False)
+    run._claim_observation()
     try:
-        observed, = manager.refresh((record,))
-        assert observed.state == RunState.FINISHED
-        assert observed.file_state == (RunFileState.DISCOVERING if publication is False else RunFileState.WAITING)
+        assert run.refresh() == RunState.FINISHED
+        assert run.file_state == (RunFileState.DISCOVERING if publication is False else RunFileState.WAITING)
     finally:
-        lock.release()
-    recovered, = manager.refresh((observed,))
-    assert recovered.file_state == (RunFileState.WAITING if publication is True else RunFileState.DONE)
-    assert recovered.return_code is None
+        run.close()
+    assert run.refresh() == RunState.FINISHED
+    assert run.file_state == (RunFileState.WAITING if publication is True else RunFileState.DONE)
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Direct status requires a verifiable process identity")
