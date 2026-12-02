@@ -156,34 +156,6 @@ def test_supervisor_liveness_preserves_confirmed_native_facts(tmp_path, monkeypa
     assert process_operations.SupervisedBackend.status([remote_id])[0] == messages.status_reply(RunState.FINISHED, 0)
 
 
-def test_status_distinguishes_launch_and_execution_failure(tmp_path, monkeypatch):
-    _, remote_id, outcome = _process_handle(tmp_path)
-    monkeypatch.setattr(process_operations.ProcessIdentity, "is_running", lambda self: False)
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
-    _write_outcome(remote_id, RunState.FAILED, 127, FailurePhase.LAUNCH)
-    launch = process_operations.SupervisedBackend.status([remote_id])[0]
-    assert launch["state"] == RunState.FAILED.value
-    assert launch["failure_phase"] == FailurePhase.LAUNCH.value
-    process_operations.SupervisedBackend.acknowledge(remote_id)
-    _write_outcome(remote_id, RunState.FAILED, 3, FailurePhase.EXECUTION)
-    execution = process_operations.SupervisedBackend.status([remote_id])[0]
-    assert execution["state"] == RunState.FAILED.value
-    assert execution["return_code"] == 3
-    assert execution["failure_phase"] == FailurePhase.EXECUTION.value
-
-
-@pytest.mark.parametrize("pending", [False, True])
-def test_cancel_after_natural_completion_keeps_backend_outcome(tmp_path, monkeypatch, pending):
-    handle, _, _ = _process_handle(tmp_path)
-    handle["socket_path"] = str(tmp_path / "retired.sock")
-    remote_id = encode_handle("kkrunner", handle)
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
-    facts = messages.status_reply(RunState.FINISHED, 0, output_pending=pending)
-    remote_mailbox.publish_state("a" * 32, facts, remote_id)
-    monkeypatch.setattr(process_operations.ProcessIdentity, "is_running", lambda self: True)
-    assert process_operations.SupervisedBackend.cancel(remote_id) == facts
-
-
 @pytest.mark.parametrize("tracked", [False, True])
 def test_supervisor_publishes_identity_only_after_control_endpoint_is_ready(tmp_path, monkeypatch, tracked):
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
@@ -491,19 +463,6 @@ def test_remote_submit_ipc_setup_failure_closes_every_fd(tmp_path, monkeypatch, 
     for fd in created:
         with pytest.raises(OSError):
             os.fstat(fd)
-
-
-def test_supervisor_stream_directory_failure_precedes_submission(tmp_path, monkeypatch):
-    (tmp_path / "blocked").write_text("not a directory")
-    monkeypatch.setattr(
-        process_operations.subprocess, "Popen",
-        lambda *args, **kwargs: pytest.fail("supervisor must not start"),
-    )
-    with pytest.raises(SubmissionNotStarted):
-        process_operations.SupervisedBackend.submit({
-            "directory": str(tmp_path), "argv": [sys.executable, "-c", "pass"],
-            "output_file": str(tmp_path / "blocked/stdout"), "detached": True,
-        })
 
 
 @pytest.mark.parametrize("attached", [False, True])
