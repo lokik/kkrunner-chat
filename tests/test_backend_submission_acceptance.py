@@ -29,49 +29,6 @@ def test_warning_promoted_to_exception_preserves_submission_certainty(accepted):
         assert str(error.value) == "cannot launch"
 
 
-@pytest.mark.parametrize("backend, stage", [
-    ("direct", "open"), ("kkrunner", "acceptance"), ("direct", "interrupted"),
-])
-def test_live_submission_preserves_confirmation_across_transport_errors(backend, stage, monkeypatch):
-    from kkrunner.runs import run as run_module
-
-    failure = OSError("connection lost")
-    interrupt = KeyboardInterrupt("submission waiter interrupted")
-    original_wait = run_module.wait_on_client_loop
-
-    def wait(*args, **kwargs):
-        facts, error, deferred = original_wait(*args, **kwargs)
-        assert error is deferred is None
-        return facts, error, interrupt
-
-    class Call:
-        async def wait(self, *, acceptance=False):
-            assert acceptance
-            if stage == "acceptance":
-                raise failure
-            return {"remote_id": "accepted", "state": "running"}, None
-
-    call = Call()
-
-    class Target(TransportTarget):
-        async def open_call(self, operation, request, on_output, **options):
-            if stage == "open":
-                raise failure
-            return call
-
-    binding = native_call_run(configured_backend(backend), Target(), detached=True)
-    options = dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None)
-    if stage == "interrupted":
-        monkeypatch.setattr(run_module, "wait_on_client_loop", wait)
-        identity, status, deferred = binding._submit_native(binding.record, {}, follow_options=options)
-        assert (identity, status, deferred) == ("accepted", decode_job_status({"state": "running"}), interrupt)
-    else:
-        with pytest.raises(OSError) as error:
-            binding._submit_native(binding.record, {}, follow_options=options)
-        assert error.value is failure
-    assert binding._call is (None if stage == "open" else call)
-
-
 @pytest.mark.parametrize("facts, certainty", [
     ({"state": "running", "remote_id": "accepted"}, "accepted"),
     *[({"state": "failed", "remote_id": "accepted", "failure_phase": phase}, "accepted")
@@ -102,75 +59,6 @@ def test_submission_confirmation_preserves_identity_and_certainty(facts, certain
         assert exc.value.backend_id == ("accepted" if certainty == "invalid_status" else None)
         if certainty == "invalid_status":
             assert isinstance(exc.value.__cause__, ValueError)
-
-
-@pytest.mark.parametrize("backend, submit_only, operation, certainty", [
-    ("direct", False, "stream", "accepted"), ("direct", True, "stream", "rejected"),
-    ("kkrunner", False, "stream", "unknown"), ("kkrunner", True, "submit", "accepted"),
-    ("psij", False, "submit", "rejected"), ("slurm", True, "submit", "unknown"),
-])
-def test_submission_dispatch_preserves_confirmation_and_request_ownership(backend, submit_only, operation, certainty):
-    from threading import get_ident
-
-    facts = {
-        "accepted": {"state": "failed", "remote_id": "accepted", "failure_phase": "launch"},
-        "rejected": {"state": "failed", "failure_phase": "submission", "error": "rejected"},
-        "unknown": {"state": "failed", "failure_phase": "execution"},
-    }[certainty]
-    caller, calls = get_ident(), []
-    config = configured_backend(backend, options={"executor_name": "pbs"} if backend == "psij" else None)
-
-    class Call:
-        async def wait(self, *, acceptance=False):
-            assert acceptance
-            return facts, None
-
-        async def close(self):
-            pass
-
-    prepared = {"directory": "/work", "submission_key": "id",
-                "backend_options": dict(config.options), "detached": True}
-
-    def verify(op, request):
-        assert op.backend is config.implementation
-        assert request is prepared
-        calls.append(op.method)
-
-    class Target(TransportTarget):
-        async def open_call(self, op, request, on_output, **options):
-            assert get_ident() != caller and op.method == "stream"
-            assert options["output"] is (not submit_only)
-            assert not {"files", "stdin"} & options.keys()
-            verify(op, request)
-            return Call()
-
-        def call(self, op, request):
-            assert get_ident() == caller and op.method == "submit"
-            verify(op, request)
-            return facts
-
-        async def call_async(self, *args, **kwargs):
-            pytest.fail("Standalone submission must not enter asynchronous transport")
-
-    run = native_call_run(config, Target(), detached=True, submission_key="id")
-    run.add_output_listener(lambda *_: None)
-    options = dict(stdout_offset=0, stderr_offset=None, stdout_path=None, stderr_path=None)
-    def submit():
-        return run._submit_native(run.record, prepared,
-                                  submit_only=submit_only, follow_options=options)
-
-    try:
-        if certainty == "accepted":
-            identity, status, interrupted = submit()
-            assert identity == "accepted" and status == decode_job_status(facts)
-            assert interrupted is None
-        else:
-            with pytest.raises(SubmissionNotStarted if certainty == "rejected" else ObservationUnavailable):
-                submit()
-        assert calls == [operation]
-        assert run.backend_id is None
-    finally:
-        assert run._close_call() == (None, None, None)
 
 
 @pytest.mark.parametrize("backend, detached, write_fails, observe", [

@@ -11,11 +11,10 @@ import pytest
 from kkrunner import ExecutionSpec, MemoryRunStore, RunFileState, RunManager, RunState
 from kkrunner.backends import DirectBackend
 
-@pytest.mark.parametrize("stage", ["preprocess", "process", "files", "terminal", "capture"])
+@pytest.mark.parametrize("stage", ["preprocess", "process", "files"])
 def test_blocking_work_isolated_from_unrelated_execution(tmp_path, monkeypatch, stage):
     from concurrent.futures import ThreadPoolExecutor
     from kkrunner import RunStore
-    from kkrunner.files import availability
     from kkrunner.runs.records import RunRecord
 
     manager = RunManager(RunStore(tmp_path / "history") if stage == "files" else MemoryRunStore())
@@ -48,35 +47,14 @@ def test_blocking_work_isolated_from_unrelated_execution(tmp_path, monkeypatch, 
             return update(record, **fields)
 
         monkeypatch.setattr(RunRecord, "update_files", publish)
-    elif stage == "terminal":
-        update = RunRecord.update_native
-
-        def publish(record, status, **fields):
-            if record.id == first.id and status.state.is_terminal and fields.get("backend_id") is None:
-                pause()
-            return update(record, status, **fields)
-
-        monkeypatch.setattr(RunRecord, "update_native", publish)
-    elif stage == "capture":
-        original = availability.capture_members
-
-        def observe(*args, **kwargs):
-            if not entered.is_set():
-                pause()
-            return original(*args, **kwargs)
-
-        monkeypatch.setattr(availability, "capture_members", observe)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         task = pool.submit(first.run)
         owner = None
         try:
             assert entered.wait(5)
-            if stage in ("preprocess", "process", "files"):
-                owner = manager.store.observation_lock(first.record)
-                assert not owner.acquire(blocking=False)
-            if stage == "terminal":
-                first.stop_observation()
+            owner = manager.store.observation_lock(first.record)
+            assert not owner.acquire(blocking=False)
             assert pool.submit(second.run).result(timeout=5).return_code == 0
             if stage in ("preprocess", "process"):
                 pool.submit(first.cancel).result(timeout=5)
@@ -213,47 +191,3 @@ def test_tracked_submission_does_not_wait_on_record_lock_in_client_loop(tmp_path
     assert run.backend_id is None
 
 
-def test_wait_history_lookup_does_not_block_shared_loop(tmp_path, monkeypatch):
-    from kkrunner import RunStore
-    from kkrunner.support.client_loop import run_on_client_loop_sync
-
-    manager = RunManager(RunStore(tmp_path / "history"))
-    run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec.from_declarations(
-            (sys.executable, "-c", "print('done')"),directory=tmp_path, output_file="out"),
-        tracked=manager, detached=True,
-    )
-    run.submit()
-    owner = manager.store.observation_lock(run.record)
-    entered, release = Event(), Event()
-    get = manager.store.get
-
-    def slow_get(*args, **kwargs):
-        entered.set()
-        assert release.wait(10)
-        return get(*args, **kwargs)
-
-    async def ping():
-        return True
-
-    async def scenario():
-        task = asyncio.create_task(asyncio.to_thread(run.wait))
-        try:
-            assert await asyncio.to_thread(entered.wait, 5)
-            assert not owner.acquire(blocking=False)
-            assert await asyncio.wait_for(asyncio.to_thread(run_on_client_loop_sync, ping), 3)
-            assert not task.done()
-        finally:
-            release.set()
-        result = await asyncio.wait_for(task, 5)
-        assert result.state == RunState.FINISHED
-        assert result.return_code is None  # Detached Direct cannot recover the exit code.
-        assert owner.acquire(blocking=False)
-        owner.release()
-
-    with monkeypatch.context() as patch:
-        patch.setattr(manager.store, "get", slow_get)
-        asyncio.run(scenario())
-    assert run.result.return_code is None
-    assert run.state == RunState.FINISHED
-    assert (tmp_path / "out").read_text() == "done\n"

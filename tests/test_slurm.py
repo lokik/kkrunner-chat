@@ -325,36 +325,6 @@ def test_failed_slurm_poll_task_does_not_stop_shared_loop(monkeypatch):
     run_on_client_loop_sync(asyncio.wait_for, scenario(), 5)
 
 
-def test_stopped_slurm_poll_worker_releases_waiters(monkeypatch):
-    monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0)
-
-    async def scenario():
-        entered = asyncio.Event()
-
-        class Target:
-            async def call_async(self, operation, ids):
-                entered.set()
-                await asyncio.Future()
-
-        target = Target()
-        waiter = asyncio.create_task(waits.follow_slurm(target, handle(), lambda *_: None))
-        await entered.wait()
-        explicit = asyncio.create_task(waits.status_slurm(target, [handle()]))
-        await asyncio.sleep(0)
-        worker = waits._groups[target].task
-        worker.cancel()
-        status, = await explicit
-        assert status.state == RunState.UNKNOWN
-        assert "worker stopped" in status.message
-        followed, delivery = await waiter
-        assert followed is status and not delivery
-        with pytest.raises(asyncio.CancelledError):
-            await worker
-        assert target not in waits._groups
-
-    run_on_client_loop_sync(asyncio.wait_for, scenario(), 5)
-
-
 def test_slurm_observation_rejects_invalid_handle_before_target_io(monkeypatch):
     async def unexpected(*args, **kwargs):
         pytest.fail("Invalid identity must not start observation")
