@@ -379,24 +379,6 @@ def test_processing_reserves_only_selected_content_and_directory_members(tmp_pat
             assert submission_conflicts(record, remote_writer) is remote_expected
 
 
-@pytest.mark.parametrize("shared", [False, True])
-def test_mapping_root_is_literal_in_reservations(tmp_path, shared):
-    from kkrunner.files import FileMapping
-    from kkrunner.targets import SshTarget
-
-    local, remote = tmp_path / "mount[1]", "/work/project[1]"
-    record = RunRecord.new(directory=local, remote_directory=remote, target=SshTarget("cluster"),
-        files=FileManifest(mapping=FileMapping(local, remote, filesystem_id="fs", shared_filesystem=shared),
-            outputs=OutputFiles(declarations=(FileEntry(local / "*.dat", remote + "/*.dat", kind="pattern"),))))
-    for root, expected in ((remote, True), (remote.replace("[1]", "[2]"), False),
-                           (remote.replace("[1]", "1"), False)):
-        writer = RunRecord.new(directory=tmp_path / "peer", remote_directory=remote, target=SshTarget("peer"),
-            files=FileManifest(mapping=FileMapping(tmp_path / "peer", remote, filesystem_id="fs"),
-                outputs=OutputFiles(declarations=(FileEntry(remote_path=root + "/result.dat"),))))
-        assert submission_conflicts(record, writer) is expected
-        assert submission_conflicts(writer, record) is expected
-
-
 def test_save_only_scope_uses_literal_configured_mapping_root(tmp_path):
     from dataclasses import replace
     from kkrunner.files import FileMapping, FileSpec

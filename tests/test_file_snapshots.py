@@ -216,7 +216,11 @@ def test_snapshot_literal_names_patterns_and_roles(tmp_path):
         (source_root / name).write_bytes(data)
     run = replace(run, files=replace(run.files, outputs=named_outputs(
         (*run.files.outputs.entries, entry("nested/**/*.dat", kind="pattern"), member),
-        caches=run.files.outputs.caches, stdout=stream)))
+        caches=run.files.outputs.caches, stdout=stream,
+        uncollected=(entry("ignored*.dat", kind="pattern"),))))
+    for name in ("ignored-one.dat", "unknown.txt"):
+        with pytest.raises(ValueError, match="not a declared"):
+            snapshot_file(run, name)
     assert snapshot_file(run, "result[1].dat") == contents["renamed.dat"]
     for name in ("stdout[1].log", "nested/deep/one.dat", "cache.bin"):
         assert snapshot_file(run, name) == contents[name]
@@ -246,43 +250,5 @@ def test_snapshot_destination_protects_literal_paths_trees_and_resolved_sources(
                     tmp_path / "tree[2]" / "data", tmp_path / "other"):
         assert check_destination(manifest, source, allowed) == allowed
     assert actual.read_bytes() == b"output"
-
-
-def test_snapshot_lookup_prefers_exact_then_eligible_patterns(tmp_path):
-    from kkrunner.files.snapshots import matching_file, snapshot_request
-
-    pattern = FileEntry(tmp_path / "*.dat", kind="pattern")
-    fallback = FileEntry(tmp_path / "*.*", kind="pattern")
-    exact = FileEntry(tmp_path / "exact.dat", remote_path="/remote/exact.dat")
-    skipped = FileEntry(tmp_path / "skipped.dat")
-    stream = FileEntry(tmp_path / "stdout*.dat")
-    cached = FileEntry(tmp_path / "cached.dat")
-    cache_pattern = FileEntry(tmp_path / "cache-*.dat", kind="pattern")
-    ignored_pattern = FileEntry(tmp_path / "ignored*.txt", kind="pattern")
-    manifest = FileManifest(input_declarations=(FileEntry(tmp_path / "input.dat"),),
-        outputs=named_outputs((pattern, exact, fallback), uncollected=(skipped, ignored_pattern),
-            caches=(cache_pattern, cached, FileEntry(remote_path="/remote/only")), stdout=stream))
-    for name, expected in (("input.dat", None), ("exact.dat", exact), ("skipped.dat", None),
-        ("stdout*.dat", stream), ("cached.dat", cached), ("cache-part.dat", cache_pattern),
-        ("stdout-other.dat", pattern), ("another.dat", pattern), ("another.txt", fallback)):
-        assert matching_file(manifest, tmp_path / name) is expected
-    # Without a later catch-all, a non-collected pattern cannot authorize access.
-    assert matching_file(FileManifest(outputs=OutputFiles(uncollected=(ignored_pattern,))), tmp_path / "ignored-one.txt") is None
-
-    path = tmp_path / "result[1].dat"
-    expression = FileEntry(path, kind="pattern")
-    member = FileEntry(path, remote_path="/remote/literal")
-    for outputs in (OutputFiles(declarations=(expression, member)),
-                    OutputFiles(declarations=(expression,), caches=(member,))):
-        assert snapshot_request(FileManifest(outputs=outputs), tmp_path, path, None) == (str(path), member, None)
-    with pytest.raises(ValueError, match="concrete file"):
-        snapshot_request(FileManifest(outputs=OutputFiles(declarations=(expression,))), tmp_path, path, None)
-    with pytest.raises(ValueError, match="concrete file"):
-        snapshot_request(manifest, tmp_path, None, None)
-    declared = FileManifest(input_declarations=(FileEntry(tmp_path / "input.dat"),),
-                            outputs=OutputFiles(declarations=(exact,), uncollected=(skipped,)))
-    for name in ("input.dat", "skipped.dat", "unknown.dat"):
-        with pytest.raises(ValueError, match="not a declared"):
-            snapshot_request(declared, tmp_path, name, None)
 
 

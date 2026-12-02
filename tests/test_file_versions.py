@@ -259,29 +259,6 @@ def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure
     assert dict(files.outputs.cache_baselines) == baselines
 
 
-def test_final_capture_preserves_input_and_output_identity(tmp_path):
-    from kkrunner.files import FileEntry, FileManifest
-    from kkrunner.files.availability import snapshot_result_files
-
-    path = tmp_path / "out"
-    path.write_text("original")
-    original = FileVersion.capture(path)
-    path.write_text("published")
-    current = FileVersion.capture(path)
-    unused = tmp_path / "skipped"
-    unused.write_text("not selected")
-    unused_version = FileVersion.capture(unused)
-    unused.unlink()
-    manifest = FileManifest(input_declarations=None, input_members=(FileEntry(path, version=original),),
-        outputs=OutputFiles(declarations=None, members=(
-            FileEntry(path, availability_state="available", version=current),
-            FileEntry(unused, availability_state="skipped", version=unused_version))))
-    result = snapshot_result_files(manifest, sync=False)
-    assert [entry.version for entry in result.versioned_entries()] == [current, original]
-    assert [entry.version for entry in result.versioned_entries(original_input=True)] == [original]
-    assert result.outputs.members[1].version is None
-
-
 def test_file_identity_normalizes_before_observing_symlink_parent(tmp_path, monkeypatch):
     from kkrunner.files import FileManifest
 
@@ -372,5 +349,8 @@ def test_staging_keeps_original_input_versions_after_collection(tmp_path):
     result = discover_and_collect(attached_file_fixture(staging.target, before),
         ExecutionStatus(RunState.FINISHED, return_code=0))
     assert input_versions(result) == input_versions(before)
+    assert {entry.version for entry in result.versioned_entries(original_input=True)} == {
+        entry.version for entry in result.inputs if entry.version is not None}
+    assert result.outputs.stdout.version.is_current(out)
     assert all(entry.version.state(entry.local_path) is FileState.OVERWRITTEN
                for entry in result.inputs if entry.version is not None)
