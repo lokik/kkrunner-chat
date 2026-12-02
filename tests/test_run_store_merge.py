@@ -316,7 +316,7 @@ def test_file_progress_reactivation_clears_completion_without_changing_native_ou
     failed = ready.update_files(file_state=RunFileState.FAILED,
                                 file_failure_phase=FailurePhase.POSTPROCESSING,
                                 file_message="parser error")
-    assert failed.finished_at is not None
+    assert failed.finished_at == failed.updated_at
     processing = failed.update_files(file_state=RunFileState.POSTPROCESSING)
     assert processing.finished_at is None
     assert processing.file_failure_phase is None
@@ -324,7 +324,7 @@ def test_file_progress_reactivation_clears_completion_without_changing_native_ou
     assert processing.state == ended.state
     assert processing.return_code == ended.return_code
     completed = processing.update_files(file_state=RunFileState.POSTPROCESSED)
-    assert completed.finished_at is not None
+    assert completed.finished_at == completed.updated_at
     assert completed.update_files(file_state=RunFileState.POSTPROCESSED) == completed
     if storage != "local":
         assert store.get(record.id) == completed

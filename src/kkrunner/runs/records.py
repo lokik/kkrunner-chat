@@ -230,7 +230,6 @@ class RunRecord:
                 from kkrunner.runs.processing import skipped_collection_fields
 
                 changes.update(skipped_collection_fields(latest.execution.target, latest.files))
-                changes["finished_at"] = _now()
             elif latest.file_state in (RunFileState.NEW, RunFileState.WAITING):
                 # The producer supplied its final decision, not a file plan.
                 # Discovery and collection retain the same file reservation.
@@ -324,10 +323,6 @@ class RunRecord:
                 file_state = RunFileState.DONE
             changes.update(file_state=file_state, file_failure_phase=file_failure_phase,
                            file_message=file_message)
-            if not file_state.is_terminal:
-                changes["finished_at"] = None
-            elif self.is_active:
-                changes["finished_at"] = _now()
         return _changed_record(self, **changes)
 
     def begin_submission(self):
@@ -393,7 +388,10 @@ def _has_record_changes(record, changes):
 def _changed_record(record, **changes):
     if not _has_record_changes(record, changes):
         return record
-    return replace(record, updated_at=_now(), **changes)
+    now = _now()
+    if (state := changes.get("file_state")) is not None and state.is_terminal != record.file_state.is_terminal:
+        changes["finished_at"] = now if state.is_terminal else None
+    return replace(record, updated_at=now, **changes)
 
 
 def _native_changes(record, latest, status, *, backend_id=None):

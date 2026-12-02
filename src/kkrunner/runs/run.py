@@ -334,14 +334,15 @@ class Run:
         accepted = False
         error = None
         try:
-            if self.state == RunState.CANCELLED:
-                raise asyncio.CancelledError("Run was cancelled before submission")
+            with self._lock:
+                if self.state == RunState.CANCELLED:
+                    raise asyncio.CancelledError("Run was cancelled before submission")
+                if manager is None:
+                    self._set_file_state(RunFileState.PREPROCESSING)
             from kkrunner.client.file_session import prepare_submission
 
             if manager is not None:
                 self._adopt_submission_namespace(mapping)
-            else:
-                self._set_file_state(RunFileState.PREPROCESSING)
             if self.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled before preprocessing")
             if self._preprocess is not None:
@@ -469,7 +470,6 @@ class Run:
         definitely_absent = isinstance(exc, SubmissionNotStarted) or not submitted
         cancelled = definitely_absent and record.state == RunState.CANCELLED
         self._exception = asyncio.CancelledError("Run was cancelled before submission") if cancelled else exc
-        files = record.files
         try:
             try:
                 _close_distinct(handles)
@@ -478,10 +478,10 @@ class Run:
                 logging.getLogger(__name__).warning(
                     "File cleanup after failed submission also failed: %s", close_error,
                 )
-            if definitely_absent:
+            if definitely_absent and record.is_active:
                 self._set_file_state(**skipped_collection_fields(
-                    record.execution.target, files,
-                    preprocessing_error=str(exc) if not submitted and not cancelled else None,
+                    record.execution.target, record.files,
+                    preprocessing_error=str(exc) if record.state == RunState.NEW else None,
                 ))
             # Otherwise retain the files needed by a possibly live producer.
         finally:
