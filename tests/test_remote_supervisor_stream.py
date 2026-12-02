@@ -303,11 +303,13 @@ def test_supervisor_rejects_invalid_observation_and_accepts_valid_request(tmp_pa
     asyncio.run(check())
 
 
-def test_attached_supervisor_detects_only_inherited_connection_disconnect(tmp_path, _socket_path):
+@pytest.mark.parametrize("persist_streams", [False, True])
+def test_attached_supervisor_detects_only_inherited_connection_disconnect(tmp_path, _socket_path, persist_streams):
     import socket
 
     async def run():
-        streams = _streams(tmp_path / "out", tmp_path / "err")
+        streams = _streams(tmp_path / "out" if persist_streams else None,
+                           tmp_path / "err" if persist_streams else None)
         await streams.start(_socket_path())
         connection, supervisor = socket.socketpair()
         owner_writer = None
@@ -333,6 +335,17 @@ def test_attached_supervisor_detects_only_inherited_connection_disconnect(tmp_pa
                 await asyncio.wait_for(subscriber_task, 2)
                 assert subscriber not in streams._connections
                 assert not streams.stop_requested.done()
+                for _ in range(2):
+                    peer_reader, peer_writer = await asyncio.open_unix_connection(streams.socket_path)
+                    peer_writer.write(b'{"command":"observe","output":true,"offsets":{"out":0,"err":0}}\\n')
+                    await peer_writer.drain()
+                    assert await asyncio.wait_for(peer_reader.readexactly(8), 2) == STREAM_MAGIC
+                    peer = next(c for c in _registered(streams) if not c.owner)
+                    task = streams._connections[peer]
+                    peer_writer.close()
+                    await peer_writer.wait_closed()
+                    await asyncio.wait_for(task, 2)
+                    assert peer not in streams._connections and not streams.stop_requested.done()
 
                 owner_writer.close()
                 await owner_writer.wait_closed()
@@ -441,35 +454,6 @@ def test_owner_disconnect_during_terminal_delivery_does_not_request_stop(monkeyp
                 await streams.finish()
             else:
                 await asyncio.gather(finishing, return_exceptions=True)
-
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize("persist_streams", (False, True))
-def test_detached_supervisor_releases_silent_disconnected_followers(tmp_path, persist_streams, _socket_path):
-
-    async def run():
-        out = tmp_path / "out" if persist_streams else None
-        err = tmp_path / "err" if persist_streams else None
-        streams = _streams(out, err)
-        await streams.start(_socket_path())
-        try:
-            for _ in range(3):
-                reader, writer = await asyncio.open_unix_connection(streams.socket_path)
-                writer.write(b'{"command":"observe","output":true,"offsets":{"out":0,"err":0}}\n')
-                await writer.drain()
-                assert await reader.readexactly(8) == STREAM_MAGIC
-                assert len(_registered(streams)) == 1
-                follower = next(iter(_registered(streams)))
-                task = streams._connections[follower]
-                writer.close()
-                await writer.wait_closed()
-                await asyncio.wait_for(task, 2)
-                assert not streams._connections
-                assert not streams.stop_requested.done()
-            await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
-        finally:
-            await streams.finish()
 
     asyncio.run(run())
 
@@ -1014,42 +998,48 @@ def test_supervisor_syncs_named_streams_before_their_distinct_parent_directories
 
     asyncio.run(run())
 
-@pytest.mark.parametrize("missing", [False, True])
-def test_retired_supervisor_replays_named_output_using_confirmed_facts(tmp_path, monkeypatch, missing):
-    import io
+@pytest.mark.parametrize("scenario, offset", [
+    ("finished", 5), ("missing", 5), ("launch", None), ("launch", 0), ("launch", 1),
+])
+def test_retired_supervisor_uses_confirmed_facts_without_replaying_old_outputs(tmp_path, monkeypatch, scenario, offset):
     from kkrunner.backends.implementations.supervised import backend
 
     output = tmp_path / "out"
-    if not missing:
+    if scenario != "missing":
         output.write_bytes(b"firstsecond")
-    facts = {"state": "finished", "return_code": 0}
+    facts = ({"state": "failed", "return_code": 127, "failure_phase": "launch",
+              "error": "Executable not found"} if scenario == "launch" else
+             {"state": "finished", "return_code": 0})
+    original = dict(facts)
     calls = []
-
-    def status(handle):
-        calls.append(handle)
-        return facts
-
     handle = {"socket_path": str(tmp_path / "retired.sock")}
     monkeypatch.setattr(backend, "decode_supervised_handle", lambda *args, **kwargs: handle)
+
+    def status(value):
+        calls.append(value)
+        return facts
+
     monkeypatch.setattr(backend, "_status", status)
 
     async def check():
         sink = io.BytesIO()
-        reply = await asyncio.wait_for(follow_backend(backend.SupervisedBackend,
-            "unused", sink, io.BytesIO(), stdout_path=str(output),
-            stdout_offset=5, stderr_offset=None,
+        reply = await asyncio.wait_for(follow_backend(
+            backend.SupervisedBackend, "saved", sink, io.BytesIO(), stdout_path=str(output),
+            stdout_offset=offset, stderr_offset=None,
         ), 2)
-        if missing:
-            assert sink.getvalue() == b""
+        if scenario == "launch":
+            expected = dict(facts)
+            if offset == 1:
+                expected["output_error"] = "Offset is beyond the spool of a calculation that never started"
+            assert reply == expected
+        elif scenario == "missing":
             error = reply["output_error"]
             assert str(output) in error
-            assert reply == dict(facts, failure_phase=None, error=None,
-                                 output_error=error, output_drained=False)
+            assert reply == dict(facts, failure_phase=None, error=None, output_error=error, output_drained=False)
         else:
-            assert sink.getvalue() == b"second"
             assert reply == dict(facts, failure_phase=None, error=None, output_drained=True)
-        assert calls == [handle]
-        assert facts == {"state": "finished", "return_code": 0}
+        assert sink.getvalue() == (b"second" if scenario == "finished" else b"")
+        assert calls == [handle] and facts == original
 
     asyncio.run(check())
 
@@ -1341,42 +1331,6 @@ def test_supervisor_follow_cleanup_preserves_received_facts(_socket_path, monkey
             await asyncio.wait_for(closed.wait(), 2)
 
     asyncio.run(check())
-
-
-@pytest.mark.parametrize("offset", [None, 0, 1])
-def test_retired_supervisor_launch_failure_preserves_native_receipt(tmp_path, monkeypatch, offset):
-    from kkrunner.backends.implementations.supervised import backend
-
-    facts = {"state": "failed", "return_code": 127, "failure_phase": "launch",
-             "error": "Executable not found"}
-    handle = {"socket_path": str(tmp_path / "retired")}
-    monkeypatch.setattr(backend, "decode_supervised_handle", lambda *args, **kwargs: handle)
-    queried = []
-
-    def status(value):
-        queried.append(value)
-        return facts
-
-    monkeypatch.setattr(backend, "_status", status)
-    # A previous calculation's file must never be replayed after launch failure.
-    path = tmp_path / "out"
-    path.write_bytes(b"old output")
-
-    async def exercise():
-        sink = io.BytesIO()
-        reply = await follow_backend(backend.SupervisedBackend,
-            "saved", sink, io.BytesIO(), stdout_path=path,
-            stdout_offset=offset, stderr_offset=None,
-        )
-        expected = dict(facts)
-        if offset == 1:
-            expected["output_error"] = "Offset is beyond the spool of a calculation that never started"
-        assert reply == expected
-        assert sink.getvalue() == b""
-        assert queried == [handle]
-        assert "output_error" not in facts
-
-    asyncio.run(exercise())
 
 
 @pytest.mark.parametrize("owner", [False, True])

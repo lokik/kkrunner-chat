@@ -463,7 +463,9 @@ def test_preconnected_supervisor_launch_and_output_policy(tmp_path, monkeypatch,
         spec = _spec(tmp_path, wr, detached=detached, argv=[
             sys.executable, "-c",
             "from pathlib import Path; import sys; print('first', flush=True); "
-            "print('warning', file=sys.stderr, flush=True); Path('started').touch()",
+            ("print('warning', file=sys.stderr, flush=True); "
+             + ("sys.stdout.buffer.write(b'x' * 1048576); sys.stdout.buffer.flush(); " if not output else "")
+             + "Path('started').touch()"),
         ])
         spec["initial_output"] = output
         if output:
@@ -504,7 +506,7 @@ def test_preconnected_supervisor_launch_and_output_policy(tmp_path, monkeypatch,
             if named_stderr:
                 assert (tmp_path / "stderr").read_bytes() == b"warning\n"
             if not output:
-                assert (tmp_path / "stdout").read_bytes() == b"first\n"
+                assert (tmp_path / "stdout").read_bytes() == b"first\n" + b"x" * 1048576
         finally:
             connection.close()
             if not task.done():
