@@ -1284,14 +1284,6 @@ def test_settlement_resolves_unconfirmed_publication_before_release(tmp_path, mo
     ack_error = ValueError("acknowledgement failed")
     acknowledged, notified = [], []
     observation_failure = OSError("output replay failed")
-    if observe_error:
-        run.add_output_listener(lambda *_: None)
-
-        def fail_observation(**kwargs):
-            raise observation_failure
-
-        monkeypatch.setattr(run, "_execute_native", fail_observation)
-
     if publish_error:
         original = RunRecord.update_files
 
@@ -1316,7 +1308,7 @@ def test_settlement_resolves_unconfirmed_publication_before_release(tmp_path, mo
 
     monkeypatch.setattr(run_module, "acknowledge_receipts", acknowledge)
     run.callback = notify
-    run._finish()
+    run._finish(error=observation_failure if observe_error else None)
 
     assert run.result is None
     assert run.record == manager.store.get(run.id)
@@ -1328,8 +1320,8 @@ def test_settlement_resolves_unconfirmed_publication_before_release(tmp_path, mo
 
 @pytest.mark.parametrize("terminal", [False, True])
 @pytest.mark.parametrize("observation_fails", [False, True])
-def test_native_boundary_closes_streams_before_pending_or_incomplete_result(
-    tmp_path, monkeypatch, terminal, observation_fails,
+def test_file_completion_closes_streams_before_pending_or_incomplete_result(
+    tmp_path, terminal, observation_fails,
 ):
     from kkrunner.runs.base import ExecutionSpec
     from types import SimpleNamespace
@@ -1340,19 +1332,16 @@ def test_native_boundary_closes_streams_before_pending_or_incomplete_result(
     close_error = OSError("stream close failed")
     closed = []
 
-    def observe(**kwargs):
-        status = (ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True)
-                  if terminal else ExecutionStatus(RunState.UNKNOWN))
-        run._record_native(status)
-        if observation_fails:
-            raise original
+    status = (ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True)
+              if terminal else ExecutionStatus(RunState.UNKNOWN))
+    run._record_native(status)
 
     def close():
         closed.append(True)
         raise close_error
 
-    monkeypatch.setattr(run, "_execute_native", observe)
-    run._finish(handles=(SimpleNamespace(close=close),))
+    run._finish(handles=(SimpleNamespace(close=close),),
+                error=original if observation_fails else None)
 
     assert closed == [True]
     assert run.exception is (original if observation_fails else close_error)
@@ -1485,7 +1474,7 @@ def test_interrupted_stream_closure_does_not_invent_file_failure(tmp_path, monke
     assert run.record.file_failure_phase is None
 
 
-def test_unfinished_observation_does_not_expose_declared_files(tmp_path, monkeypatch):
+def test_unfinished_observation_does_not_expose_declared_files(tmp_path):
     from kkrunner.runs.run import Run
 
     path = tmp_path / "out"
@@ -1494,7 +1483,6 @@ def test_unfinished_observation_does_not_expose_declared_files(tmp_path, monkeyp
         input_path=path, input_declarations=(FileEntry(path),),
         outputs=OutputFiles(declarations=(FileEntry(path),), stdout_index=0))).update_native(ExecutionStatus(RunState.RUNNING))
     run = Run(record=record)
-    monkeypatch.setattr(run, "_execute_native", lambda **kwargs: None)
     run._finish()
     assert run.exception is None
     assert run.result.state == RunState.RUNNING

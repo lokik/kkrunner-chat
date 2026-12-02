@@ -478,7 +478,7 @@ def test_subscription_replays_only_missing_terminal_output(tmp_path, delivered, 
             seen.clear()
             if initially_enabled:
                 binding.add_output_listener(listener)
-            await asyncio.to_thread(binding._monitor_native, None, follow_options=options)
+            await asyncio.to_thread(binding._monitor_native, follow_options=options)
             binding.remove_output_listener(listener)
             assert binding.record.return_code == 0
             assert "".join(data for kind, data in seen if kind == "out") == "saved\n"
@@ -886,7 +886,7 @@ def test_completed_live_call_replays_only_unconfirmed_requested_named_output(tmp
         if requested:
             binding.add_output_listener(lambda text, kind: seen.append(text))
         await asyncio.to_thread(
-            binding._monitor_native, None, follow_options=dict(stdout_path=str(path), stderr_path=None,
+            binding._monitor_native, follow_options=dict(stdout_path=str(path), stderr_path=None,
                                                                stdout_offset=0, stderr_offset=None),
         )
         assert binding.record.return_code == 0
@@ -946,9 +946,9 @@ def test_native_receipt_is_committed_before_optional_replay(failure, caplog, mon
     options = dict(stdout_path="out", stderr_path=None, stdout_offset=0, stderr_offset=None)
     if failure == "interrupt":
         with pytest.raises(KeyboardInterrupt, match="replay interrupted"):
-            run._monitor_native(None, follow_options=options)
+            run._monitor_native(follow_options=options)
     else:
-        run._monitor_native(None, follow_options=options)
+        run._monitor_native(follow_options=options)
     assert run.record.state is RunState.FINISHED
     assert run.record.return_code == 0
     assert run._observer is None
