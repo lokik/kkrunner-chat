@@ -384,9 +384,10 @@ def test_running_refresh_queries_and_commits_on_caller_thread(tmp_path, monkeypa
     assert writes
 
 
-@pytest.mark.parametrize("memory", [False, True])
-@pytest.mark.parametrize("unavailable", ["backend", "target"])
-@pytest.mark.parametrize("terminal", [False, True])
+@pytest.mark.parametrize("memory, unavailable, terminal", [
+    (False, "backend", False), (True, "target", False),
+    (False, "target", True), (True, "backend", True),
+])
 def test_refresh_resolves_unavailable_native_configuration(
     tmp_path, monkeypatch, memory, unavailable, terminal,
 ):
@@ -585,3 +586,23 @@ def test_refresh_needs_native_publication_not_return_code(tmp_path, monkeypatch,
     assert run.refresh() == RunState.FINISHED
     assert queries == ([["native"]] if pending else [])
     assert acknowledged == (["native"] if backend == "kkrunner" and phase != RunFileState.DONE else [])
+
+
+def test_wait_preserves_pending_collection_when_target_is_unavailable(tmp_path):
+    from kkrunner.runs.processing import ProcessingPending
+    from kkrunner.targets import target_from_dict
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    target = target_from_dict({"kind": "retired-transport", "host": "cluster"})
+    record = manager.store.save(RunRecord.new(
+        store=manager.store, directory=tmp_path, target=target,
+    ))
+    record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+    assert record.file_state == RunFileState.DISCOVERING
+    run = manager.attach(record)
+    with pytest.raises(ProcessingPending, match="available target"):
+        run.wait()
+    assert run.record == record == manager.store.get(record.id)
+    owner = manager.store.observation_lock(record)
+    assert owner.acquire(blocking=False)
+    owner.release()

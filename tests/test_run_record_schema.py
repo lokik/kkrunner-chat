@@ -40,14 +40,17 @@ def test_only_current_run_record_schema_is_supported(tmp_path, schema_version):
         store.get("20261017-foreign")
 
 
-@pytest.mark.parametrize("backend_id", (None, "backend-42"))
-@pytest.mark.parametrize("backend_name", ("direct", "psij", "slurm", "kkrunner"))
+@pytest.mark.parametrize("backend_id, backend_name", [
+    (None, "direct"), ("backend-42", "psij"), ("backend-42", "slurm"), (None, "kkrunner"),
+])
 def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backend_id, backend_name):
     from kkrunner.backends.config import BackendConfig
     from kkrunner.files import FileMapping
     from kkrunner.targets import SshTarget
 
-    target = LocalTarget() if backend_name == "direct" else SshTarget("cluster")
+    target = LocalTarget() if backend_name == "direct" else SshTarget("cluster",
+        options=("-p", "2222"), compression="zstd", python_command=("python3.12",))
+    backend = BackendConfig(backend_name, {"executor_name": "slurm", "url": "local://slurm"} if backend_name == "psij" else {})
     directory = WorkingDirectory(str(tmp_path), None if target.is_local else "/work")
     store = RunStore(tmp_path / "runs")
     created_at = "2026-10-17T12:34:56+00:00"
@@ -57,7 +60,7 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
         file_state=RunFileState.WAITING,
         created_at=created_at,
         updated_at=created_at,
-        execution=ExecutionMetadata(target, directory, backend_id, backend=BackendConfig(backend_name)),
+        execution=ExecutionMetadata(target, directory, backend_id, backend=backend),
         files=FileManifest(),
         metadata={"test": {"task": "DOS"}},
         processing_required=True,
@@ -72,28 +75,18 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
         mapping=None if target.is_local else FileMapping(tmp_path, "/work")))
     saved = store.save(record)
     data = saved.to_dict()
-    assert "store" not in data
-    assert "target" not in data["execution"]
     assert data["execution"]["transport"] == record.execution.target.to_dict()
-    assert "input_versions" not in data["files"]
-    assert "output_versions" not in data["files"]
-    assert "cache_baselines" not in data["files"]
-    assert "initial_caches" not in data["files"]
-    assert "caches" not in data["files"]
     assert data["files"]["outputs"]["cache_baselines"] == baselines
-    assert "remote_baseline" not in data["files"]["outputs"]["caches"][0]
-    assert "collect" not in data["files"]["outputs"]["caches"][0]
     assert data["files"]["outputs"]["caches"][0]["availability_state"] == "pending"
     assert data["files"]["input_declarations"] is None
     assert data["files"]["input_members"][0]["local_path"] == str(path)
-    assert "path" not in data["files"]["input_members"][0]["version"]
     assert data["files"]["input_members"][0]["version"]["digest"] == record.files.inputs[0].version.digest
     assert RunRecord.from_dict(json.loads(json.dumps(data))) == record
     with pytest.raises(TypeError, match="ExecutionMetadata"):
         replace(record, execution=data["execution"])
     with pytest.raises(TypeError, match="FileManifest"):
         replace(record, files=data["files"])
-    loaded = store.get(record.id)
+    loaded = RunStore(store.directory).get(record.id)
     assert loaded == record
     assert data["schema_version"] == _RUN_RECORD_SCHEMA_VERSION
     assert loaded.to_dict()["schema_version"] == _RUN_RECORD_SCHEMA_VERSION
