@@ -35,28 +35,21 @@ async def portable_async_identity(value=None, *, stream=None):
     return value
 
 
-def test_ordinary_operations_do_not_execute_coroutines(portable_endpoint):
+def test_ordinary_and_binary_operations_do_not_execute_coroutines(portable_endpoint):
     target = portable_endpoint
     operation = Operation.standalone(portable_async_identity)
     with pytest.raises(TypeError, match="Native operation must be synchronous"):
         target.call(operation, 42)
     with pytest.raises(TypeError, match="Native operation must be synchronous"):
         asyncio.run(target.call_async(operation, 42))
-
-
-@pytest.mark.parametrize("direction", ("input", "output"))
-def test_binary_bootstrap_requires_synchronous_native_operation(direction):
-    command = operation_command(
-        Operation.standalone(portable_async_identity), python=(sys.executable, "-I", "-S"),
-        stream=direction,
-    )
-    result = subprocess.run(
-        command, input=json.dumps({"args": [], "kwargs": {}}) + "\n",
-        text=True, capture_output=True,
-    )
-    assert result.returncode != 0
-    assert "Native operation must be synchronous" in result.stderr
-    assert "was never awaited" not in result.stderr
+    if not target.is_local:
+        for direction in ("input", "output"):
+            command = operation_command(operation, python=(sys.executable, "-I", "-S"), stream=direction)
+            result = subprocess.run(command, input=json.dumps({"args": [], "kwargs": {}}) + "\n",
+                                    text=True, capture_output=True)
+            assert result.returncode != 0
+            assert "Native operation must be synchronous" in result.stderr
+            assert "was never awaited" not in result.stderr
 
 
 @pytest.mark.parametrize("portable_endpoint, known, output, start", [

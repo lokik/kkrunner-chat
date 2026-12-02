@@ -2,9 +2,6 @@
 
 import asyncio
 
-from tests._helpers import native_run
-
-
 import pytest
 
 from kkrunner.client.output import OutputObserverWarning
@@ -12,7 +9,7 @@ from kkrunner.client.output import OutputObservers
 
 
 @pytest.mark.parametrize("warning_as_error", [False, True])
-def test_observer_failure_and_listener_changes_do_not_interrupt_delivery(warning_as_error, caplog):
+def test_observers_decode_independent_channels_and_isolate_listener_changes(warning_as_error, caplog):
     import warnings
 
     received = []
@@ -22,16 +19,16 @@ def test_observer_failure_and_listener_changes_do_not_interrupt_delivery(warning
         raise RuntimeError("listener failed")
 
     def first(text, kind):
-        received.append(("first", text))
+        received.append(("first", text, kind))
         observers.remove(first)
         observers.remove(first)
         observers.add(third)
 
     def second(text, kind):
-        received.append(("second", text))
+        received.append(("second", text, kind))
 
     def third(text, kind):
-        received.append(("third", text))
+        received.append(("third", text, kind))
 
     observers.add(broken)
     observers.add(first)
@@ -40,8 +37,11 @@ def test_observer_failure_and_listener_changes_do_not_interrupt_delivery(warning
     observers.remove(second)
 
     def deliver():
-        for data in (b"one", b"two", b"three"):
-            observers.emit_bytes(data, "out")
+        for data, kind in ((b"", "out"), (b"bad:\xff", "err"), (b"out:\xe2", "out"),
+                           (b"err:\xc5", "err"), (b"\x82\xac", "out")):
+            observers.emit_bytes(data, kind)
+        observers.finish_bytes()
+        observers.finish_bytes()
 
     if warning_as_error:
         with warnings.catch_warnings():
@@ -53,31 +53,18 @@ def test_observer_failure_and_listener_changes_do_not_interrupt_delivery(warning
             deliver()
         assert len(caught) == 1
     assert received == [
-        ("first", "one"), ("second", "one"),
-        ("second", "two"), ("third", "two"),
-        ("second", "three"), ("third", "three"),
+        ("first", "bad:�", "err"), ("second", "bad:�", "err"),
+        *((listener, text, kind) for text, kind in (("out:", "out"), ("err:", "err"), ("€", "out"), ("�", "err"))
+          for listener in ("second", "third")),
     ]
-
-
-def test_split_utf8_and_incomplete_eof_are_independent_per_channel():
-    seen = []
-    listener = lambda text, kind: seen.append((text, kind))
-    observers = OutputObservers(listener)
-    observers.emit_bytes(b"", "out")
-    observers.emit_bytes(b"bad:\xff", "err")
-    observers.emit_bytes(b"out:\xe2", "out")
-    observers.emit_bytes(b"err:\xc5", "err")
-    observers.emit_bytes(b"\x82\xac", "out")
-    observers.finish_bytes()
-    observers.finish_bytes()
-    assert seen == [("bad:�", "err"), ("out:", "out"), ("err:", "err"), ("€", "out"), ("�", "err")]
-    seen.clear()
+    received.clear()
     observers.emit_bytes(b"\xc5", "out")
-    observers.remove(listener)
+    observers.remove(second)
+    observers.remove(third)
     observers.emit_bytes(b"ignored", "out")
-    observers.add(listener)
+    observers.add(second)
     observers.emit_bytes(b"new", "out")
-    assert seen == [("new", "out")]
+    assert received == [("second", "new", "out")]
 
 
 @pytest.mark.parametrize("path, initial, source_offset, rejected, sink_fails", [
@@ -125,5 +112,3 @@ def test_client_cursor_commits_only_after_receiver_accepts_chunk(path, initial, 
         assert accepted == ([] if rejected or sink_fails else [(b"ok", "out")])
 
     asyncio.run(check())
-
-
