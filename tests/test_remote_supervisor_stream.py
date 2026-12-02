@@ -208,20 +208,19 @@ async def test_supervisor_follow_uses_one_channel_for_equivalent_paths(tmp_path,
             await streams.finish()
 
 
-@pytest.mark.parametrize("invalid", [
-    *({"offsets": offsets} for offsets in (None, {}, {"out": 0}, {"out": 2, "err": 0})),
-    *({"output": value} for value in (None, 0, "true")),
-    {"omit_output": True},
-])
+@pytest.mark.parametrize("invalid, output", [
+    ({"offsets": offsets}, output)
+    for offsets in (None, {}, {"out": 0}, {"out": 2, "err": 0}) for output in (False, True)
+] + [({"output": value}, True) for value in (None, 0, "true")] + [({"omit_output": True}, True)])
 @async_test
-async def test_supervisor_rejects_invalid_observation(tmp_path, _socket_path, invalid):
+async def test_supervisor_rejects_invalid_observation(tmp_path, _socket_path, invalid, output):
     import json
 
     streams = _streams(tmp_path / "out", tmp_path / "err")
     await streams.start(_socket_path())
     try:
         await streams.publish("out", b"a")
-        request = dict(command="observe", output=True, offsets={"out": 0, "err": 0})
+        request = dict(command="observe", output=output, offsets={"out": 0, "err": 0})
         request.update(invalid)
         if request.pop("omit_output", False):
             del request["output"]
