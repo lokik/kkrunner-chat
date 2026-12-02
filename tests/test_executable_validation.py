@@ -8,31 +8,37 @@ import pytest
 
 from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.contracts import SubmissionNotStarted
-from kkrunner.backends.support.process import prepare_mpi, validate_executable
-from kkrunner.targets.contracts import Operation
-from tests.transfer_helpers import LoopbackSshTransport
+from kkrunner.backends.support.process import validate_executable
 
 
-def mpi_request(directory, executable):
-    return {
-        "argv": [sys.executable], "mpi_argv": [str(executable)],
-        "mpi_uses_stdin": True,
-        "directory": str(directory),
-        "mpi": {"required": True, "launcher": [sys.executable]},
+@pytest.mark.skipif(os.name != "posix", reason="POSIX supervisor and executable permissions")
+@pytest.mark.parametrize("missing_part", ["serial", "payload", "launcher", "permission"])
+def test_supervised_invalid_executable_is_rejected_before_launch_and_cleanup(tmp_path, monkeypatch, missing_part):
+    missing = tmp_path / "missing"
+    stale = tmp_path / "previous"
+    stale.touch()
+    argv = [sys.executable]
+    request = {
+        "argv": argv, "mpi_argv": [str(missing)], "mpi_uses_stdin": True,
+        "directory": str(tmp_path), "detached": True,
+        "mpi": {"required": True, "launcher": argv},
+        "output_declarations": [[str(stale), "file"]],
     }
-
-
-@pytest.mark.parametrize("missing_part", ["payload", "launcher"])
-def test_missing_mpi_executable_is_reported_across_invocation_boundaries(tmp_path, missing_part):
-    missing = tmp_path / ("custom-mpirun" if missing_part == "launcher" else "embscfMPI")
-    request = mpi_request(tmp_path, sys.executable if missing_part == "launcher" else missing)
-    if missing_part == "launcher":
-        request["mpi"]["launcher"] = [str(missing)]
-    with pytest.raises(FileNotFoundError, match="Executable not found") as error:
-        prepare_mpi(request)
-    assert str(missing) in str(error.value)
-    assert error.value.filename == str(missing)
+    if missing_part == "serial":
+        request.update(argv=[str(missing)], mpi_argv=None)
+    elif missing_part == "launcher":
+        request.update(mpi_argv=argv, mpi={"required": True, "launcher": [str(missing)]})
+    elif missing_part == "permission":
+        missing.write_text("not executable")
+        missing.chmod(0o644)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("Invalid executable must not start a supervisor"))
+    error_type = PermissionError if missing_part == "permission" else FileNotFoundError
+    with pytest.raises(SubmissionNotStarted, match="not runnable" if missing_part == "permission" else "Executable not found") as error:
+        SupervisedBackend.submit(request)
+    assert isinstance(error.value.__cause__, error_type)
+    assert error.value.__cause__.filename == str(missing)
     assert str(tmp_path) in str(error.value)
+    assert stale.exists()
 
 
 @pytest.mark.parametrize("relative", ["./program", "bin/program", "program"])
@@ -48,29 +54,6 @@ def test_relative_executable_uses_target_cwd_and_path(monkeypatch, tmp_path, rel
     monkeypatch.setenv("PATH", ".")
     validate_executable(relative, directory=tmp_path)
 
-
-
-@pytest.mark.skipif(os.name != "posix", reason="POSIX executable permissions")
-def test_existing_nonexecutable_file_is_reported_as_permission_error(tmp_path):
-    target = tmp_path / "embscfMPI"
-    target.write_text("not executable")
-    target.chmod(0o644)
-    with pytest.raises(PermissionError, match="not runnable") as error:
-        prepare_mpi(mpi_request(tmp_path, target))
-    assert error.value.filename == str(target)
-
-
-@pytest.mark.parametrize("use_mpi", [False, True])
-def test_supervised_missing_program_never_starts_supervisor(monkeypatch, tmp_path, use_mpi):
-    def unexpected_launch(*_args, **_kwargs):
-        pytest.fail("A missing MPI payload must be rejected before supervisor launch")
-
-    monkeypatch.setattr(subprocess, "Popen", unexpected_launch)
-    request = mpi_request(tmp_path, tmp_path / "embscfMPI")
-    if not use_mpi:
-        request.update(argv=[str(tmp_path / "embscf")], mpi_argv=None)
-    with pytest.raises(SubmissionNotStarted, match="Executable not found"):
-        SupervisedBackend.submit(request)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX PATH and executable permissions")
