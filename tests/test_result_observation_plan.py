@@ -556,3 +556,27 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
         assert compared == ([str(first)] if case == "retained" else [])
     else:
         assert set(receipts) == ({str(first), str(second)} if case == "separate" else {str(first)})
+
+
+@pytest.mark.parametrize("policy", [FileSyncPolicy.ALWAYS, FileSyncPolicy.MISSING])
+def test_collection_rejects_rewrite_between_publication_and_capture(tmp_path, monkeypatch, policy):
+    from kkrunner.files import availability
+    from kkrunner.files.manifest import OutputFiles
+    from .transfer_helpers import LoopbackFileTransfer
+
+    local, remote = paired_directories(tmp_path)
+    path, source = local / "result", remote / "result"
+    path.write_text("result")
+    source.write_text("result")
+    files = FileManifest(mapping=FileMapping(local, remote), output_sync=policy,
+        outputs=OutputFiles(declarations=None, members=(FileEntry(path, source),)))
+    capture = availability.snapshot_result_files
+
+    def rewrite(files, **kwargs):
+        path.write_text("another producer")
+        return capture(files, **kwargs)
+
+    monkeypatch.setattr(availability, "snapshot_result_files", rewrite)
+    collected, error = file_session_module.collect_results(LoopbackFileTransfer(), files, sync=False)
+    assert isinstance(error, OSError) and "File identity changed before capture" in str(error)
+    assert collected.outputs.captured_at is None
