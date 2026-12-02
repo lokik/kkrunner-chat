@@ -193,6 +193,7 @@ _MISSING = object()
     (("processing_required",), 1, None),
     (("id",), "../another-record", None),
     (("return_code",), "0", None),
+    *[((field,), "invalid", None) for field in ("state", "file_state", "failure_phase", "file_failure_phase")],
     (("message",), {}, None),
     (("execution", "backend_id"), "", "backend_id"),
     (("execution", "backend_id"), 42, "backend_id"),
