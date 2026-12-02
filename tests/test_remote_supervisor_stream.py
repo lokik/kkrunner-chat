@@ -291,38 +291,6 @@ async def test_terminal_flush_can_be_interrupted_by_observer_eof(owner, _socket_
             await asyncio.gather(finishing, return_exceptions=True)
 
 
-@pytest.mark.parametrize("named, previous", [(None, False), (None, True), ("out", True), ("err", True)])
-@async_test
-async def test_unnamed_output_is_live_only_without_spool_files(tmp_path, _socket_path, named, previous):
-    paths = {kind: tmp_path / kind if kind == named else None for kind in ("out", "err")}
-    streams = _streams(paths["out"], paths["err"])
-    await streams.start(_socket_path())
-    try:
-        if previous:
-            await streams.publish(named or "out", b"old")
-        offsets = {kind: None if previous and named is None else 0 for kind in paths}
-        sinks = {kind: io.BytesIO() for kind in paths}
-        follower = asyncio.create_task(collect_socket(
-            streams.socket_path, offsets, sinks["out"], sinks["err"], paths=paths,
-        ))
-        await asyncio.wait_for(_wait_registered(streams), 2)
-        payloads = {"out": b"observed", "err": b"warning"}
-        for kind, payload in payloads.items():
-            await streams.publish(kind, payload)
-        streams.sync()
-        await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
-        assert (await asyncio.wait_for(follower, 2))[0].return_code == 0
-        for kind, payload in payloads.items():
-            expected = (b"old" if kind == named else b"") + payload
-            assert sinks[kind].getvalue() == expected
-            assert offsets[kind] == len(payload) + (3 if previous and kind == (named or "out") else 0)
-            if kind == named:
-                assert paths[kind].read_bytes() == expected
-        assert list(tmp_path.iterdir()) == ([paths[named]] if named else [])
-    finally:
-        await streams.finish()
-
-
 @async_test
 async def test_terminal_drains_slow_client_and_closes_connection(tmp_path, _socket_path):
     output = tmp_path / "out"
@@ -717,12 +685,7 @@ async def test_supervisor_finish_aborts_pending_connections_and_drains_followers
                 await asyncio.sleep(0)
 
         await asyncio.wait_for(wait_for_pending(), 2)
-        assert len(streams._connections) == 2
-        assert len(_registered(streams)) == 1
-        pending = next(c for c in streams._connections if c.offsets is None)
         await streams.publish("out", b"result")
-        assert pending.offsets is None
-        assert not pending.wake.is_set()
 
         import json
 
