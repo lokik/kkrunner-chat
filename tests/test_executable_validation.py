@@ -41,21 +41,6 @@ def test_supervised_invalid_executable_is_rejected_before_launch_and_cleanup(tmp
     assert stale.exists()
 
 
-@pytest.mark.parametrize("relative", ["./program", "bin/program", "program"])
-def test_relative_executable_uses_target_cwd_and_path(monkeypatch, tmp_path, relative):
-    target = tmp_path / relative
-    target.parent.mkdir(exist_ok=True)
-    target.write_text("#!/bin/sh\nexit 0\n")
-    target.chmod(0o755)
-    if relative == "program":
-        monkeypatch.setenv("PATH", str(tmp_path / "elsewhere"))
-        with pytest.raises(FileNotFoundError, match="Executable not found"):
-            validate_executable(relative, directory=tmp_path)
-    monkeypatch.setenv("PATH", ".")
-    validate_executable(relative, directory=tmp_path)
-
-
-
 @pytest.mark.skipif(os.name != "posix", reason="POSIX PATH and executable permissions")
 def test_path_search_distinguishes_unrunnable_from_missing_and_tries_later_entries(tmp_path, monkeypatch):
     first, second = tmp_path / "first", tmp_path / "second"
@@ -69,7 +54,13 @@ def test_path_search_distinguishes_unrunnable_from_missing_and_tries_later_entri
     executable.chmod(0o755)
     monkeypatch.setenv("PATH", os.pathsep.join(("first", "second", "first")))
 
-    validate_executable("program", directory=tmp_path)
+    for name in ("program", "./second/program", "second/program"):
+        validate_executable(name, directory=tmp_path)
+    monkeypatch.setenv("PATH", "elsewhere")
+    with pytest.raises(FileNotFoundError, match="Executable not found"):
+        validate_executable("program", directory=tmp_path)
+    validate_executable("./second/program", directory=tmp_path)
+    monkeypatch.setenv("PATH", os.pathsep.join(("first", "second", "first")))
     executable.unlink()
     with pytest.raises(PermissionError, match="not runnable"):
         validate_executable("program", directory=tmp_path)

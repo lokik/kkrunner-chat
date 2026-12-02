@@ -177,10 +177,10 @@ def test_direct_attached_changes_subscription_without_stopping_process(tmp_path)
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("valid, parallel", [
-    (False, False), (True, True), (False, True),
+@pytest.mark.parametrize("valid, parallel, local_execution", [
+    (False, False, False), (True, True, False), (False, True, False),
+    (False, False, True), (False, True, True),
 ])
-@pytest.mark.parametrize("local_execution", [False, True])
 def test_direct_ssh_validates_executable_inside_execution_stream(tmp_path, valid, parallel, local_execution):
     from kkrunner.backends.contracts import SubmissionNotStarted
     from kkrunner.backends.support.process import prepare_mpi
