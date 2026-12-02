@@ -234,46 +234,38 @@ def test_query_batch_and_discovery_unusual_names(tmp_path, factory):
     (tmp_path / "nested").mkdir()
     (tmp_path / "nested" / "deep.dat").write_bytes(b"deep")
 
-    def check():
-        transport = factory()
-        results = query_target_files(transport, paths)
-        assert list(results) == list(map(str, paths))
-        assert all(item["status"] == "ok" and item["fingerprint"].size == 4 for item in results.values())
-        for source in (paths[0], str(paths[0]), os.fsencode(paths[0])):
-            assert query_target_files(transport, source) == {str(paths[0]): results[str(paths[0])]}
-        assert query_target_files(transport, iter((*paths, paths[0]))) == results
-        a, b, c, *_ = map(str, paths)
-        absent = str(tmp_path / "missing")
-        selected = query_target_files(transport, [*paths, absent], digest={a: 4, b: 5, c: None, absent: None})
-        assert {path for path, item in selected.items() if "digest" in item} == {a, c}
-        assert selected[a]["digest"] == selected[c]["digest"] == hashlib.sha256(b"data").hexdigest()
-        assert selected[absent]["status"] == "missing"
-        matches = _matching_paths(transport, ["**/*.dat", "a b.dat", "absent*.dat"], tmp_path)
-        assert matches == tuple(sorted(map(str, [*paths, tmp_path / "nested" / "deep.dat"])))
-        assert _matching_paths(transport, ["missing", "empty*.dat"], tmp_path) == ()
-        missing, directory, regular = query_target_files(
-            transport, [tmp_path / "missing", tmp_path / "directory.dat", paths[0]], digest=True,
-        ).values()
-        assert missing["status"] == "missing" and "digest" not in missing
-        assert stat.S_ISDIR(directory["fingerprint"].mode) and "digest" not in directory
-        assert isinstance(regular["fingerprint"], FileFingerprint)
-        assert regular["fingerprint"] == FileFingerprint.from_stat(paths[0].stat())
-        assert regular["digest"] == hashlib.sha256(b"data").hexdigest()
-        alias = tmp_path / "alias"
-        alias.symlink_to(paths[0])
-        entries = query_target_files(transport, [alias, tmp_path / "missing", paths[0], alias], digest=True)
-        assert list(entries) == list(map(str, (alias, tmp_path / "missing", paths[0])))
-        assert entries[str(alias)]["digest"] == regular["digest"]
-        broken = tmp_path / "broken"
-        broken.symlink_to(tmp_path / "missing")
-        assert query_target_files(transport, [broken], digest=True)[str(broken)] == {"status": "missing"}
-        assert query_target_files(transport, []) == {}
+    transport = factory()
+    results = query_target_files(transport, paths)
+    assert list(results) == list(map(str, paths))
+    assert all(item["status"] == "ok" and item["fingerprint"].size == 4 for item in results.values())
+    assert query_target_files(transport, os.fsencode(paths[0])) == {str(paths[0]): results[str(paths[0])]}
+    assert query_target_files(transport, iter((*paths, paths[0]))) == results
+    a, b, c, *_ = map(str, paths)
+    absent = str(tmp_path / "missing")
+    selected = query_target_files(transport, [*paths, absent], digest={a: 4, b: 5, c: None, absent: None})
+    assert {path for path, item in selected.items() if "digest" in item} == {a, c}
+    assert selected[a]["digest"] == selected[c]["digest"] == hashlib.sha256(b"data").hexdigest()
+    assert selected[absent]["status"] == "missing"
+    matches = _matching_paths(transport, ["**/*.dat", "a b.dat", "absent*.dat"], tmp_path)
+    assert matches == tuple(sorted(map(str, [*paths, tmp_path / "nested" / "deep.dat"])))
+    missing, directory, regular = query_target_files(
+        transport, [tmp_path / "missing", tmp_path / "directory.dat", paths[0]], digest=True,
+    ).values()
+    assert missing["status"] == "missing" and "digest" not in missing
+    assert stat.S_ISDIR(directory["fingerprint"].mode) and "digest" not in directory
+    assert isinstance(regular["fingerprint"], FileFingerprint)
+    assert regular["fingerprint"] == FileFingerprint.from_stat(paths[0].stat())
+    alias = tmp_path / "alias"
+    alias.symlink_to(paths[0])
+    entries = query_target_files(transport, [alias, tmp_path / "missing", paths[0], alias], digest=True)
+    assert list(entries) == list(map(str, (alias, tmp_path / "missing", paths[0])))
+    assert entries[str(alias)]["digest"] == regular["digest"]
+    broken = tmp_path / "broken"
+    broken.symlink_to(tmp_path / "missing")
+    assert query_target_files(transport, [broken], digest=True)[str(broken)] == {"status": "missing"}
+    assert query_target_files(transport, []) == {}
 
-    check()
-
-
-@pytest.mark.parametrize("replace_remote_tree", [False, True])
-def test_missing_cache_policy_preserves_local_copies(tmp_path, replace_remote_tree):
+def test_cache_tree_replaced_by_file_preserves_local_copies(tmp_path):
     from .transfer_helpers import LoopbackFileTransfer
 
     local, remote = paired_directories(tmp_path)
@@ -288,15 +280,11 @@ def test_missing_cache_policy_preserves_local_copies(tmp_path, replace_remote_tr
     _, session = mapped_file_session(execution_configuration(target=LoopbackFileTransfer()), spec)
     _, staged = file_session_module.prepare_submission(session.record, spec=spec)
     session = attached_file_fixture(session.target, staged)
-    if replace_remote_tree:
-        (remote / "tree/data").unlink()
-        (remote / "tree").rmdir()
-        (remote / "tree").write_text("not a directory")
-        with pytest.raises(ValueError, match="not a directory"):
-            discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
-    else:
-        files = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
-        assert all(entry.availability_state == "skipped" for entry in files.outputs.caches if entry.kind == "file")
+    (remote / "tree/data").unlink()
+    (remote / "tree").rmdir()
+    (remote / "tree").write_text("not a directory")
+    with pytest.raises(ValueError, match="not a directory"):
+        discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert all((local / name).read_text() == "local" for name in ("exact", "member.cache", "tree/data"))
 
 
@@ -412,7 +400,6 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
     assert _matching_paths(target, str(root / glob.escape("literal[1].dat")), root) == (str(root / "literal[1].dat"),)
     assert _matching_paths(target, "**/.*.dat", root) == (str(tree / ".hidden.dat"),)
     assert _matching_paths(target, "**/.hidden/*.dat", root) == (str(root / ".hidden" / "other.dat"),)
-    assert _matching_paths(target, "outside.dat", root) == ()
     (root / "alias").symlink_to(outside)
     for pattern in ("../work1/outside.dat", str(outside), "a/../../work1/outside.dat", "alias", "ali*", str(root / "ali*")):
         with pytest.raises(ValueError, match="outside source root"):

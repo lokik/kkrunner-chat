@@ -118,32 +118,31 @@ def test_remote_cleanup_respects_selected_manifest_paths_and_kinds(tmp_path, mon
     assert wrong_file.is_dir() and external.parent.is_dir()
 
 
-def test_target_cleanup_keeps_symbolic_confirmation_keys(tmp_path, monkeypatch):
+def test_target_cleanup_validates_paths_before_using_symbolic_confirmation_keys(tmp_path, monkeypatch):
+    import os
+
     monkeypatch.setenv("HOME", str(tmp_path))
     path = tmp_path / "result.out"
     path.write_text("result")
     symbolic, absolute = "~/result.out", str(path)
     (tmp_path / "nested").mkdir()
     traversal = str(tmp_path / "nested" / ".." / path.name)
-    preview = {item["path"]: item for item in remote_file_cleanup({symbolic: "file", absolute: "directory", traversal: "file"})}
+    scandir = os.scandir
+
+    def check_root(path):
+        assert os.fspath(path) != "/", "Cleanup must not enumerate the filesystem root"
+        return scandir(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", check_root)
+        preview = {item["path"]: item for item in remote_file_cleanup(
+            {"/": "directory", symbolic: "file", absolute: "directory", traversal: "file"})}
+    assert preview["/"]["status"] == "skipped" and "filesystem root" in preview["/"]["message"]
     assert preview[traversal]["status"] == "skipped" and "Parent traversal" in preview[traversal]["message"]
     assert preview[symbolic]["status"] == "ok" and preview[absolute]["status"] == "skipped"
     deleted, = remote_file_cleanup({symbolic: "file"}, expected={symbolic: preview[symbolic]})
     assert deleted["path"] == symbolic and deleted["status"] == "deleted"
     assert not path.exists()
-
-
-def test_cleanup_refuses_filesystem_root_before_walking(monkeypatch):
-    import os
-
-    def unexpected_walk(path):
-        pytest.fail("Cleanup must not enumerate the filesystem root")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(os, "scandir", unexpected_walk)
-        reply = remote_file_cleanup({"/": "directory"})[0]
-    assert reply["status"] == "skipped"
-    assert "filesystem root" in reply["message"]
 
 
 @pytest.mark.parametrize("changed", [None, "root", "nested", PermissionError, FileNotFoundError])

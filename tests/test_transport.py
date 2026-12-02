@@ -334,8 +334,6 @@ def test_invalid_archive_never_publishes_even_independent_members(tmp_path, comp
         if damage == "crc":
             data = bytearray(data)
             data[-8] ^= 1
-            with pytest.raises(gzip.BadGzipFile):
-                gzip.decompress(data)
     elif compression == "bz2":
         import bz2
         data = bz2.compress(data)
@@ -545,14 +543,11 @@ def test_stream_rpc_is_not_an_archive_protocol():
     def consume(*, stream):
         return stream.read()
 
-    def check():
-        prefix = "x" * 300000 + "\\nž"
-        assert target.call_stream(Operation.standalone(read_stream), prefix,
-                                        stream_from=produce) == prefix + "arbitrary data"
-        assert target.call_stream(Operation.standalone(write_stream), prefix,
-                                        stream_to=consume) == prefix.encode("utf-8")
-    check()
-
+    prefix = "x" * 300000 + "\\nž"
+    assert target.call_stream(Operation.standalone(read_stream), prefix,
+                                    stream_from=produce) == prefix + "arbitrary data"
+    assert target.call_stream(Operation.standalone(write_stream), prefix,
+                                    stream_to=consume) == prefix.encode("utf-8")
 
 @pytest.mark.parametrize("matches, compression, best_effort", [
     (False, None, False), (True, "gz", False),

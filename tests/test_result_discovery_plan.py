@@ -97,11 +97,11 @@ def test_discovery_rejects_invalid_target_reply(tmp_path, reply):
     assert all(entry.kind == "pattern" for entry in ordinary_outputs(files.outputs))
 
 
-@pytest.mark.parametrize("return_code, optional, required", [
-    (1, False, False), (None, False, False),
-    (0, True, False), (0, False, True),
+@pytest.mark.parametrize("return_code, optionalities, required", [
+    (1, (False,), False), (None, (False,), False),
+    (0, (True,), False), (0, (False, True), True), (0, (True, False), True),
 ])
-def test_missing_remote_literal_uses_frozen_output_requirement(tmp_path, return_code, optional, required):
+def test_missing_remote_literal_uses_frozen_output_requirement(tmp_path, return_code, optionalities, required):
     from kkrunner.execution import ExecutionStatus, RunState
     from kkrunner.files.manifest import FileMapping
     from ._helpers import discover_fixture
@@ -111,7 +111,9 @@ def test_missing_remote_literal_uses_frozen_output_requirement(tmp_path, return_
     local.write_text("previous result")
     files = FileManifest(
         mapping=FileMapping(tmp_path, tmp_path),
-        outputs=OutputFiles(declarations=(FileEntry(local, remote, optional=optional, availability_state="pending"),)))
+        outputs=OutputFiles(declarations=tuple(
+            FileEntry(local, remote, optional=optional, availability_state="pending")
+            for optional in optionalities)))
     session = file_fixture(_OperationLoopbackTransport(), files)
     status = ExecutionStatus(RunState.FAILED if return_code == 1 else RunState.FINISHED, return_code=return_code)
     discover_fixture(session, status)
@@ -258,16 +260,3 @@ def test_cache_expansion_cannot_reclassify_explicit_output(tmp_path, remote, kin
     assert files.outputs.members == ()
 
 
-@pytest.mark.parametrize("required_first", [False, True])
-def test_literal_result_requirement_does_not_depend_on_declaration_order(tmp_path, required_first):
-    from kkrunner.files.availability import discover_result_files
-
-    path = tmp_path / "missing.dat"
-    required, optional = FileEntry(path), FileEntry(path, optional=True)
-    declarations = (required, optional) if required_first else (optional, required)
-    files = FileManifest(outputs=OutputFiles(declarations=declarations))
-    resolved, _ = discover_result_files(files)
-    entry, = resolved.outputs.members
-    assert not entry.optional
-    assert entry.availability_state == "failed"
-    assert resolved.outputs.first_failed_file is entry
