@@ -168,9 +168,11 @@ def test_file_identity_io_failure_is_not_retried(tmp_path, monkeypatch, operatio
     assert events == stages[:stages.index(stage) + 1]
 
 
-@pytest.mark.parametrize("digest", [False, True])
-@pytest.mark.parametrize("change", ["unchanged", "metadata", "content"])
-def test_final_capture_verifies_and_refreshes_published_version(tmp_path, monkeypatch, digest, change):
+@pytest.mark.parametrize("digest, change", [
+    *((digest, change) for digest in (False, True) for change in ("unchanged", "metadata", "content")),
+    (True, "transfer"), (True, "new-receipt"),
+])
+def test_final_capture_verifies_published_version_and_retires_cache_baselines(tmp_path, monkeypatch, digest, change):
     from kkrunner.files import FileEntry, FileManifest, queries
     from kkrunner.files.availability import snapshot_result_files
     from kkrunner.files.versions import FileVersionCaptureError
@@ -178,75 +180,50 @@ def test_final_capture_verifies_and_refreshes_published_version(tmp_path, monkey
 
     path = tmp_path / "output.dat"
     path.write_bytes(b"published")
-    version = FileVersion.capture(path, digest=digest)
-    files = FileManifest(outputs=named_outputs(
-        stdout=FileEntry(path, availability_state="available", version=version),
-        stderr=FileEntry(path, availability_state="available", version=version), concrete=True))
+    version = None if change == "new-receipt" else FileVersion.capture(path, digest=digest)
+    cache = FileEntry(tmp_path / "cache.dat", "/remote/cache.dat", availability_state="available")
+    caches = (cache, FileEntry(remote_path="/remote/old-cache.dat"),
+              FileEntry(tmp_path / "tree", "/remote/tree", kind="directory", availability_state="skipped"))
+    baselines = tuple((entry.remote_path, FileFingerprint(1, 2, 0o100644 if entry.kind == "file" else 0o40755, 4, 5, 6))
+                      for entry in caches)
+    stream = FileEntry(path, availability_state="available", version=version)
+    files = FileManifest(outputs=named_outputs(stdout=stream, stderr=stream, caches=caches,
+        cache_baselines=baselines, concrete=True))
     if change == "content":
         path.write_bytes(b"rewritten")
     elif change == "metadata":
         info = path.stat()
         os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
+    elif change == "transfer":
+        files = files.with_outputs(files.outputs.publish_results({cache.local_path: {"availability": ("failed", "download failed")}}))
     current = FileFingerprint.from_stat(path.stat())
     opened = Mock(wraps=queries.open_regular_file)
     monkeypatch.setattr(queries, "open_regular_file", opened)
     sync = change == "metadata" and digest
-    if change == "content" or change == "metadata" and not digest:
+    if change == "transfer":
+        with pytest.raises(OSError, match="download failed"):
+            snapshot_result_files(files, sync=False)
+        assert not opened.called
+    elif change == "content" or change == "metadata" and not digest:
         with pytest.raises(FileVersionCaptureError, match="File identity changed before capture"):
             snapshot_result_files(files, sync=False, digest_regular_files=digest)
+        assert opened.call_count == int(digest)
     else:
         captured = snapshot_result_files(files, sync=sync, digest_regular_files=digest)
         refreshed = captured.outputs.stdout.version
         assert refreshed is captured.outputs.stderr.version
-        assert refreshed == version and refreshed.fingerprint == current
-    assert opened.call_count == int(digest and change != "unchanged")
+        assert refreshed.fingerprint == current
+        assert version is None or refreshed == version
+        if change == "unchanged":
+            assert refreshed is version
+        assert opened.call_count == int(digest and change != "unchanged")
+        assert captured.outputs.captured_at is not None
+        assert captured.outputs.caches is files.outputs.caches and not captured.outputs.cache_baselines
+        assert snapshot_result_files(captured, sync=False) is captured
+        assert [(entry.local_path, entry.remote_path) for entry in captured.namespace_entries()] == [
+            (entry.local_path, entry.remote_path) for entry in files.namespace_entries()]
     assert files.outputs.stdout.version is version and files.outputs.captured_at is None
-
-
-@pytest.mark.parametrize("failure", [None, "transfer", "capture", "new-receipt"])
-def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure):
-    from dataclasses import replace
-    from kkrunner.files.manifest import FileEntry, FileManifest
-    from kkrunner.files.availability import snapshot_result_files
-    from kkrunner.files.versions import FileVersionCaptureError
-
-    output = tmp_path / "out"
-    output.write_bytes(b"published")
-    version = None if failure == "new-receipt" else FileVersion.capture(output, strict=True)
-    caches = (
-        FileEntry(tmp_path / "cache.dat", "/remote/cache.dat", availability_state="available"),
-        FileEntry(remote_path="/remote/old-cache.dat"),
-        FileEntry(tmp_path / "tree", "/remote/tree", kind="directory", availability_state="skipped"),
-        FileEntry(tmp_path / "new-cache.dat", "/remote/new-cache.dat", availability_state="available"),
-    )
-    baselines = {"/remote/cache.dat": FileFingerprint(1, 2, 0o100644, 4, 5, 6),
-                 "/remote/old-cache.dat": FileFingerprint(2, 3, 0o100644, 5, 6, 7),
-                 "/remote/tree": FileFingerprint(1, 2, 0o40755, 0, 0, 0)}
-    files = FileManifest(outputs=OutputFiles(declarations=None,members=(FileEntry(output, availability_state="available", version=version),), stdout_index=0, caches=caches, cache_baselines=tuple(baselines.items())))
-    if failure == "transfer":
-        files = files.with_outputs(files.outputs.publish_results({str(tmp_path / "cache.dat"): {"availability": ("failed", "download failed")}}))
-        with pytest.raises(OSError, match="download failed"):
-            snapshot_result_files(files, sync=False)
-    elif failure == "capture":
-        output.write_bytes(b"changed")
-        with pytest.raises(FileVersionCaptureError, match="File identity changed"):
-            snapshot_result_files(files, sync=False)
-    else:
-        completed = snapshot_result_files(files, sync=False)
-        assert completed.outputs.captured_at is not None
-        captured_version, = completed.outputs.versions_by_path().values()
-        if version is not None:
-            assert captured_version is version
-        assert captured_version.is_current(output)
-        assert completed.outputs.caches is files.outputs.caches
-        assert completed.outputs.cache_baselines == ()
-        assert [(entry.local_path, entry.remote_path) for entry in completed.namespace_entries()] == [
-            (entry.local_path, entry.remote_path) for entry in files.namespace_entries()
-        ]
-        assert snapshot_result_files(completed, sync=False) is completed
-
-    assert files.outputs.captured_at is None
-    assert dict(files.outputs.cache_baselines) == baselines
+    assert files.outputs.cache_baselines == baselines
 
 
 def test_file_identity_normalizes_before_observing_symlink_parent(tmp_path, monkeypatch):
