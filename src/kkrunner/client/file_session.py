@@ -180,15 +180,13 @@ def _stage_inputs(endpoint, manifest, plan, input_targets, *, sync, digest_input
                 endpoint.call(Operation.standalone(ensure_directories), directories, root=remote_root)
             _stage_regular_inputs(endpoint, manifest, plan, digests)
 
-        # NEVER suppresses transfer, not observation of the materialized
-        # set. A named input may be absent without blocking execution.
+        # Only NEVER leaves input identities to be observed after staging.
+        # Other policies already obtained every requested digest.
         observation_paths = [
             target for target, entry in plan.items()
             if target in input_targets and entry.kind == "file"
-            and (verify or target in digests and digests[target] is None)
-        ]
-        digest = dict.fromkeys(path for path in observation_paths
-                               if path in digests and digests[path] is None)
+        ] if verify else ()
+        digest = digests if verify else {}
         if outputs.caches and manifest.output_sync != FileSyncPolicy.NEVER:
             requests = dict.fromkeys((entry.remote_path, entry.kind) for entry in outputs.caches)
             cache_requests = tuple(requests)
@@ -213,7 +211,7 @@ def _stage_inputs(endpoint, manifest, plan, input_targets, *, sync, digest_input
             if item is not None and item["status"] == "ok" and stat.S_ISREG(item["fingerprint"].mode):
                 if "digest" in item:
                     digests[path] = item["digest"]
-            elif verify:
+            else:
                 del plan[path]
         selected = (
             (entry, FileVersion(fingerprint=None, digest=digests[target])
