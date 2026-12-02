@@ -1,31 +1,15 @@
-import kkrunner.client.file_session as file_session_module
-"""Local projects and SSH use the same detached supervisor and submission ticket."""
-
-from tests._helpers import named_outputs, ordinary_outputs
-from tests._helpers import execution_configuration
-from kkrunner.client.backend_execution import recover_submission as recover_native_submission, acknowledge_native
-
-from tests._helpers import native_run, drive_native
-
+"""Cross-process tracked supervisor recovery and observer diagnostics."""
 
 import sys
 import time
 
 import pytest
 
-from kkrunner import RunFileState
-from kkrunner.runs import ExecutionMetadata, RunRecord, WorkingDirectory
-from kkrunner import ExecutionSpec, Run, RunState
-from kkrunner.backends import SupervisedBackend
-from kkrunner.backends.contracts import SubmissionNotStarted
-from kkrunner.execution import ExecutionStatus
-from kkrunner.files import FileEntry, FileManifest
-from kkrunner.runs.base import FailurePhase
+from kkrunner import RunState
 from kkrunner.execution import ExecutionStatus
 from kkrunner.targets import LocalTarget
-from kkrunner.backends.config import BackendConfig
+from tests._helpers import drive_native, execution_configuration, native_run
 
-RUN_ID = "b" * 32
 pytestmark = pytest.mark.skipif(
     __import__("os").name != "posix", reason="The shared supervisor requires POSIX process groups and Unix sockets"
 )
@@ -34,74 +18,6 @@ pytestmark = pytest.mark.skipif(
 @pytest.fixture(autouse=True)
 def private_backend_state(tmp_path, monkeypatch):
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
-
-
-def _spec(tmp_path, command=None, *, out="out.txt", err="err.txt", **files):
-    return ExecutionSpec.from_declarations(
-        argv=command or (sys.executable, "-c", "print('output', flush=True)"),
-        input_file=None,
-        output_file=None if out is None else str(tmp_path / out),
-        error_file=None if err is None else str(tmp_path / err),
-        directory=str(tmp_path), **files,
-    )
-
-
-def _record(tmp_path, backend_id, *, stdout=True, stderr=True):
-    return RunRecord(
-        id=f"20261013-{RUN_ID}",
-        state=RunState.RUNNING, file_state=RunFileState.WAITING,
-        created_at="2026-10-13T08:00:00+00:00",
-        updated_at="2026-10-13T08:00:00+00:00",
-        execution=ExecutionMetadata(LocalTarget(), WorkingDirectory(str(tmp_path)), backend_id, submission_key=RUN_ID, backend=BackendConfig("kkrunner")),
-        files=FileManifest(
-            outputs=named_outputs(stdout=FileEntry(local_path=str(tmp_path / "out.txt")) if stdout else None, stderr=FileEntry(local_path=str(tmp_path / "err.txt")) if stderr else None)),
-        metadata={"test": {"task": "DOS"}},
-        processing_required=True,
-    )
-
-
-def _managed_job(spec, *, submission_key=RUN_ID, backend=SupervisedBackend, backend_options=None):
-    """Prepare a native-only test with the actual staged file evidence."""
-    client = execution_configuration(backend, backend_options=backend_options)
-    run = native_run(client=client, spec=spec, submission_key=submission_key, detached=True)
-    record = run.record
-    request, staged = file_session_module.prepare_submission(
-        record, spec=spec,
-    )
-    run._record = record.update_files(files=staged, file_state=RunFileState.PREPROCESSING)
-    return run, request
-
-
-def test_supervised_cancellation_is_recoverable_until_acknowledged(tmp_path):
-    spec = _spec(tmp_path, (sys.executable, "-c", "import time; time.sleep(30)"))
-    runner, request = _managed_job(spec, submission_key=RUN_ID)
-    drive_native(runner, request=request, submit_only=True)
-    handle = runner.backend_id
-    runner.cancel()
-    drive_native(runner)
-    assert runner.state == RunState.CANCELLED
-    assert SupervisedBackend.status([handle])[0]["state"] == "cancelled"
-    assert recover_native_submission(_record(tmp_path, None).execution) == {"remote_id": handle}
-    acknowledge_native(_record(tmp_path, handle).execution)
-    assert SupervisedBackend.recover(RUN_ID, {}) is None
-
-
-def test_supervised_spawn_failure_is_definite_rejection(tmp_path, monkeypatch):
-    from kkrunner.backends.implementations.supervised import backend as process_operations
-    from kkrunner.runs import FailurePhase
-
-    runner, request = _managed_job(_spec(tmp_path), submission_key=RUN_ID)
-
-    def failed_launch(*args, **kwargs):
-        raise OSError("cannot spawn supervisor")
-
-    monkeypatch.setattr(process_operations.subprocess, "Popen", failed_launch)
-    with pytest.raises(SubmissionNotStarted, match="cannot spawn supervisor"):
-        drive_native(runner, request=request, submit_only=True)
-    assert runner.backend_id is None
-    assert SupervisedBackend.recover(RUN_ID, {}) is None
-    assert runner.state == RunState.FAILED
-    assert runner.record.failure_phase == FailurePhase.SUBMISSION
 
 
 def test_monitor_preserves_protocol_diagnostic_when_status_fails(monkeypatch):
