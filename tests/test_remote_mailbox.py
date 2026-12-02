@@ -24,28 +24,6 @@ def _handle(tmp_path, key):
     })
 
 
-@pytest.mark.parametrize("running", [True, None])
-def test_acknowledgement_requires_matching_settled_receipt(tmp_path, monkeypatch, running):
-    key = uuid4().hex
-    handle = _handle(tmp_path, key)
-    monkeypatch.setattr(ProcessIdentity, "is_running", lambda self: running)
-    remote_mailbox.publish_state(key, status_reply(RunState.RUNNING), handle)
-    assert not SupervisedBackend.acknowledge(handle)
-    pending = status_reply(RunState.FAILED, 7, failure_phase=FailurePhase.EXECUTION, output_pending=True)
-    remote_mailbox.publish_state(key, pending, handle)
-    assert not SupervisedBackend.acknowledge(handle)
-    expected = status_reply(RunState.FAILED, 7, failure_phase=FailurePhase.EXECUTION, file_error="sync failed")
-    remote_mailbox.publish_state(key, expected, handle)
-    assert SupervisedBackend.status([handle])[0] == expected
-    # The receipt is bound to the opaque identity, not merely its filename.
-    wrong = _handle(tmp_path / "other", key)
-    assert SupervisedBackend.status([wrong])[0]["state"] == "unknown"
-    assert not SupervisedBackend.acknowledge(wrong)
-    assert SupervisedBackend.acknowledge(handle)
-    assert not SupervisedBackend.acknowledge(handle)
-    assert remote_mailbox.read_receipt(key) is None
-
-
 def test_state_publication_recovers_after_directory_failure(tmp_path, monkeypatch):
     from kkrunner.support import durability
 
@@ -118,15 +96,24 @@ def test_submission_and_outcome_share_one_receipt(tmp_path, monkeypatch, overrid
     receipt = root / "remote-outcomes" / f"{receipt_id}.json"
     handle = _handle(tmp_path, receipt_id)
     assert SupervisedBackend.recover(key, {}) is None
+    monkeypatch.setattr(ProcessIdentity, "is_running", lambda self: True if override else None)
     remote_mailbox.publish_state(receipt_id, status_reply(RunState.QUEUED), handle)
+    assert not SupervisedBackend.acknowledge(handle)
     assert list(root.rglob("*.json")) == [receipt]
     assert SupervisedBackend.recover(key, {}) == {"remote_id": handle}
-    facts = {"state": "finished", "return_code": 0, "output_pending": False, "file_error": None}
+    pending = status_reply(RunState.FAILED, 7, failure_phase=FailurePhase.EXECUTION, output_pending=True)
+    remote_mailbox.publish_state(receipt_id, pending, handle)
+    assert not SupervisedBackend.acknowledge(handle)
+    facts = status_reply(RunState.FAILED, 7, failure_phase=FailurePhase.EXECUTION, file_error="sync failed")
     remote_mailbox.publish_state(receipt_id, facts, handle)
     assert SupervisedBackend.status([handle]) == [facts]
     assert remote_mailbox.read_receipt(receipt_id) == {"remote_id": handle, "status": facts}
     assert SupervisedBackend.recover(key, {}) == {"remote_id": handle}
+    wrong = _handle(tmp_path / "other", receipt_id)
+    assert SupervisedBackend.status([wrong])[0]["state"] == "unknown"
+    assert not SupervisedBackend.acknowledge(wrong)
     assert SupervisedBackend.acknowledge(handle) is True
+    assert not SupervisedBackend.acknowledge(handle)
     assert not receipt.exists()
     assert SupervisedBackend.recover(key, {}) is None
 
