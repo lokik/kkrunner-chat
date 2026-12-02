@@ -180,22 +180,22 @@ def _status(handle, remote_id) -> StatusReply:
     # Probe first: a confirmed dead worker cannot publish a later state.
     # An alive worker may advance during the read; either snapshot is valid.
     running = handle["identity"].is_running()
-    receipt = mailbox.read_receipt(handle["receipt_id"])
     error = "Supervisor exited without an available output receipt" if running is False else None
-    if receipt is not None and receipt["remote_id"] == remote_id:
-        facts = receipt.get("status")
-        try:
+    try:
+        receipt = mailbox.read_receipt(handle["receipt_id"])
+        if receipt is not None and receipt["remote_id"] == remote_id:
+            facts = receipt.get("status")
             status = decode_job_status(facts)
-        except (TypeError, ValueError) as exc:
-            raise ValueError("Invalid supervisor state") from exc
-        if status.state in (RunState.NEW, RunState.UNKNOWN) or status.output_pending is None:
-            raise ValueError("Invalid supervisor state")
-        if status.state.is_terminal:
-            if error is not None and status.output_pending:
-                return dict(facts, output_pending=False, file_error=error)
-            return facts
-        if running is True:
-            return facts
+            if status.state in (RunState.NEW, RunState.UNKNOWN) or status.output_pending is None:
+                raise ValueError("Unconfirmed native state or publication")
+            if status.state.is_terminal:
+                if error is not None and status.output_pending:
+                    return dict(facts, output_pending=False, file_error=error)
+                return facts
+            if running is True:
+                return facts
+    except (TypeError, ValueError) as exc:
+        raise OSError(f"Invalid supervisor state: {exc}") from exc
     # The receipt may already have been acknowledged.
     return status_reply(RunState.UNKNOWN, file_error=error)
 

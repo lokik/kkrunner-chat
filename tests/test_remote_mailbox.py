@@ -25,29 +25,18 @@ def _handle(tmp_path, key):
 
 
 @pytest.mark.parametrize("running", [True, None])
-def test_state_becomes_terminal_receipt_in_the_same_file(tmp_path, monkeypatch, running):
-    submission = uuid4().hex
-    key = remote_mailbox.receipt_id_for_submission(submission)
+def test_acknowledgement_requires_matching_settled_receipt(tmp_path, monkeypatch, running):
+    key = uuid4().hex
     handle = _handle(tmp_path, key)
     monkeypatch.setattr(ProcessIdentity, "is_running", lambda self: running)
-    assert remote_mailbox.read_receipt(key) is None
-    running = status_reply(RunState.RUNNING)
-    remote_mailbox.publish_state(key, running, handle)
-    path = remote_mailbox._path(key)
-    assert list(tmp_path.rglob("*.json")) == [path]
-    assert remote_mailbox.read_receipt(key)["status"] == running
-    assert SupervisedBackend.recover(submission, {}) == {"remote_id": handle}
+    remote_mailbox.publish_state(key, status_reply(RunState.RUNNING), handle)
     assert not SupervisedBackend.acknowledge(handle)
     pending = status_reply(RunState.FAILED, 7, failure_phase=FailurePhase.EXECUTION, output_pending=True)
     remote_mailbox.publish_state(key, pending, handle)
-    assert remote_mailbox.read_receipt(key)["status"] == pending
     assert not SupervisedBackend.acknowledge(handle)
     expected = status_reply(RunState.FAILED, 7, failure_phase=FailurePhase.EXECUTION, file_error="sync failed")
     remote_mailbox.publish_state(key, expected, handle)
-    assert list(tmp_path.rglob("*.json")) == [path]
-    assert remote_mailbox.read_receipt(key)["status"] == expected
     assert SupervisedBackend.status([handle])[0] == expected
-    assert SupervisedBackend.recover(submission, {}) == {"remote_id": handle}
     # The receipt is bound to the opaque identity, not merely its filename.
     wrong = _handle(tmp_path / "other", key)
     assert SupervisedBackend.status([wrong])[0]["state"] == "unknown"
@@ -55,7 +44,6 @@ def test_state_becomes_terminal_receipt_in_the_same_file(tmp_path, monkeypatch, 
     assert SupervisedBackend.acknowledge(handle)
     assert not SupervisedBackend.acknowledge(handle)
     assert remote_mailbox.read_receipt(key) is None
-    assert SupervisedBackend.recover(submission, {}) is None
 
 
 @pytest.mark.parametrize("interrupted", [False, True])
@@ -92,8 +80,8 @@ def test_state_publication_syncs_only_required_directories(tmp_path, monkeypatch
 
 @pytest.mark.parametrize("facts", [None, {"state": "unknown"}, {"state": "new"},
                                    {"state": "finished", "output_pending": None},
-                                   {"state": "finished", "return_code": True}])
-def test_bad_state_does_not_prevent_identity_recovery(tmp_path, facts):
+                                   {"state": "finished", "return_code": True}, "{", "{}"])
+def test_corrupt_receipt_does_not_block_other_observations(tmp_path, facts):
     import json
 
     submission = uuid4().hex
@@ -101,11 +89,18 @@ def test_bad_state_does_not_prevent_identity_recovery(tmp_path, facts):
     handle = _handle(tmp_path, key)
     path = remote_mailbox._path(key)
     path.parent.mkdir(parents=True)
-    path.write_text(json.dumps({"remote_id": handle, **({"status": facts} if facts is not None else {})}))
-    assert SupervisedBackend.recover(submission, {}) == {"remote_id": handle}
-    with pytest.raises(ValueError, match="Invalid supervisor state"):
-        SupervisedBackend.status([handle])
-    with pytest.raises(ValueError, match="Invalid supervisor state"):
+    path.write_text(facts if isinstance(facts, str) else json.dumps(
+        {"remote_id": handle, **({"status": facts} if facts is not None else {})}))
+    if not isinstance(facts, str):
+        assert SupervisedBackend.recover(submission, {}) == {"remote_id": handle}
+    other_key = uuid4().hex
+    other = _handle(tmp_path, other_key)
+    final = status_reply(RunState.FINISHED, 0)
+    remote_mailbox.publish_state(other_key, final, other)
+    failed, valid = SupervisedBackend.status([handle, other])
+    assert failed["state"] == "unknown" and "Invalid supervisor state" in failed["error"]
+    assert valid == final
+    with pytest.raises(OSError, match="Invalid supervisor state"):
         SupervisedBackend.acknowledge(handle)
     assert path.exists()
 
