@@ -84,6 +84,7 @@ def test_fetch_rejects_local_symlink_escape(tmp_path, wildcard, explicit_remote)
 def test_historical_batch_preserves_confirmed_versions_and_independent_member_failures(tmp_path, monkeypatch):
     from dataclasses import replace
     import os
+    from threading import get_ident
     from kkrunner import RunStore, RunManager
     from kkrunner.files import queries
     from kkrunner.files.transfer import send_archive
@@ -126,7 +127,7 @@ def test_historical_batch_preserves_confirmed_versions_and_independent_member_fa
 
     def download(target, operation, *args, **kwargs):
         if operation.resolve() is send_archive:
-            batches.append(len(kwargs["files"]))
+            batches.append((len(kwargs["files"]), get_ident()))
         return original_stream(target, operation, *args, **kwargs)
 
     monkeypatch.setattr(os, "open", open_source)
@@ -134,7 +135,7 @@ def test_historical_batch_preserves_confirmed_versions_and_independent_member_fa
     monkeypatch.setattr(SshTarget, "call_stream", download)
     monkeypatch.setattr(file_transport, "query_target_files", lambda *a, **k: pytest.fail("Restore must not query target files"))
     restored = manager.retrieve_result_files(record)
-    assert batches == [5]
+    assert batches == [(5, get_ident())]
     assert restored.files.outputs.versions_by_path() == record.files.outputs.versions_by_path()
     outputs = {Path(entry.local_path).name: entry for entry in restored.files.outputs.entries}
     assert outputs["existing.dat"] == entries["existing.dat"]
