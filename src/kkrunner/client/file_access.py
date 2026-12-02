@@ -60,7 +60,7 @@ def plan_result_downloads(mapping, files, version_at=None, *, overwrite=False, e
 
 def download_result_files(target, transfers, *, source_directory, destination_directory,
                           overwrite, mark, digest=True, best_effort=False):
-    """Publish verified receipts for one destination plan."""
+    """Execute a canonical retrieval plan and publish results to its aliases."""
     if not transfers:
         return
     received, members = {}, []
@@ -74,10 +74,7 @@ def download_result_files(target, transfers, *, source_directory, destination_di
                 if (directory_entry_path(path) != path or expected is None
                         or not stat.S_ISREG(os.lstat(path).st_mode)):
                     raise FileVersionCaptureError(f"Cannot verify historical file: {path}")
-                current = FileVersion.capture(path, require_digest=True)
-                if current.digest != expected:
-                    raise FileVersionCaptureError(f"Historical result files have been overwritten: {path}")
-                received[path] = current
+                received[path] = FileVersion.capture(path, expected=FileVersion(None, expected))
             except (OSError, ValueError) as exc:
                 received[path] = str(exc)
         if members:
@@ -96,17 +93,19 @@ def download_result_files(target, transfers, *, source_directory, destination_di
                 continue
             result = received.get(destination, batch_error)
             for path in aliases:
-                try:
-                    if isinstance(result, FileVersion):
+                if isinstance(result, FileVersion):
+                    try:
                         mark(path, "available", version=result)
-                    else:
-                        mark(path, "failed", result)
+                        continue
+                    except FileVersionCaptureError as exc:
+                        message = str(exc)
                         if not best_effort and error is None:
-                            error = OSError(result)
-                except FileVersionCaptureError as exc:
-                    mark(path, "failed", str(exc))
-                    if not best_effort and error is None:
-                        error = exc
+                            error = exc
+                else:
+                    message = result
+                mark(path, "failed", message)
+                if not best_effort and error is None:
+                    error = OSError(message)
     if error is not None and not best_effort:
         raise error
 

@@ -42,7 +42,7 @@ def _historical_files(files, *, include_outputs=True):
     paths, versions = {}, {}
     for entry in files.versioned_entries():
         versions.setdefault(entry.local_path, entry.version)
-    result_paths, retry, directories = set(), set(), {}
+    result_paths, existing, directories = set(), set(), {}
 
     for entry in files.input_members:
         if (version := entry.version) is not None:
@@ -68,8 +68,9 @@ def _historical_files(files, *, include_outputs=True):
         result_paths.add(path)
         if include_outputs and (not captured or entry.version is not None):
             paths[path] = entry.remote_path, not captured
-        if captured and include_outputs and unconfirmed:
-            retry.add(path)
+        if (captured and include_outputs and unconfirmed
+                and (version := versions.get(path)) is not None and version.digest is not None):
+            existing.add(path)
 
     missing = {}
     for path, (remote, declared) in paths.items():
@@ -84,11 +85,8 @@ def _historical_files(files, *, include_outputs=True):
             if declared and not stat.S_ISREG(info.st_mode):
                 missing[path] = remote
 
-    existing = {path for path in retry - missing.keys()
-                if path in versions and versions[path].digest is not None}
-    result_paths.update(entry.local_path for entry in files.outputs.caches
-                        if entry.kind == "file" and entry.local_path in missing)
-    result_paths.intersection_update(missing.keys() | existing)
+    existing.difference_update(missing)
+    result_paths.update(entry.local_path for entry in files.outputs.caches if entry.kind == "file")
     result_paths.update(directories)
     return missing, versions, result_paths, existing, directories
 
