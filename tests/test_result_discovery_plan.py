@@ -64,19 +64,23 @@ def test_result_plan_classifies_missing_declarations(tmp_path, remote, kind, rol
         assert not remaining
 
 
-@pytest.mark.parametrize("remote", [False, True])
-def test_result_discovery_rejects_kind_conflict_with_known_literal(tmp_path, remote):
+@pytest.mark.parametrize("remote, conflict", [(False, "kind"), (True, "kind"), (True, "source")])
+def test_result_discovery_rejects_conflicting_member_identity(tmp_path, remote, conflict):
     local, target = tmp_path / "local", tmp_path / "remote"
-    tree = FileEntry(local / "tree", target / "tree" if remote else None, kind="tree")
-    literal = FileEntry(local / "tree" / "member", target / "tree" / "member" if remote else None,
-                        kind="directory")
-    files = FileManifest(outputs=OutputFiles(declarations=(tree, literal)))
     root = target if remote else local
-    matches = [(str(root / "tree"), "directory"), (str(root / "tree" / "member"), "file")]
+    if conflict == "source":
+        declaration = FileEntry(local / "part*", target / "part*", kind="pattern")
+        literal = FileEntry(local / "part-one", target / "other", optional=True)
+        matches = [(str(target / "part-one"), "file")]
+    else:
+        declaration = FileEntry(local / "tree", target / "tree" if remote else None, kind="tree")
+        literal = FileEntry(local / "tree/member", target / "tree/member" if remote else None, kind="directory")
+        matches = [(str(root / "tree"), "directory"), (str(root / "tree/member"), "file")]
+    files = FileManifest(outputs=OutputFiles(declarations=(literal, declaration)))
     mapping = (lambda path: local / Path(path).relative_to(target)) if remote else None
     with pytest.raises(ValueError, match="Conflicting concrete member identity"):
-        materialize_results(files, [("output", tree, matches)], inputs=files.inputs, remote_to_local=mapping)
-    assert ordinary_outputs(files.outputs) == (tree, literal)
+        materialize_results(files, [("output", declaration, matches)], inputs=files.inputs, remote_to_local=mapping)
+    assert ordinary_outputs(files.outputs) == (literal, declaration)
 
 
 @pytest.mark.parametrize("kind", ["empty", "uncollected", "remote_only", "output", "cache", "failed"])
@@ -262,17 +266,6 @@ def test_cache_baseline_is_only_synchronization_evidence(tmp_path, failed):
         captured = result.with_outputs(result.outputs.publish_results(captured_at="now"))
         assert deletion_candidates(captured, remote=True) == {str(new): "file"}
     assert result.outputs.declarations is None
-
-
-def test_overlapping_result_sources_cannot_select_same_local_destination(tmp_path):
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    declaration = FileEntry(local / "part*", remote / "part*", kind="pattern")
-    literal = FileEntry(local / "part-one", remote / "other", optional=True)
-    files = FileManifest(outputs=OutputFiles(declarations=(literal, declaration)))
-    with pytest.raises(ValueError, match="Conflicting concrete member identity"):
-        materialize_results(files, [
-            ("output", declaration, [(str(remote / "part-one"), "file")]),
-        ], inputs=files.inputs, remote_to_local=lambda path: local / Path(path).name)
 
 
 @pytest.mark.parametrize("case", ["fresh", "frozen", "changed"])

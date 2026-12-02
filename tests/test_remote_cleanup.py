@@ -17,29 +17,6 @@ from kkrunner.runs import WorkingDirectory
 from .transfer_helpers import LoopbackSshTransport
 
 
-def test_remote_cleanup_guards_changed_and_missing_files(tmp_path):
-    root = tmp_path / "run"
-    root.mkdir()
-    keep = root / "keep.out"
-    remove = root / "remove.out"
-    keep.write_text("keep")
-    remove.write_text("remove")
-    preview = remote_file_cleanup(dict.fromkeys(map(str, (keep, remove)), "file"))
-    assert [item["status"] for item in preview] == ["ok", "ok"]
-    for legacy_type in (list, tuple):
-        reply, = remote_file_cleanup({str(keep): "file"},
-                                     expected={str(keep): legacy_type(preview[0]["fingerprint"])})
-        assert reply["status"] == "changed" and keep.read_text() == "keep"
-    keep.write_text("changed")
-    result = remote_file_cleanup(
-        dict.fromkeys(map(str, (keep, remove)), "file"),
-        expected={entry["path"]: entry for entry in preview},
-    )
-    assert [item["status"] for item in result] == ["changed", "deleted"]
-    assert keep.exists() and not remove.exists()
-    assert remote_file_cleanup({str(remove): "file"})[0]["status"] == "missing"
-
-
 def test_remote_cleanup_rejects_symlink_paths_and_mismatched_kinds(tmp_path):
     root = tmp_path / "run"
     root.mkdir()
@@ -92,6 +69,8 @@ def test_remote_cleanup_respects_selected_manifest_paths_and_kinds(tmp_path, bac
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("data")
     wrong_file.mkdir()
+    (tree / "alias").symlink_to(neighbor)
+    (tree / "other.dat").write_text("data")
     record = SimpleNamespace(
         execution=SimpleNamespace(
             target=LoopbackSshTransport(),
@@ -119,41 +98,16 @@ def test_remote_cleanup_respects_selected_manifest_paths_and_kinds(tmp_path, bac
     preview = tuple(item for item in observed if item["status"] == "ok")
     assert {item["path"] for item in preview} == set(selected)
     directory = next(item for item in preview if item["path"] == str(tree))
-    assert directory["kind"] == "directory" and directory["contents"]
+    assert directory["kind"] == "directory"
+    assert {item["path"] for item in directory["contents"]} == {
+        str(tree / name) for name in ("nested", "nested/one.tau", "alias", "other.dat")
+    }
     deleted = delete_remote_files(record, {item["path"]: item for item in preview})
     assert {item["path"] for item in deleted} == set(selected)
     assert all(item["status"] == "deleted" for item in deleted)
     assert not any(path.exists() for path in (nested, external, member, tree))
     assert all(path.read_text() == "data" for path in kept)
     assert wrong_file.is_dir() and external.parent.is_dir()
-
-
-def test_explicit_directory_removes_complete_tree_but_not_adjacent_files(tmp_path):
-    import os
-    root = tmp_path / "work"
-    taudir = root / "tau"
-    (taudir / "deep").mkdir(parents=True)
-    (taudir / "deep" / "Fe.tau").write_text("tau")
-    (taudir / "other.dat").write_text("data")
-    outside = root / "neighbor.txt"
-    outside.write_text("keep")
-    linked_target = tmp_path / "outside.txt"
-    linked_target.write_text("also keep")
-    (taudir / "alias").symlink_to(linked_target)
-    preview = remote_file_cleanup(
-        {str(taudir): "directory"},
-    )
-    assert preview[0]["kind"] == "directory"
-    assert {os.path.relpath(entry["path"], str(taudir)) for entry in preview[0]["contents"]} == {
-        "deep", os.path.join("deep", "Fe.tau"), "other.dat", "alias",
-    }
-    expected = {str(taudir): preview[0]}
-    deleted = remote_file_cleanup(
-        {str(taudir): "directory"}, expected=expected,
-    )
-    assert deleted[0]["status"] == "deleted"
-    assert not taudir.exists()
-    assert outside.exists() and linked_target.exists()
 
 
 def test_target_cleanup_keeps_symbolic_confirmation_keys(tmp_path, monkeypatch):
@@ -342,8 +296,9 @@ def test_remote_cleanup_timeout_does_not_retry_or_invent_result(tmp_path, monkey
 
 
 
+@pytest.mark.parametrize("require_all", [True, False])
 @pytest.mark.parametrize("change", ["contents", "mode", "unchanged"])
-def test_local_cleanup_checks_complete_fingerprints_before_any_removal(tmp_path, change):
+def test_cleanup_checks_complete_fingerprints(tmp_path, change, require_all):
     import os
     from kkrunner.files.fingerprints import file_fingerprint
 
@@ -353,17 +308,23 @@ def test_local_cleanup_checks_complete_fingerprints_before_any_removal(tmp_path,
     paths = tuple(map(str, (first, second)))
     preview = remote_file_cleanup(dict.fromkeys(paths, "file"))
     assert preview[1]["fingerprint"] == list(file_fingerprint(second))
+    for fingerprint_type in (list, tuple):
+        reply, = remote_file_cleanup({str(second): "file"},
+            expected={str(second): fingerprint_type(preview[1]["fingerprint"])})
+        assert reply["status"] == "changed" and second.read_text() == "before"
     if change == "contents":
         info = second.stat()
         second.write_text("after!")
         os.utime(second, ns=(info.st_atime_ns, info.st_mtime_ns))
     elif change == "mode":
         second.chmod(second.stat().st_mode ^ 0o100)
-    result = remote_file_cleanup(dict.fromkeys(paths, "file"), expected=dict(zip(paths, preview)), require_all=True)
-    if change == "unchanged":
-        assert [item["status"] for item in result] == ["deleted", "deleted"]
-        assert not first.exists() and not second.exists()
-    else:
-        assert [item["status"] for item in result] == ["skipped", "changed"]
-        assert first.exists() and second.exists()
+    result = remote_file_cleanup(dict.fromkeys(paths, "file"), expected=dict(zip(paths, preview)), require_all=require_all)
+    changed = change != "unchanged"
+    assert [item["status"] for item in result] == [
+        "skipped" if changed and require_all else "deleted", "changed" if changed else "deleted",
+    ]
+    assert first.exists() is (changed and require_all)
+    assert second.exists() is changed
+    if not first.exists():
+        assert remote_file_cleanup({str(first): "file"})[0]["status"] == "missing"
 

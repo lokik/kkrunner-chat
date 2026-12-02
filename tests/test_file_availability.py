@@ -207,30 +207,6 @@ def test_output_exclusions_use_literal_directory_identity(tmp_path, remote):
         assert not excluded(str(root / name))
 
 
-def test_output_glob_excludes_cache_symlink_by_its_declared_name(tmp_path):
-    target = tmp_path / "source.txt"
-    target.write_text("cache data")
-    link = tmp_path / "cache-link.dat"
-    link.symlink_to(target)
-    result = tmp_path / "result.dat"
-    result.write_text("output data")
-    files = FileManifest(
-        outputs=OutputFiles(declarations=(FileEntry(tmp_path / "*.dat", kind="pattern"),), caches=(FileEntry(tmp_path / "cache-*.dat", kind="pattern"),)))
-    excluded = output_exclusion(files, files.inputs)
-    assert excluded(link)
-    assert not excluded(result)
-    found, _ = discover_result_files(files)
-    assert {entry.local_path for entry in ordinary_outputs(found.outputs) if entry.kind == "file"} == {str(result)}
-    assert {entry.local_path for entry in found.outputs.caches if entry.kind == "file"} == {str(link)}
-
-    # A required output glob matching only protected cache files is skipped,
-    # not failed and not expanded into output members.
-    result.unlink()
-    found, _ = discover_result_files(files)
-    assert (found.outputs.declarations is None) and not ordinary_outputs(found.outputs)
-    assert {entry.local_path for entry in found.outputs.caches if entry.kind == "file"} == {str(link)}
-
-
 def test_retry_reopens_only_failed_members_of_shared_path(tmp_path):
     from kkrunner.files import FileVersion
 
@@ -501,16 +477,22 @@ def test_local_output_glob_excludes_input_and_cache_aliases(tmp_path):
     cache.write_text("cache")
     (tmp_path / "input-alias.dat").symlink_to(source)
     (tmp_path / "cache-alias.dat").symlink_to(cache)
+    outside = tmp_path / "source.txt"
+    outside.write_text("cache data")
+    link = tmp_path / "cache-link.dat"
+    link.symlink_to(outside)
     result = tmp_path / "result.dat"
     result.write_text("result")
-    files = capture_output_fixture(ExecutionSpec.from_declarations(
-        ("true",),
-        directory=tmp_path,
-        input_files=("input.dat",),
-        cache_files=("cache.dat",),
-        output_files=("*.dat",),
-    ).files)
+    declared = ExecutionSpec.from_declarations(
+        ("true",), directory=tmp_path, input_files=("input.dat",),
+        cache_files=("cache.dat", "cache-link*.dat"), output_files=("*.dat",),
+    ).files
+    files = capture_output_fixture(declared)
     assert {Path(_path) for _path, version in files.outputs.versions_by_path().items()} == {result}
     assert matching_file(files, tmp_path / "input-alias.dat") is None
     assert matching_file(files, tmp_path / "cache-alias.dat") is None
-    assert any(entry.local_path == str(cache) for entry in files.outputs.caches)
+    assert {entry.local_path for entry in files.outputs.caches if entry.kind == "file"} == {str(cache), str(link)}
+    result.unlink()
+    found, _ = discover_result_files(declared)
+    assert found.outputs.declarations is None and not ordinary_outputs(found.outputs)
+    assert not found.outputs.failed_declarations
