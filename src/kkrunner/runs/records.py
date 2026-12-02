@@ -285,15 +285,17 @@ class RunRecord:
             raise ValueError("File collection requires a confirmed exit")
         raise ValueError("Backend output has not been confirmed ready for collection")
 
-    def collection_fields(self, *, files=None, collection_error=None, skip=False, preprocessing_error=None):
-        """Classify collection evidence or settle outputs without a producer."""
+    def collection_fields(self, *, files=None, collection_error=None, skip=False):
+        """Classify collection evidence; skip confirms that no producer was started."""
         producer_error = self.file_message if not skip and self.file_failure_phase == FailurePhase.OUTPUT else None
         files = self.files if files is None else files
         skip = skip or (producer_error is None and collection_error is None and self.failure_phase in NO_EXECUTION_FAILURES)
         if skip:
             files = files.with_outputs(files.outputs.publish_results(pending=("skipped", None)))
-        if preprocessing_error is not None:
-            phase, message = FailurePhase.PREPROCESSING, preprocessing_error
+            if self.state != RunState.NEW:
+                collection_error = None
+        if skip and collection_error is not None:
+            phase, message = FailurePhase.PREPROCESSING, str(collection_error)
         elif producer_error is not None:
             phase, message = FailurePhase.OUTPUT, producer_error
         elif collection_error is not None or (failed := files.outputs.first_failed_file):

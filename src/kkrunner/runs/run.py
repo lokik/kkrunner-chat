@@ -445,10 +445,7 @@ class Run:
             except BaseException as close_error:
                 _logger.warning("File cleanup after failed submission also failed: %s", close_error)
             if definitely_absent and record.is_active:
-                self._set_file_state(**record.collection_fields(
-                    skip=True,
-                    preprocessing_error=str(exc) if record.state == RunState.NEW else None,
-                ))
+                self._set_file_state(**record.collection_fields(skip=True, collection_error=exc))
             # Otherwise retain the files needed by a possibly live producer.
         finally:
             self._release_observation()
