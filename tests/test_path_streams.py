@@ -80,17 +80,11 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
 
     class Trace:
         async def open_call(self, operation, request, on_output, **options):
-            def record(data, kind, offset=None):
-                observed.append((kind, data))
-                on_output(data, kind, offset)
-            return await super().open_call(operation, request, record, **options)
-
-        async def follow(self, operation, identity, on_output, **options):
             assert operation.backend is not None, "A drained subscription needs no terminal file replay"
             def record(data, kind, offset=None):
                 observed.append((kind, data))
                 on_output(data, kind, offset)
-            return await super().follow(operation, identity, record, **options)
+            return await super().open_call(operation, request, record, **options)
 
     class TracedLocal(Trace, LocalTarget):
         pass

@@ -586,8 +586,11 @@ def test_disconnected_producer_recovers_only_available_output(tmp_path, monkeypa
             if receiver_fails:
                 raise OSError("receiver failed")
 
+        (tmp_path / "alias").mkdir()
         observation = asyncio.to_thread(follow_saved_execution, execution, receive,
-                                        from_start=True, stdout_path=str(output))
+                                        from_start=True, stdout_path=str(output),
+                                        stderr_path=str(tmp_path / "alias" / ".." / "out")
+                                        if scenario in ("named", "retired") else None)
         if scenario in ("retired", "missing", "launch_failure"):
             facts = await asyncio.wait_for(observation, 15)
             if scenario == "launch_failure":
@@ -597,7 +600,7 @@ def test_disconnected_producer_recovers_only_available_output(tmp_path, monkeypa
                 assert str(output) in facts["output_error"] and not chunks["out"]
             else:
                 assert facts == dict(native, output_drained=True)
-                assert b"".join(chunks["out"]) == b"firstsecond"
+                assert b"".join(chunks["out"]) == b"firstsecond" and not chunks["err"]
             return
         async with await asyncio.start_unix_server(send, path) as server:
             if running:
@@ -617,7 +620,7 @@ def test_disconnected_producer_recovers_only_available_output(tmp_path, monkeypa
             assert "Live-only output cannot be recovered" in facts["output_error"]
         else:
             assert b"".join(chunks["out"]) == b"firstsecond"
-            assert facts["output_drained"] is True
+            assert not chunks["err"] and facts["output_drained"] is True
 
     with tempfile.TemporaryDirectory(prefix="kkrunner-stream-") as directory:
         asyncio.run(check(os.path.join(directory, "socket")))

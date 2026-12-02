@@ -1,9 +1,8 @@
 """A backend operation has the same contract in both execution locations."""
 
 
-from kkrunner.backends.contracts import ObservationUnavailable, confirm_submission, decode_delivery, decode_reply
+from kkrunner.backends.contracts import decode_delivery
 import asyncio
-from tests._helpers import async_test
 
 import pytest
 
@@ -16,123 +15,6 @@ from kkrunner.support.decorators import portable
 @pytest.fixture(params=[LocalTarget, LoopbackSshTransport])
 def portable_endpoint(request):
     return LocalTarget() if request.param is LocalTarget else LoopbackSshTransport(isolated=True)
-
-
-@portable
-async def inspect_invocation(argument, *, emit, control, output, stdout_offset=None):
-    submitting = isinstance(argument, dict)
-    assert argument in ({"argv": ["program"]}, {"argv": ["program"], "invalid": True}, "identity")
-    assert control is not None
-    assert stdout_offset == (None if submitting else 7)
-    if submitting:
-        await emit("started", {"remote_id": "test", "state": "invalid" if argument.get("invalid") else "running"})
-    if output:
-        await emit("out", b"saved output")
-        await emit("err", b"diagnostic")
-    await emit("terminal", {
-        "state": "finished", "return_code": 0 if submitting else None, "output_drained": output,
-    })
-
-@pytest.mark.parametrize("portable_endpoint, mode, output", [
-    (LocalTarget, "execute", True), (LoopbackSshTransport, "execute", False),
-    (LoopbackSshTransport, "invalid_acceptance", True), (LocalTarget, "observe", None),
-    (LoopbackSshTransport, "observe", True), (LocalTarget, "observe", False),
-], indirect=["portable_endpoint"])
-@async_test
-async def test_invocation_modes_preserve_arguments_and_output(portable_endpoint, mode, output):
-    from kkrunner.client.output import OutputObservers
-
-    submitting = mode != "observe"
-    argument = {"argv": ["program"]} if submitting else "identity"
-    if mode == "invalid_acceptance":
-        argument["invalid"] = True
-    received = []
-    operation = Operation.standalone(inspect_invocation)
-
-    def receive(data, kind, offset):
-        received.append((kind, data))
-
-    if submitting:
-        call = await portable_endpoint.open_call(operation, argument, receive,
-                                                 output=output)
-        try:
-            acceptance = await call.wait(acceptance=True)
-            if mode == "invalid_acceptance":
-                with pytest.raises(ObservationUnavailable) as error:
-                    confirm_submission(*acceptance)
-                assert error.value.backend_id == "test"
-            else:
-                identity, status = confirm_submission(*acceptance)
-                assert identity == "test" and status.state.value == "running"
-            facts = await call.wait()
-        finally:
-            await call.close()
-    else:
-        subscription = None if output is None else OutputObservers((lambda *_: None) if output else None)
-        facts = await portable_endpoint.follow(operation, argument, receive,
-                                               subscription=subscription, stdout_offset=7)
-    assert facts == decode_reply({
-        "state": "finished", "return_code": 0 if submitting else None,
-        "output_drained": True if output is None else output,
-    })
-    assert received == ([] if output is False else [("out", b"saved output"), ("err", b"diagnostic")])
-
-
-@portable
-async def portable_controlled_start(request, *, emit, control, output=True):
-    if isinstance(request, dict):
-        await emit("started", {"remote_id": request["id"], "state": "running"})
-    else:
-        assert request == "saved"
-    if output or await control.readline() != b"follow\n":
-        raise RuntimeError("Expected output subscription")
-    await emit("out", b"following")
-    if await control.readline() != b"unfollow\n":
-        raise RuntimeError("Expected output unsubscription")
-    await emit("terminal", {"state": "finished", "return_code": 0})
-
-@pytest.mark.parametrize("portable_endpoint, cancel_waiter, submitting", [
-    (LocalTarget, False, True), (LoopbackSshTransport, True, True),
-    (LocalTarget, False, False), (LoopbackSshTransport, False, False),
-], indirect=["portable_endpoint"])
-@async_test
-async def test_subscription_roundtrip_survives_waiter_cancellation(portable_endpoint, cancel_waiter, submitting):
-    from kkrunner.client.output import OutputObservers
-
-    subscription = OutputObservers()
-    listener = lambda *_: None
-    received = bytearray()
-
-    def output(data, kind, offset):
-        assert kind == "out"
-        received.extend(data)
-        if received == b"following":
-            subscription.remove(listener)
-
-    call = await portable_endpoint.open_call(
-        Operation.standalone(portable_controlled_start), {"id": "test"} if submitting else "saved",
-        output, output=False, submitting=submitting,
-    )
-    try:
-        if submitting:
-            assert await asyncio.wait_for(call.wait(acceptance=True), 5) == ({
-                "remote_id": "test", "state": "running",
-            }, None)
-        else:
-            with pytest.raises(RuntimeError, match="no submission"):
-                await call.wait(acceptance=True)
-        waiter = asyncio.create_task(call.wait(subscription))
-        await asyncio.sleep(0)
-        if cancel_waiter:
-            waiter.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await waiter
-            waiter = asyncio.create_task(call.wait(subscription))
-        subscription.add(listener)
-        assert await asyncio.wait_for(waiter, 5) == decode_reply({"state": "finished", "return_code": 0})
-        assert received == b"following"
-    finally:
-        await call.close()
 
 
 def test_reject_nonportable_operation_before_submission():

@@ -439,12 +439,13 @@ async def test_preconnected_supervisor_respects_initial_subscription(tmp_path, m
 
 
 @pytest.mark.parametrize("owner", [False, True])
-def test_supervisor_resumes_named_cursors_but_not_unrecorded_bytes(tmp_path, owner):
-    async def check(path):
-        streams = SupervisorStreams({"out": str(tmp_path / "out"), "err": None}, can_cancel=lambda: True)
+@async_test
+async def test_supervisor_resumes_named_cursors_but_not_unrecorded_bytes(tmp_path, owner):
+    streams = SupervisorStreams({"out": str(tmp_path / "out"), "err": None}, can_cancel=lambda: True)
+    with tempfile.TemporaryDirectory(prefix="kkrunner-test-") as directory:
+        await streams.start(os.path.join(directory, "socket"))
         client, supervisor = socket.socketpair()
         with client, supervisor:
-            await streams.start(path)
             await streams.attach_initial(supervisor, owner=owner, output=False)
             reader, writer = await asyncio.open_unix_connection(sock=client)
             follower, = streams._connections
@@ -452,37 +453,31 @@ def test_supervisor_resumes_named_cursors_but_not_unrecorded_bytes(tmp_path, own
             async def subscription(enabled):
                 writer.write(b"follow\n" if enabled else b"unfollow\n")
                 await writer.drain()
-
                 async def changed():
                     while follower.enabled != enabled:
                         await asyncio.sleep(.01)
-
                 await asyncio.wait_for(changed(), 5)
 
             frames = receive(reader)
             try:
-                await streams.publish("out", b"saved")
-                await streams.publish("err", b"missed")
-                await subscription(True)
-                await streams.publish("err", b"live")
-                observed = [await asyncio.wait_for(anext(frames), 5) for _ in range(2)]
-                assert sorted(observed) == [("err", 6, b"live"), ("out", 0, b"saved")]
-                await subscription(False)
-                await streams.publish("out", b"again")
-                await streams.publish("err", b"gap")
-                await subscription(True)
-                await streams.publish("err", b"next")
-                observed = [await asyncio.wait_for(anext(frames), 5) for _ in range(2)]
-                assert sorted(observed) == [("err", 13, b"next"), ("out", 5, b"again")]
+                for offset, named, missed, live_offset, gap, live in (
+                    (0, b"saved", b"missed", 6, False, b"live"),
+                    (5, b"again", b"gap", 13, True, b"next"),
+                ):
+                    if gap:
+                        await subscription(False)
+                    await streams.publish("out", named)
+                    await streams.publish("err", missed)
+                    await subscription(True)
+                    await streams.publish("err", live)
+                    observed = [await asyncio.wait_for(anext(frames), 5) for _ in range(2)]
+                    assert sorted(observed) == [("err", live_offset, live), ("out", offset, named)]
                 assert not streams.stop_requested.done()
             finally:
                 await frames.aclose()
                 writer.close()
                 await writer.wait_closed()
                 await streams.finish({"state": "finished", "return_code": 0})
-
-    with tempfile.TemporaryDirectory(prefix="kkrunner-test-") as directory:
-        asyncio.run(check(os.path.join(directory, "socket")))
 
 
 async def _wait_for_pending_exit(receipt_id):
