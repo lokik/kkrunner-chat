@@ -78,8 +78,8 @@ def test_retry_preserves_processing_owner_and_native_outcome(tmp_path, monkeypat
     assert latest.file_state == RunFileState.FAILED
     assert latest.file_failure_phase == FailurePhase.POSTPROCESSING
     assert latest.file_message == "parser error"
-    assert manager.retry_postprocessing(latest, lambda outcome: output.read_text()) == "saved data"
-    completed = manager.store.get(failed.id)
+    completed, result = manager.retry_postprocessing(latest, lambda outcome: output.read_text())
+    assert result == "saved data" and completed == manager.store.get(failed.id)
     assert completed.file_state == RunFileState.POSTPROCESSED
     assert completed.file_failure_phase is None and completed.file_message is None
 
@@ -112,7 +112,7 @@ def test_processing_preserves_the_original_input_snapshot(tmp_path, when, route)
     if route == "retry":
         record = record.update_files(file_state=RunFileState.FAILED,
             file_failure_phase=FailurePhase.POSTPROCESSING, file_message="earlier failure")
-        attempt = lambda: manager.retry_postprocessing(record.id, parse)
+        attempt = lambda: manager.retry_postprocessing(record.id, parse)[1]
     else:
         attempt = Run(manager=manager, record=record, process_result=parse).wait
     if when == "before":
@@ -185,7 +185,7 @@ def test_historical_retry_releases_global_locks_before_file_validation(tmp_path,
             pool.submit(reserve_other).result(timeout=3)
         finally:
             release.set()
-        assert future.result(timeout=5) == "parsed"
+        assert future.result(timeout=5)[1] == "parsed"
     assert disk.get(record.id).state == RunState.FINISHED
 
 @pytest.mark.parametrize("reading", [False, True])
@@ -222,8 +222,8 @@ def test_interrupted_claim_preserves_captured_result_on_live_run_and_retry(tmp_p
         assert saved.is_active
         assert manager.collect_files(saved) == saved
     assert attempts[0] == attempts[1]
-    assert manager.retry_postprocessing(saved, lambda outcome: outcome.return_code) == 0
-    assert manager.store.get(run.id).file_state == RunFileState.POSTPROCESSED
+    completed, result = manager.retry_postprocessing(saved, lambda outcome: outcome.return_code)
+    assert result == 0 and completed.file_state == RunFileState.POSTPROCESSED
 
 
 @pytest.mark.parametrize("committed", [False, True])
@@ -262,8 +262,8 @@ def test_uncertain_retry_claim_preserves_committed_processing_state(tmp_path, mo
         assert current.file_failure_phase is None and current.file_message is None
     else:
         assert current == failed
-    assert manager.retry_postprocessing(current, lambda outcome: output.read_text()) == "result"
-    assert manager.store.get(failed.id).file_state == RunFileState.POSTPROCESSED
+    completed, result = manager.retry_postprocessing(current, lambda outcome: output.read_text())
+    assert result == "result" and completed.file_state == RunFileState.POSTPROCESSED
 
 
 @pytest.mark.parametrize("change", ["none", "before", "input", "restored_input"])

@@ -364,9 +364,8 @@ def test_foreign_history_operations_use_record_owner(tmp_path, memory):
     assert owner.get(record.id) == completed and completed.file_state == RunFileState.READY
     failed = completed.update_files(file_state=RunFileState.FAILED,
         file_failure_phase=FailurePhase.POSTPROCESSING, file_message="parser failed")
-    assert manager.retry_postprocessing(failed, lambda outcome: "parsed") == "parsed"
-    processed = owner.get(record.id)
-    assert processed.file_state == RunFileState.POSTPROCESSED
+    processed, result = manager.retry_postprocessing(failed, lambda outcome: "parsed")
+    assert result == "parsed" and processed.file_state == RunFileState.POSTPROCESSED
     assert RunManager().retrieve_result_files(processed).store is owner
     assert other.get(record.id) == unrelated
 

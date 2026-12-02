@@ -79,9 +79,8 @@ RunManager(RunStore(sys.argv[1])).retry_postprocessing(sys.argv[2], process)
         pytest.fail("Prepared local files must not require an execution client")
 
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unexpected_backend)
-    assert other.retry_postprocessing(ready, lambda outcome: int(Path(outcome.output_file).read_text())) == 42
-    completed = other.store.get(ready.id)
-    assert completed.state == RunState.FINISHED and completed.file_state == RunFileState.POSTPROCESSED
+    completed, result = other.retry_postprocessing(ready, lambda outcome: int(Path(outcome.output_file).read_text()))
+    assert result == 42 and completed.state == RunState.FINISHED and completed.file_state == RunFileState.POSTPROCESSED
     assert completed.files == ready.files
     assert other.refresh((interrupted,)) == (completed,)
     assert (tmp_path / "stdout.txt").read_text() == "42\n"

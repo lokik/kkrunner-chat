@@ -101,16 +101,15 @@ its missing result processor. The command is not submitted again:
 
    # Recreate the client; the processor is application-owned and not persisted.
    resumed = RunManager(RunStore(directory / "runs"))
-   print(resumed.retry_postprocessing(
+   completed, result = resumed.retry_postprocessing(
        run.id, lambda outcome: int(Path(outcome.output_file).read_text()),
-   ))
-   print(resumed.store.get(run.id).file_state.value)
+   )
+   print(result, completed.file_state.value)
 
 .. testoutput::
 
    ready
-   43
-   postprocessed
+   43 postprocessed
 
 .. testcleanup::
 
@@ -203,7 +202,8 @@ Malformed records still raise ``CorruptRunRecord`` by default; an explicit
   source is still available. Actual transfer failures remain diagnostic.
 * ``manager.retry_postprocessing(id, processor)`` processes ready files or
   retries failed/interrupted processing without constructing an execution
-  client or submitting the command again. Receipt cleanup can be reconciled
+  client or submitting the command again. Returns the committed record and
+  processor result as a pair. Receipt cleanup can be reconciled
   separately.
 * ``manager.forget(run, force=True)`` removes history even while a live client
   owns its files. It also accepts temporary or unreadable-record blockers from

@@ -217,7 +217,7 @@ class RunManager:
             return current
 
     def retry_postprocessing(self, run, process_result):
-        """Retry a failed or interrupted processing attempt without rerunning a job."""
+        """Return (committed record, result) without rerunning the job."""
         if not callable(process_result):
             raise TypeError("Postprocessing retry requires a callable result processor")
         with file_ownership(run, self.store, busy_error=ProcessingPending("Another client owns postprocessing")) as (store, _):
@@ -227,7 +227,7 @@ class RunManager:
             claimed = self._claim_file_phase(record, RunFileState.POSTPROCESSING)
             # Purely local processing; receipt cleanup, if still needed,
             # belongs to explicit acknowledgement reconciliation.
-            return complete_processing(claimed, process_result)[1]
+            return complete_processing(claimed, process_result)
 
     def reconcile_acknowledgements(self, run):
         """Retry the final receipt ACK for one selected run."""
