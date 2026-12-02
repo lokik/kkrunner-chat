@@ -43,6 +43,7 @@ def test_local_direct_merged_named_output(tmp_path, detached, borrowed_role):
     (False, SupervisedBackend, False, "never"),
     (True, SupervisedBackend, False, "during"),
     (False, SupervisedBackend, True, "accepted"),
+    (False, SupervisedBackend, True, "replay"),
     (True, DirectBackend, True, "submitted"),
     (True, DirectBackend, True, "never"),
     (False, DirectBackend, True, "before"),
@@ -77,10 +78,14 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
             return tuple(argv)
 
     target = TracedSsh("loopback", python_command=(sys.executable,)) if remote else TracedLocal()
+    replay = subscription == "replay"
     spec = ExecutionSpec.from_declarations(
         (sys.executable, "-c",
-         "from pathlib import Path; import time; print('ready', flush=True); "
-         "exec('while not Path(\"release\").exists(): time.sleep(.01)'); print('done')"),
+         "from pathlib import Path; import sys, time; print('ready', flush=True); "
+         + ("print('live-before', file=sys.stderr, flush=True); " if replay else "")
+         + "Path('started').touch(); "
+         + "exec('while not Path(\"release\").exists(): time.sleep(.01)'); print('done'); "
+         + ("print('live-after', file=sys.stderr, flush=True)" if replay else "pass")),
         directory=local,
         output_file="stdout.txt",
         mapping=FileMapping(local_root=local, remote_root=target_root) if remote else FileMapping(),
@@ -89,8 +94,8 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
     received = []
 
     def listener(text, kind):
-        received.append(text)
-        if "ready" in text:
+        received.append((text, kind))
+        if kind == "out" and "ready" in "".join(text for text, channel in received if channel == "out"):
             ready.set()
 
     client = execution_configuration(backend, target=target)
@@ -98,10 +103,27 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
 
     run = configured_run(client, 
         spec, tracked=False, detached=detached,
-        output_listener=listener if subscription == "before" else None,
+        output_listener=listener if subscription in ("before", "replay") else None,
     )
-    if subscription == "submitted":
+    cursors = []
+    if replay:
+        from kkrunner import Run
+        original = Run._configure_observation
+
+        def configure(self, **kwargs):
+            options = original(self, **kwargs)
+            cursors.append((options["stdout_offset"], options["stderr_offset"]))
+            return options
+
+        monkeypatch.setattr(Run, "_configure_observation", configure)
+    if subscription in ("submitted", "replay"):
         run.submit()
+        assert not observed
+        if replay:
+            deadline = time.monotonic() + 5
+            while not (target_root / "started").exists():
+                assert time.monotonic() < deadline
+                time.sleep(.01)
         drive = run.wait
     elif subscription == "accepted":
         def drive():
@@ -118,11 +140,11 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
             ):
                 assert time.monotonic() < deadline
                 time.sleep(.01)
-            if subscription not in ("before", "accepted"):
+            if subscription not in ("before", "accepted", "replay"):
                 assert observed == []
             if subscription == "during":
                 run.add_output_listener(listener)
-            if subscription in ("before", "during", "accepted"):
+            if subscription in ("before", "during", "accepted", "replay"):
                 assert ready.wait(5)
         finally:
             (target_root / "release").touch()
@@ -134,12 +156,15 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
     else:
         assert outcome.return_code == 0
     assert (local / "stdout.txt").read_bytes() == b"ready\ndone\n"
-    if subscription in ("before", "during", "accepted"):
-        assert "".join(received) == "ready\ndone\n"
+    if subscription in ("before", "during", "accepted", "replay"):
+        assert "".join(text for text, kind in received if kind == "out") == "ready\ndone\n"
         assert b"".join(data for kind, data in observed if kind == "out") == b"ready\ndone\n"
     else:
         assert observed == []
-
+    if replay:
+        assert cursors == [(0, 0), (0, None)]
+        assert run.spec is None
+        assert "live-after\n" in "".join(text for text, kind in received if kind == "err")
 
 
 def test_detached_direct_restarts_failed_file_reader(tmp_path, monkeypatch):
