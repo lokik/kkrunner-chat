@@ -1,5 +1,11 @@
 """Contracts shared by local project and PSI/J file discovery."""
 
+import glob
+import os
+from tests._helpers import capture_output_fixture
+from kkrunner import ExecutionSpec, FileSpec
+from kkrunner.files import availability
+from dataclasses import replace
 from pathlib import Path
 
 from tests._helpers import named_outputs, ordinary_outputs
@@ -28,9 +34,6 @@ from kkrunner.files.manifest import FileEntry, FileManifest
 
 
 def test_cleanup_without_output_paths_does_not_inspect_protected_files(tmp_path, monkeypatch):
-    import glob
-    import os
-
     protected = tmp_path / "input.dat"
     protected.write_text("input")
     realpath = os.path.realpath
@@ -84,7 +87,6 @@ def test_clear_outputs_preserves_exact_and_pattern_protected_files(tmp_path):
 
 
 def test_cleanup_unlinks_symlink_without_deleting_its_target(tmp_path):
-
     outside = tmp_path / "outside"
     outside.mkdir()
     original = outside / "original.dat"
@@ -100,8 +102,6 @@ def test_cleanup_unlinks_symlink_without_deleting_its_target(tmp_path):
 
 @pytest.mark.parametrize("symlink", [False, True])
 def test_protected_output_rejects_alias(tmp_path, symlink):
-    import os
-
     source = tmp_path / "source.dat"
     source.write_bytes(b"density")
     alias = tmp_path / "alias.out"
@@ -115,9 +115,6 @@ def test_protected_output_rejects_alias(tmp_path, symlink):
 
 
 def test_collision_expands_protected_wildcard_once_for_multiple_outputs(tmp_path, monkeypatch):
-    import os
-
-    import pytest
 
 
     protected_file = tmp_path / "restart-1.pot"
@@ -127,7 +124,6 @@ def test_collision_expands_protected_wildcard_once_for_multiple_outputs(tmp_path
     alias_output = tmp_path / "output-2.dat"
     os.link(protected_file, alias_output)
     pattern = tmp_path / "restart-*.pot"
-    import glob
     real_expand = glob.glob
     expanded = []
 
@@ -144,8 +140,6 @@ def test_collision_expands_protected_wildcard_once_for_multiple_outputs(tmp_path
 
 
 def test_cleanup_preserves_contents_of_protected_directory(tmp_path):
-    import pytest
-
     directory = tmp_path / "inputs[1]"
     directory.mkdir()
     protected = directory / "data.txt"
@@ -183,8 +177,6 @@ def test_directory_cleanup_rejects_missing_protected_descendant_before_deleting(
 
 
 def test_directory_output_cannot_remove_declared_input_symlink(tmp_path):
-    import pytest
-
     data = tmp_path / "source.txt"
     data.write_text("source")
     output = tmp_path / "results"
@@ -204,9 +196,6 @@ def test_directory_output_cannot_remove_declared_input_symlink(tmp_path):
 
 
 def test_published_artifact_cannot_disappear_during_version_capture(tmp_path):
-    import pytest
-    from tests._helpers import capture_output_fixture
-
     for kind in ("file", "directory"):
         path = tmp_path / "result.dat"
         if kind == "directory":
@@ -227,9 +216,6 @@ def test_published_artifact_cannot_disappear_during_version_capture(tmp_path):
 
 @pytest.mark.parametrize("sync, shared_stdin", [(False, False), (True, True)])
 def test_local_input_capture_selects_literal_primary_and_omits_missing_optional(tmp_path, monkeypatch, sync, shared_stdin):
-    from kkrunner import ExecutionSpec, FileSpec
-
-    from kkrunner.files import availability
     from kkrunner.support import client_loop
 
     literal = tmp_path / "input[1].dat"
@@ -273,9 +259,6 @@ def test_primary_input_and_stdin_protect_literal_path_even_when_missing(tmp_path
 
 
 def test_input_stat_error_does_not_authorize_output_cleanup(tmp_path, monkeypatch):
-    import os
-    import pytest
-
     source = tmp_path / "input.dat"
     source.write_text("input")
     output = tmp_path / "old.dat"
@@ -346,7 +329,6 @@ def test_output_glob_excludes_cache_symlink_by_its_declared_name(tmp_path):
 @pytest.mark.parametrize("require_outputs", [False, True])
 @pytest.mark.parametrize("exists", [False, True])
 def test_merged_stream_discovery_keeps_literal_name_and_availability(tmp_path, monkeypatch, require_outputs, exists):
-    from kkrunner.files import availability
     path, unrelated = tmp_path / "stdout[1].log", tmp_path / "stdout1.log"
     unrelated.write_text("unrelated")
     if exists:
@@ -375,7 +357,6 @@ def test_merged_stream_discovery_keeps_literal_name_and_availability(tmp_path, m
 
 
 def test_retry_reopens_only_failed_members_of_shared_path(tmp_path):
-    from dataclasses import replace
     from kkrunner.files import FileVersion
 
     path = tmp_path / "out"
@@ -420,8 +401,6 @@ def test_overlapping_local_patterns_preserve_member_owner_and_stream_status(tmp_
 
 
 def test_output_cleanup_without_protected_names_needs_no_alias_resolution(tmp_path, monkeypatch):
-    import os
-
     output = tmp_path / "old.dat"
     output.write_bytes(b"old")
     stream = tmp_path / "stdout"
@@ -511,8 +490,6 @@ def test_local_pattern_discovery_keeps_literal_names_matching_other_declarations
 
 
 def test_overlapping_cleanup_patterns_preserve_explicit_collision_preflight(tmp_path):
-    import pytest
-
     protected = tmp_path / "input.dat"
     stale = tmp_path / "result.dat"
     protected.write_text("input")
@@ -536,8 +513,6 @@ def test_overlapping_cleanup_patterns_preserve_explicit_collision_preflight(tmp_
 
 @pytest.mark.parametrize("role,field", [("stdout", "output_file"), ("stderr", "error_file")])
 def test_manifest_stream_declaration_preserves_literal_required_file_role(tmp_path, role, field):
-    from kkrunner import ExecutionSpec, FileSpec
-
     path = tmp_path / "stream[1].log"
     # Named streams are required regular files, regardless of optionality or
     # kind on a general FileSpec declaration.
@@ -678,7 +653,6 @@ def test_stream_publication_does_not_resolve_same_spelling_pattern(tmp_path, mat
 def test_local_stream_discovery_preserves_producer_outcome(tmp_path, monkeypatch,
                                                           outcome, phase, code, expected):
     from kkrunner.execution import ExecutionStatus, FailurePhase, RunState
-    from kkrunner.files import availability
     from kkrunner.runs.records import RunRecord
     from kkrunner.runs.processing import finish_files
 
@@ -702,8 +676,6 @@ def test_local_stream_discovery_preserves_producer_outcome(tmp_path, monkeypatch
 
 @pytest.mark.parametrize("kind", ["pattern", "tree"])
 def test_failed_discovery_preserves_members_and_diagnostics(tmp_path, kind):
-    from dataclasses import replace
-
     previous = FileEntry(tmp_path / "old*", kind="pattern", availability_state="failed",
                          availability_message="previous error")
     literal = FileEntry(tmp_path / "result", availability_state="pending")
@@ -788,7 +760,6 @@ def test_directory_cleanup_rejects_unsafe_root_without_removing_files(tmp_path, 
 def test_local_output_glob_excludes_input_and_cache_aliases(tmp_path):
     from kkrunner import ExecutionSpec
     from kkrunner.files.snapshots import matching_file
-    from tests._helpers import capture_output_fixture
 
     source = tmp_path / "input.dat"
     source.write_text("input")

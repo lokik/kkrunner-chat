@@ -1,5 +1,8 @@
 """Tests for command/file targets."""
 
+import tarfile
+from .transfer_helpers import LoopbackFileTransfer
+from kkrunner.targets.contracts import Operation
 from kkrunner.runs.records import RunRecord
 import asyncio
 import hashlib
@@ -39,7 +42,6 @@ def test_ssh_transport_quotes_remote_command():
     (False, "local_io"), (False, "local_parser"), (False, "interrupt"),
 ])
 def test_binary_exchange_preserves_primary_outcome_and_reaps_process(tmp_path, upload, failure):
-    import tarfile
     from threading import get_ident
 
     marker = tmp_path / "pid"
@@ -167,7 +169,6 @@ def test_failed_download_preserves_destination_and_retires_transport(tmp_path, m
 @pytest.mark.parametrize("compression", (None, "auto", "gz", "bz2", "xz", "zstd", "in_process"))
 def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path, compression):
     from kkrunner.files.transfer import archive_compressions
-    from .transfer_helpers import LoopbackFileTransfer
     import stat
 
     if compression not in (None, "auto", "in_process") and compression not in archive_compressions():
@@ -320,8 +321,6 @@ def test_ssh_download_preserves_primary_outcome_when_temp_unlink_fails(tmp_path,
 
 def test_agent_ssh_uses_raw_portable_file_operations(tmp_path):
     """File queries and upload publication must never invoke the agent."""
-    import asyncio
-    from kkrunner.files.versions import file_digest
 
     transport = _LoopbackSshTransport()
     transport.command = ("__must_not_invoke_agent__",)
@@ -441,7 +440,6 @@ def test_explicit_unsupported_compression_does_not_fall_back(monkeypatch, codec,
 ])
 def test_archive_compressions_uses_module_availability(monkeypatch, version, expected, imports):
     import importlib
-    import tarfile
     from kkrunner.files.transfer import archive_compressions
 
     observed = []
@@ -475,9 +473,7 @@ def test_archive_compressions_uses_module_availability(monkeypatch, version, exp
 ])
 def test_invalid_archive_never_publishes_even_independent_members(tmp_path, compression, damage, route):
     from io import BytesIO
-    import tarfile
     from kkrunner.files.transfer import archive_compressions, send_archive, receive_archive, receive_and_publish_archive
-    from kkrunner.targets.contracts import Operation
     from kkrunner.targets.rpc import operation_payload
 
     if compression and ("zstd" if compression == "zst" else compression) not in archive_compressions():
@@ -565,7 +561,6 @@ def test_invalid_archive_never_publishes_even_independent_members(tmp_path, comp
 
 def test_archive_sender_rejects_rewrite_preserving_size_and_mtime(tmp_path, monkeypatch):
     import io
-    import tarfile
     from kkrunner.files.transfer import send_archive
 
     source = tmp_path / "source"
@@ -747,7 +742,6 @@ def test_ssh_upload_rejects_invalid_digest_receipt(tmp_path, reply):
 
 def test_stream_rpc_is_not_an_archive_protocol():
     from kkrunner.support.decorators import portable
-    from kkrunner.targets.contracts import Operation
 
     @portable
     def read_stream(prefix, *, stream):
@@ -781,8 +775,6 @@ def test_stream_rpc_is_not_an_archive_protocol():
     (False, False, True), (False, True, False), (False, "one", True),
 ])
 def test_transfer_hashes_only_selected_exact_destinations(tmp_path, monkeypatch, upload, selection, ssh):
-    from .transfer_helpers import LoopbackFileTransfer
-
     source, destination = tmp_path / "source", tmp_path / "destination"
     source.mkdir()
     (source / "file").write_bytes(b"payload")
@@ -868,7 +860,6 @@ def test_get_files_batches_independent_failures_and_required_digests(tmp_path, m
 ])
 def test_local_staging_failure_is_independent_only_in_best_effort_mode(
         tmp_path, monkeypatch, error_at, best_effort, compression):
-    from .transfer_helpers import LoopbackFileTransfer
 
     source, destination = paired_directories(tmp_path, ("source", "destination"))
     (source / "bad").write_bytes(b"x" * (2 * 1024 * 1024))
@@ -918,8 +909,6 @@ def test_local_staging_failure_is_independent_only_in_best_effort_mode(
 
 @pytest.mark.parametrize("upload, policy, error", [(True, None, TypeError), (False, None, TypeError)])
 def test_invalid_or_empty_transfer_does_not_start_rpc(tmp_path, upload, policy, error):
-    from .transfer_helpers import LoopbackFileTransfer
-
     class Target(LoopbackFileTransfer):
         def call_stream(self, *args, **kwargs):
             pytest.fail("Invalid or empty member selection must not start a transfer")

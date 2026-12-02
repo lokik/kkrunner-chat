@@ -1,5 +1,10 @@
 """Regression tests for the transient supervisor FOLLOW service."""
 
+from kkrunner.targets import LocalTarget
+from kkrunner.backends.implementations.supervised import streams as module
+from tests._helpers import read_frames as receive
+from kkrunner.backends.implementations.supervised import backend
+import socket
 from kkrunner.backends.contracts import decode_reply
 from pathlib import Path
 
@@ -22,7 +27,6 @@ from tests._helpers import capture_stream, follow_backend
 
 async def collect_socket(path, offsets, stdout, stderr, *, paths, connection=None):
     """Exercise the common receiving Call with a real supervisor socket."""
-    from kkrunner.targets import LocalTarget
     from kkrunner.targets.contracts import Operation, framed_operation
 
     @framed_operation
@@ -61,7 +65,6 @@ def _socket_path():
 
 @pytest.fixture
 def opened_spools(monkeypatch):
-    from kkrunner.backends.implementations.supervised import streams as module
 
     opened = []
     original = module.open_new_output
@@ -131,8 +134,6 @@ async def test_supervisor_replays_and_delivers_live_output(tmp_path, _socket_pat
 
 @async_test
 async def test_replay_rechecks_subscription_after_drain(tmp_path, monkeypatch, _socket_path):
-    from tests._helpers import read_frames as receive
-
     streams = _streams(tmp_path / "out", None)
     await streams.start(_socket_path())
     await streams.publish("out", b"saved")
@@ -176,9 +177,6 @@ async def test_replay_rechecks_subscription_after_drain(tmp_path, monkeypatch, _
 @pytest.mark.parametrize("finished", [False, True])
 @async_test
 async def test_supervisor_follow_uses_one_channel_for_equivalent_paths(tmp_path, monkeypatch, finished, _socket_path):
-    import io
-    from kkrunner.backends.implementations.supervised import backend
-
     target = tmp_path / "merged"
     alias = str(tmp_path / "unused") + "/../merged"
     (tmp_path / "unused").mkdir()
@@ -212,9 +210,7 @@ async def test_supervisor_follow_uses_one_channel_for_equivalent_paths(tmp_path,
 
 @async_test
 async def test_initial_follow_delivers_merged_channels(tmp_path, monkeypatch):
-    import io
     import sys
-    from kkrunner.backends.implementations.supervised import backend
 
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
 
@@ -250,7 +246,6 @@ async def test_initial_follow_delivers_merged_channels(tmp_path, monkeypatch):
 @async_test
 async def test_supervisor_rejects_invalid_observation_and_accepts_valid_request(tmp_path, _socket_path, invalid, output):
     import json
-    from tests._helpers import read_frames as receive
 
     streams = _streams(tmp_path / "out", tmp_path / "err")
     await streams.start(_socket_path())
@@ -293,8 +288,6 @@ async def test_supervisor_rejects_invalid_observation_and_accepts_valid_request(
 @pytest.mark.parametrize("owner, named", [(False, False), (False, True), (True, True)])
 @async_test
 async def test_only_attached_owner_disconnect_requests_stop(tmp_path, _socket_path, owner, named):
-    import socket
-
     streams = _streams(tmp_path / "out" if named else None,
                        tmp_path / "err" if named else None)
     await streams.start(_socket_path())
@@ -335,8 +328,6 @@ async def test_only_attached_owner_disconnect_requests_stop(tmp_path, _socket_pa
 @pytest.mark.parametrize("owner", [False, True])
 @async_test
 async def test_terminal_flush_can_be_interrupted_by_observer_eof(owner, _socket_path):
-    import socket
-
     streams = _streams()
     await streams.start(_socket_path())
     client, supervisor = socket.socketpair()
@@ -403,8 +394,6 @@ async def test_unnamed_output_is_live_only_without_spool_files(tmp_path, _socket
 
 @async_test
 async def test_terminal_drains_slow_client_and_closes_connection(tmp_path, _socket_path):
-    from tests._helpers import read_frames as receive
-
     output = tmp_path / "out"
     streams = _streams(output, None)
     await streams.start(_socket_path())
@@ -519,8 +508,6 @@ async def test_live_output_isolates_failed_followers_and_waits_only_for_owner(fa
 @pytest.mark.parametrize("buffered", [0, _HIGH])
 @async_test
 async def test_named_publish_only_notifies_follower(tmp_path, monkeypatch, _socket_path, offset, buffered):
-    from kkrunner.backends.implementations.supervised import streams as module
-
     def unexpected(*args, **kwargs):
         pytest.fail("Named publication must not encode a live frame")
 
@@ -550,9 +537,6 @@ async def test_named_publish_only_notifies_follower(tmp_path, monkeypatch, _sock
 @pytest.mark.parametrize("disconnect", [False, True])
 @async_test
 async def test_attached_live_only_backpressure(tmp_path, disconnect, _socket_path):
-    import socket
-    from tests._helpers import read_frames as receive
-
     streams = _streams()
     await streams.start(_socket_path())
     client, supervisor = socket.socketpair()
@@ -634,8 +618,6 @@ async def test_finish_closes_other_spool_when_first_close_fails(tmp_path, monkey
 @pytest.mark.parametrize("failure", ["open", "bind", "chmod"])
 @async_test
 async def test_finish_retires_partial_startup(tmp_path, monkeypatch, _socket_path, opened_spools, failure):
-    from kkrunner.backends.implementations.supervised import streams as module
-
     out, err = tmp_path / "out", tmp_path / "err"
     if failure == "open":
         err.mkdir()
@@ -688,8 +670,6 @@ async def test_live_only_numeric_offset_cannot_silently_skip_previous_bytes(_soc
 @pytest.mark.parametrize("payload", [b"", b"bad"])
 @async_test
 async def test_invalid_follow_header_does_not_trigger_historical_recovery(tmp_path, monkeypatch, payload):
-    from kkrunner.backends.implementations.supervised import backend
-
     path = str(tmp_path / "socket")
     monkeypatch.setattr(backend, "decode_supervised_handle", lambda *args, **kwargs: {"socket_path": path})
 
@@ -717,9 +697,6 @@ async def test_invalid_follow_header_does_not_trigger_historical_recovery(tmp_pa
 @pytest.mark.parametrize("detached", [False, True])
 @async_test
 async def test_terminal_waiter_and_explicit_subscriber_are_independent(tmp_path, detached, _socket_path):
-    import socket
-    from tests._helpers import read_frames as receive
-
     streams = _streams(tmp_path / "out")
     await streams.start(_socket_path())
     connection, supervisor = socket.socketpair()
@@ -757,9 +734,7 @@ async def test_terminal_waiter_and_explicit_subscriber_are_independent(tmp_path,
 ])
 @async_test
 async def test_supervisor_can_unsubscribe_without_closing_owner_connection(tmp_path, detached, named, failure, _socket_path):
-    import socket
     from kkrunner.client.output import OutputObservers
-    from kkrunner.targets import LocalTarget
     from kkrunner.targets.contracts import Operation
 
     path = tmp_path / "out" if named else None
@@ -832,7 +807,6 @@ async def test_supervisor_syncs_named_streams_before_their_distinct_parent_direc
     tmp_path, monkeypatch, same_directory, _socket_path, opened_spools,
 ):
     import os
-    from kkrunner.backends.implementations.supervised import streams as module
 
     output = tmp_path / "out"
     error = (tmp_path if same_directory else tmp_path / "nested") / "err"
@@ -863,8 +837,6 @@ async def test_supervisor_syncs_named_streams_before_their_distinct_parent_direc
 ])
 @async_test
 async def test_retired_supervisor_replays_named_output_using_confirmed_facts(tmp_path, monkeypatch, scenario, offset):
-    from kkrunner.backends.implementations.supervised import backend
-
     output = tmp_path / "out"
     if scenario != "missing":
         output.write_bytes(b"firstsecond")
@@ -903,8 +875,6 @@ async def test_retired_supervisor_replays_named_output_using_confirmed_facts(tmp
 @pytest.mark.parametrize("initial", [False, True])
 @async_test
 async def test_supervisor_finish_aborts_pending_connections_and_drains_followers(tmp_path, initial, _socket_path):
-    import socket
-
     streams = _streams(tmp_path / "out", tmp_path / "err")
     await streams.start(_socket_path())
     pending_reader, pending_writer = await asyncio.open_unix_connection(streams.socket_path)
@@ -1000,9 +970,6 @@ async def test_pending_connection_cannot_cancel_after_server_retirement(tmp_path
 
 @async_test
 async def test_initial_named_output_is_read_from_original_spool(tmp_path, _socket_path):
-    import socket
-
-    from tests._helpers import read_frames as receive
 
     output = tmp_path / "out"
     original = tmp_path / "original"
@@ -1035,8 +1002,6 @@ async def test_initial_named_output_is_read_from_original_spool(tmp_path, _socke
 
 def test_supervisor_follow_rejects_invalid_cursor_before_connecting(monkeypatch):
     offset = -1
-    import io
-    from kkrunner.backends.implementations.supervised import backend
 
     monkeypatch.setattr(backend, "decode_supervised_handle", lambda *args, **kwargs: {"socket_path": "unused"})
 

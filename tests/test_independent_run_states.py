@@ -1,3 +1,6 @@
+from kkrunner.targets import LocalTarget, SshTarget
+from kkrunner import Run
+from kkrunner.targets import SshTarget
 from tests._helpers import selected_outputs
 from kkrunner.runs import observation as run_observation
 from kkrunner.files import FileEntry, FileManifest, FileMapping
@@ -114,8 +117,6 @@ def test_second_client_cancellation_preserves_file_ownership_and_processing(tmp_
     assert second.store.runs(active=True) == ()
 
 def test_lost_publisher_preserves_known_job_exit(tmp_path, monkeypatch):
-    from kkrunner.execution import ExecutionStatus
-
     run = configured_run(execution_configuration(DirectBackend), 
         ExecutionSpec.from_declarations((sys.executable, "-c", "pass"),directory=tmp_path, output_file="out"),
         tracked=False,
@@ -193,7 +194,6 @@ def test_confirmed_local_collection_uses_latest_owned_record_without_backend(tmp
 ])
 def test_cancel_records_native_facts_without_collecting_files(tmp_path, monkeypatch, request, remote, publication, owner):
     from kkrunner.backends import SupervisedBackend
-    from kkrunner.targets import LocalTarget, SshTarget
     from kkrunner.runs.run import Run
     from threading import get_ident
 
@@ -513,7 +513,6 @@ def test_local_content_identity_for_regular_and_tree_members_depends_on_consumer
 def test_collection_transfer_policy_comes_from_committed_manifest(tmp_path, monkeypatch, mode):
     from kkrunner.files.manifest import FileManifest, FileMapping
     from kkrunner.runs.processing import finish_files
-    from kkrunner.targets import LocalTarget, SshTarget
 
     target = LocalTarget() if mode == "local" else SshTarget("cluster")
     mapping = None if mode == "local" else FileMapping(
@@ -546,7 +545,6 @@ def test_skipped_collection_classifies_only_existing_file_failures(tmp_path, fai
     from kkrunner.files import FileEntry, FileManifest
     from kkrunner.files.manifest import FileMapping
     from kkrunner.runs import processing
-    from kkrunner.targets import LocalTarget, SshTarget
 
     target = LocalTarget() if target_kind == "local" else SshTarget("cluster")
     mapping = None if target_kind == "local" else FileMapping(
@@ -566,7 +564,6 @@ def test_skipped_collection_classifies_only_existing_file_failures(tmp_path, fai
 @pytest.mark.parametrize("publication", [None, False, True])
 @pytest.mark.parametrize("tracked", [False, True])
 def test_refresh_respects_publication_evidence_and_file_ownership(tmp_path, monkeypatch, publication, tracked):
-    from kkrunner import Run
     from kkrunner.backends.config import BackendConfig
 
     record = RunRecord.new(directory=tmp_path, backend=BackendConfig("direct"))
@@ -614,7 +611,6 @@ def test_refresh_observes_native_exit_while_listener_is_stalled(tmp_path, monkey
                        "print('ready', flush=True); sys.exit(7)"),directory=tmp_path, output_file="stdout"),
         tracked=manager if tracked else False, detached=False, output_listener=listener,
     )
-    from concurrent.futures import ThreadPoolExecutor
     accepted = Event()
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(run.run, on_submitted=lambda _: accepted.set())
@@ -663,7 +659,6 @@ def test_failed_wait_keeps_original_error_when_backend_status_is_unavailable(tmp
 
 def test_unknown_native_outcome_never_calls_processor(tmp_path, monkeypatch):
     processed = []
-    from kkrunner import Run
     runner = Run.create(ExecutionSpec.from_declarations(
         ("unused",), directory=tmp_path, output_file="out.txt",
     ), backend=SupervisedBackend, detached=True, process_result=processed.append)
@@ -690,7 +685,6 @@ def test_unknown_native_outcome_never_calls_processor(tmp_path, monkeypatch):
 ])
 def test_collection_keeps_native_outcome_and_existing_file_diagnostics(tmp_path, monkeypatch, route, state, code):
     from kkrunner.files import availability
-    from kkrunner.targets import SshTarget
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     remote = route in ("shared_failure", "remote_failure")
@@ -738,8 +732,6 @@ def test_collection_keeps_native_outcome_and_existing_file_diagnostics(tmp_path,
 
 @pytest.mark.parametrize("tracked", [False, True])
 def test_remote_wait_without_confirmed_exit_and_refresh_do_not_download(tmp_path, monkeypatch, tracked):
-    from kkrunner import Run
-    from kkrunner.targets import SshTarget
     from kkrunner.backends.contracts import decode_reply
 
     path = tmp_path / "out"

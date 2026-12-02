@@ -1,3 +1,6 @@
+from kkrunner import FileSpec
+from kkrunner.execution import ExecutionStatus
+from kkrunner.files import queries
 from tests._helpers import paired_directories
 from tests._helpers import project_request
 from tests._helpers import ordinary_outputs
@@ -168,7 +171,6 @@ def test_remote_execution_stages_declared_inputs_and_streams_result(tmp_path, tr
 
 @pytest.mark.parametrize("policy", tuple(FileSyncPolicy))
 def test_remote_input_tree_policies(tmp_path, policy, transfer_log):
-    from kkrunner import FileSpec
     from kkrunner.files.queries import file_digest
 
     local, remote = tmp_path / "local/calculation", tmp_path / "remote/calculation"
@@ -196,7 +198,6 @@ def test_remote_input_tree_policies(tmp_path, policy, transfer_log):
 
 
 def test_never_policy_uses_target_provenance_without_copying_files(tmp_path, transfer_log):
-    from kkrunner import FileSpec
     from hashlib import sha256
 
     executor, spec, workdir, remote_root = _text_run(
@@ -472,7 +473,6 @@ def test_input_staging_hashes_local_files_only_when_comparison_is_needed(tmp_pat
     (FileSyncPolicy.CHANGED, "metadata"),
 ])
 def test_output_collection_reuses_verified_content_identity(tmp_path, monkeypatch, policy, scenario):
-    from kkrunner.execution import ExecutionStatus
     from kkrunner.files import availability, versions
 
     local, remote = paired_directories(tmp_path)
@@ -518,8 +518,6 @@ def test_output_collection_reuses_verified_content_identity(tmp_path, monkeypatc
 
 
 def test_run_uses_resolved_mapping_through_finalization(tmp_path):
-    from kkrunner.execution import ExecutionStatus
-
     local, remote = paired_directories(tmp_path)
 
     class Target(_OperationLoopbackTransport):
@@ -556,7 +554,6 @@ def test_run_uses_resolved_mapping_through_finalization(tmp_path):
 
 @pytest.mark.parametrize("policy", [FileSyncPolicy.CHANGED, FileSyncPolicy.NEVER])
 def test_initial_cache_directory_baselines_are_captured_in_one_operation(tmp_path, policy):
-    from kkrunner import FileSpec
     from kkrunner.files.queries import discover_members
     from kkrunner.files.fingerprints import file_fingerprint
 
@@ -645,7 +642,6 @@ def test_missing_output_policy_preserves_copy_appearing_during_observation(tmp_p
 @pytest.mark.parametrize("kind", ("file", "symlink", "dangling"))
 def test_directory_transfer_rejects_non_directory_local_path(tmp_path, role, kind):
     from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
-    from kkrunner.execution import ExecutionStatus
 
     local = tmp_path / "local"
     remote = tmp_path / "remote"
@@ -683,8 +679,6 @@ def test_directory_transfer_rejects_non_directory_local_path(tmp_path, role, kin
 
 @pytest.mark.parametrize("policy", (FileSyncPolicy.CHANGED, FileSyncPolicy.MISSING))
 def test_overlapping_inputs_and_caches_protect_and_stage_each_member(tmp_path, policy, transfer_log):
-    from kkrunner import FileSpec
-
     local, remote = tmp_path / "local", tmp_path / "remote"
     names = ("part-a.dat", "part-b.dat", "cache.dat", "tree/data", "after.dat")
     for root, prefix in ((local, "new "), (remote, "old ")):
@@ -715,7 +709,6 @@ def test_overlapping_inputs_and_caches_protect_and_stage_each_member(tmp_path, p
 @pytest.mark.parametrize("inside", [False, True])
 @pytest.mark.parametrize("tree", [False, True])
 def test_mapped_result_download_respects_source_root(tmp_path, inside, tree):
-    from kkrunner.execution import ExecutionStatus
     from kkrunner.files import FileEntry, FileManifest, FileMapping
 
     local, remote = paired_directories(tmp_path)
@@ -760,7 +753,6 @@ def test_mapped_result_download_respects_source_root(tmp_path, inside, tree):
     ("never", False, True), ("missing", True, True), ("always", True, False),
 ])
 def test_cache_directory_creates_local_tree_only_for_selected_members(tmp_path, policy, baseline_exists, changed):
-    from kkrunner.execution import ExecutionStatus
     from kkrunner.files import FileEntry, FileManifest, FileMapping
     from kkrunner.files.fingerprints import file_fingerprint
 
@@ -783,9 +775,6 @@ def test_cache_directory_creates_local_tree_only_for_selected_members(tmp_path, 
 
 @pytest.mark.parametrize("policy", tuple(FileSyncPolicy))
 def test_plain_remote_run_does_not_hash_retained_auxiliary_inputs(tmp_path, monkeypatch, policy):
-    from kkrunner import FileSpec
-    from kkrunner.files import queries
-
     local, remote = paired_directories(tmp_path)
     primary, auxiliary, remote_only = "main.dat", "aux.dat", "remote-only.dat"
     (local / primary).write_text("same")
@@ -830,7 +819,6 @@ def test_plain_remote_run_does_not_hash_retained_auxiliary_inputs(tmp_path, monk
 
 
 def test_output_directory_members_have_individual_versions(tmp_path, transfer_log):
-    from kkrunner.execution import ExecutionStatus
     from kkrunner.files import FileEntry, FileManifest
 
     local, remote = tmp_path / "local", tmp_path / "remote"
@@ -858,8 +846,6 @@ def test_output_directory_members_have_individual_versions(tmp_path, transfer_lo
     (FileSyncPolicy.NEVER, True, FileSyncPolicy.NEVER),
 ])
 def test_retained_input_tree_members_require_a_digest_consumer(tmp_path, monkeypatch, policy, full_identity, output_policy):
-    from kkrunner import FileSpec
-    from kkrunner.files import queries
     from kkrunner.files.fingerprints import file_fingerprint
 
     local, remote = tmp_path / "local", tmp_path / "remote"
@@ -903,7 +889,6 @@ def test_retained_input_tree_members_require_a_digest_consumer(tmp_path, monkeyp
     ("file", False), ("file", True), ("directory", False), ("directory", True), ("file", "late"),
 ])
 def test_missing_input_policy_observes_local_source_only_for_upload(tmp_path, monkeypatch, kind, remote_exists):
-    from kkrunner import FileSpec
     from kkrunner.client import file_session
     from kkrunner.files.queries import file_digest
 
@@ -962,7 +947,6 @@ def test_missing_input_policy_observes_local_source_only_for_upload(tmp_path, mo
 
 
 def test_outstanding_input_digests_and_cache_baselines_share_one_observation(tmp_path, monkeypatch):
-    from kkrunner.files import queries
     from kkrunner.files.fingerprints import file_fingerprint
 
     local, remote = paired_directories(tmp_path)
@@ -1016,9 +1000,6 @@ def test_outstanding_input_digests_and_cache_baselines_share_one_observation(tmp
     (FileSyncPolicy.NEVER, False), (FileSyncPolicy.NEVER, True),
 ])
 def test_staging_materializes_only_present_inputs_and_maps_argv(tmp_path, monkeypatch, policy, capture_cache):
-    from kkrunner import FileSpec
-    from kkrunner.files import queries
-
     local, remote = paired_directories(tmp_path)
     (remote / "main.dat").write_text("main")
     (remote / "retained.dat").write_text("retained")
