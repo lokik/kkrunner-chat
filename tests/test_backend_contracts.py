@@ -212,21 +212,19 @@ def test_status_batches_native_identities_without_observer_or_file_io(monkeypatc
     monkeypatch.setattr(type(client.target), "resolve_path", unexpected)
     monkeypatch.setattr(type(client.target), "call", unexpected if backend == "slurm" else status)
     monkeypatch.setattr(type(client.target), "call_async", status_async if backend == "slurm" else unexpected)
-    assert status_executions() == ()
-    with pytest.raises(ValueError, match="different transport or backend"):
-        status_executions(first, replace(second, backend=BackendConfig("psij" if backend == "direct" else "direct")))
+    assert list(status_executions()) == []
     with pytest.raises(ValueError, match="lacks a backend identity"):
-        status_executions(first, replace(second, backend_id=None))
+        list(status_executions(first, replace(second, backend_id=None)))
     assert not calls
     invalid = {"invalid": "invalid native identity", "cardinality": "cardinality",
                "missing_state": "Invalid backend status reply"}
     if failure in invalid:
         with pytest.raises(ValueError, match=invalid[failure]):
-            status_executions(first, second, first, second)
+            list(status_executions(first, second, first, second))
         assert calls == [identities]
         return
-    facts = status_executions(first, second, first, second)
-    assert calls == [identities]
+    indices, facts = zip(*status_executions(first, second, first, second))
+    assert indices == (0, 1, 2, 3) and calls == [identities]
     assert facts[0] is facts[2] and facts[1] is facts[3]
     if failure:
         assert all(fact.state == RunState.UNKNOWN and fact.return_code is None for fact in facts)
@@ -239,3 +237,29 @@ def test_status_batches_native_identities_without_observer_or_file_io(monkeypatc
     assert first.backend_id == identities[0]
 
 
+def test_status_partitions_targets_and_backends(monkeypatch, tmp_path):
+    from dataclasses import replace
+    from kkrunner.backends.config import BackendConfig
+    from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
+    from kkrunner.targets import LocalTarget, SshTarget
+
+    first = ExecutionMetadata(LocalTarget(), WorkingDirectory(str(tmp_path)), backend_id="same")
+    remote = replace(first, target=SshTarget("cluster"))
+    other = replace(first, backend=BackendConfig("psij"))
+    calls = []
+
+    def status(target, operation, identities):
+        calls.append((target, operation.backend.name, identities))
+        if target == remote.target:
+            raise OSError("disconnected")
+        return [{"state": "running"} if operation.backend.name == "direct" else {"state": "finished"}]
+
+    for target in (LocalTarget, SshTarget):
+        monkeypatch.setattr(target, "call", status)
+    facts = status_executions(first, remote, other, first)
+    assert next(facts) == (0, ExecutionStatus(RunState.RUNNING))
+    assert next(facts) == (3, ExecutionStatus(RunState.RUNNING))
+    assert calls == [(first.target, "direct", ["same"])]
+    assert dict(facts) == {1: ExecutionStatus(RunState.UNKNOWN, message="Cannot query execution status: disconnected"),
+                           2: ExecutionStatus(RunState.FINISHED)}
+    assert calls[1:] == [(remote.target, "direct", ["same"]), (other.target, "psij", ["same"])]

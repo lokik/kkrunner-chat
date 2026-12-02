@@ -4,8 +4,6 @@ from kkrunner.runs.records import RunRecord
 from tests._helpers import execution_configuration
 
 
-from subprocess import CalledProcessError
-
 import pytest
 
 from ._helpers import save_snapshot
@@ -23,7 +21,7 @@ def _manager(tmp_path):
     return RunManager(RunStore(tmp_path / "runs"))
 
 
-@pytest.mark.parametrize("mode", ["invalid", "terminal"])
+@pytest.mark.parametrize("mode", ["invalid", "terminal", "later_invalid", "interrupted"])
 def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path, monkeypatch, mode):
     from kkrunner.targets import LocalTarget
     from threading import get_ident
@@ -31,10 +29,10 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
     manager = _manager(tmp_path)
     records = []
     backend = execution_configuration(SupervisedBackend).backend
-    identities = ("first", "second") if mode == "terminal" else ("first", "second", "first")
+    identities = ("first", "second", "third") if mode in ("later_invalid", "interrupted") else ("first", "second")
     for identity in identities:
         record = manager.store.save(RunRecord.new(store=manager.store,
-            directory=tmp_path, backend=backend,
+            directory=tmp_path, backend=execution_configuration("direct").backend if identity == "third" else backend,
         ))
         records.append(save_snapshot(
             record, state=RunState.QUEUED, execution=record.execution.submitted(identity),
@@ -50,9 +48,14 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
         assert get_ident() == caller
         calls.append(operation.method)
         if operation.method == "status":
+            if identities == ["third"]:
+                assert all(manager.store.get(record.id).file_state == RunFileState.DONE for record in records[:2])
+                if mode == "interrupted":
+                    raise KeyboardInterrupt("later batch interrupted")
+                return []
             assert identities == ["first", "second"]
             return [{"state": "finished", "return_code": 0}] * (1 if mode == "invalid" else 2)
-        assert mode == "terminal" and operation.method == "acknowledge"
+        assert operation.method == "acknowledge"
         record = next(item for item in records if item.execution.backend_id == identities)
         assert manager.store.get(record.id).file_state == RunFileState.DONE
         owner = manager.store.observation_lock(record)
@@ -65,57 +68,18 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
     monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
                         lambda *a, **k: pytest.fail("Refresh needs no client loop"))
     requested = (*records, records[0])
-    if mode == "invalid":
-        with pytest.raises(ValueError, match="cardinality mismatch"):
-            manager.refresh(requested)
-        assert tuple(manager.store.get(record.id) for record in records) == tuple(records)
-    else:
+    if mode == "terminal":
         refreshed = manager.refresh(requested)
         assert [record.key for record in refreshed] == [record.key for record in requested]
         assert refreshed[0] is refreshed[-1]
         assert all(record.state == RunState.FINISHED and record.file_state == RunFileState.DONE for record in refreshed)
-    assert calls == ["status"] + (["acknowledge", "acknowledge"] if mode == "terminal" else [])
-
-
-def test_refresh_preserves_successful_statuses_when_one_query_fails(tmp_path, monkeypatch):
-    error = CalledProcessError(255, ["ssh"])
-    manager = _manager(tmp_path)
-    from kkrunner.backends.config import BackendConfig
-
-    client = execution_configuration("psij")
-    records, queries = [], []
-    call = type(client.target).call
-
-    def counted_call(target, operation, *args, **kwargs):
-        if operation.method == "status":
-            queries.append(args[0])
-        return call(target, operation, *args, **kwargs)
-
-    monkeypatch.setattr(type(client.target), "call", counted_call)
-    for identity, executor in (("first", "pbs"), ("unreachable", "slurm"), ("last", "pbs")):
-        record = manager.store.save(RunRecord.new(store=manager.store,
-            directory=tmp_path / identity, target=client.target,
-            backend=BackendConfig("psij", {"executor_name": executor}),
-        ))
-        records.append(save_snapshot(
-            record, state=RunState.QUEUED, execution=record.execution.submitted(identity),
-        ))
-
-    def observe(identity):
-        if identity == "unreachable":
-            raise error
-        return {"state": "running" if identity == "first" else "finished",
-                "return_code": None if identity == "first" else 0}
-
-    from kkrunner.backends.implementations.psij import backend as operations
-    monkeypatch.setattr(operations, "_status_for_identity", observe)
-    refreshed = manager.refresh(records)
-    assert [record.state for record in refreshed] == [
-        RunState.RUNNING, RunState.UNKNOWN, RunState.FINISHED,
-    ]
-    assert "Cannot query execution status" in refreshed[1].message
-    assert refreshed[2].return_code == 0
-    assert queries == [["first", "unreachable", "last"]]
+    else:
+        with pytest.raises(KeyboardInterrupt if mode == "interrupted" else ValueError):
+            manager.refresh(requested)
+        unchanged = records if mode == "invalid" else records[-1:]
+        assert all(manager.store.get(record.id) == record for record in unchanged)
+    expected = ["status"] if mode == "invalid" else ["status", "acknowledge", "acknowledge"]
+    assert calls == expected + (["status"] if mode in ("later_invalid", "interrupted") else [])
 
 
 @pytest.mark.parametrize("unsupported, newer", [

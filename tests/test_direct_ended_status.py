@@ -204,13 +204,13 @@ def test_direct_status_recovers_liveness_but_not_exit_code(process, tmp_path, ss
     kind, platform, pid, tick, boot = ref.split(":")
     recycled = replace(execution, backend_id=f"{kind}:{platform}:{pid}:{int(tick) + 1}:{boot}")
     invalid = replace(execution, backend_id="old-session-uuid")
-    running, old, unverifiable = status_executions(execution, recycled, invalid)
+    (_, running), (_, old), (_, unverifiable) = status_executions(execution, recycled, invalid)
     assert running.state == RunState.RUNNING and running.return_code is None
     assert old.state == RunState.FINISHED and old.return_code is None
     assert unverifiable.state == RunState.UNKNOWN
     process.terminate()
     process.wait(timeout=5)
-    finished, = status_executions(execution)
+    (_, finished), = status_executions(execution)
     assert finished.state == RunState.FINISHED and finished.return_code is None
     assert finished.output_pending is None
     assert "exit code unavailable" in finished.message

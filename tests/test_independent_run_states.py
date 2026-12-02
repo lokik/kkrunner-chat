@@ -162,10 +162,10 @@ def test_lost_publisher_preserves_known_job_exit(tmp_path, monkeypatch):
     monkeypatch.setattr(file_session_module, "validate_collection", unexpected)
 
     def pending(execution):
-        return (ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True),)
+        return ((0, ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True)),)
 
     def lost(execution):
-        return (ExecutionStatus(RunState.UNKNOWN, file_error="publisher lost"),)
+        return ((0, ExecutionStatus(RunState.UNKNOWN, file_error="publisher lost")),)
 
     run._record_native(ExecutionStatus(RunState.RUNNING), backend_id="native-id")
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", pending)
@@ -649,7 +649,7 @@ def test_refresh_respects_publication_evidence_and_file_ownership(tmp_path, monk
     record = record.update_files(file_state=RunFileState.PREPROCESSING).begin_submission()
     record = manager.store.save(record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="job"))
     status = ExecutionStatus(RunState.FINISHED, output_pending=publication)
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda *_: (status,))
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda *_: ((0, status),))
     lock = manager.store.observation_lock(record)
     assert lock.acquire(blocking=False)
     try:
@@ -839,7 +839,7 @@ def test_remote_wait_without_confirmed_exit_and_refresh_do_not_download(tmp_path
     assert outcome.state == RunState.UNKNOWN and outcome.files is None
     for status in (ExecutionStatus(RunState.RUNNING), ExecutionStatus(RunState.UNKNOWN),
                    ExecutionStatus(RunState.FINISHED, return_code=0)):
-        monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda *a: (status,))
+        monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda *a: ((0, status),))
         assert run.refresh() == status.state
         assert run.record.files == files
         assert path.read_text() == "previous output"
