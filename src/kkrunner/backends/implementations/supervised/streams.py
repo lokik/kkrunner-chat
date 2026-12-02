@@ -331,7 +331,7 @@ async def relay_observation(path, offsets, write, *, connection=None, output=Tru
                         writer.write(line)
                         await writer.drain()
                 finally:
-                    writer.close()
+                    writer.write_eof()
             relay = asyncio.create_task(forward_control())
         while chunk := await reader.read(_CHUNK):
             await write(chunk)
