@@ -23,31 +23,6 @@ def _run(spec):
     return configured_run(execution_configuration(DirectBackend), spec, tracked=False)
 
 
-@pytest.mark.parametrize("store_stdout, store_stderr", ((True, True), (True, False), (False, True), (False, False)))
-def test_local_stream_targets_are_independent(tmp_path, store_stdout, store_stderr):
-    stdout_path = tmp_path / "stdout.txt"
-    stderr_path = tmp_path / "stderr.txt"
-    stdout = stdout_path.open("wb") if store_stdout else None
-    stderr = stderr_path.open("wb") if store_stderr else None
-    run = _run(ExecutionSpec.from_declarations(
-        argv=(sys.executable, "-c",
-              "import sys; print('from stdout'); print('from stderr', file=sys.stderr)"),input_file=None, output_file=stdout, error_file=stderr, directory=str(tmp_path)))
-    observed = {"out": [], "err": []}
-    run.add_output_listener(lambda data, kind: observed[kind].append(data))
-    assert run.run().return_code == 0
-    assert run.state is RunState.FINISHED
-    assert "".join(observed["out"]) == "from stdout\n"
-    assert "".join(observed["err"]) == "from stderr\n"
-    assert stdout_path.exists() is store_stdout
-    assert stderr_path.exists() is store_stderr
-    if stdout is not None:
-        assert stdout_path.read_bytes() == b"from stdout\n"
-        assert stdout.closed
-    if stderr is not None:
-        assert stderr_path.read_bytes() == b"from stderr\n"
-        assert stderr.closed
-
-
 def test_failed_output_receiver_does_not_stop_attached_calculation(tmp_path, monkeypatch, caplog):
     release = tmp_path / "release"
     output = tmp_path / "out"

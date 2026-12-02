@@ -95,6 +95,9 @@ def test_submission_preserves_remote_only_cache_and_rejects_remapping(tmp_path, 
     primary = FileEntry(local_path=str(alias))
     declared = FileManifest(input_path=primary.local_path, input_declarations=(primary,), stdin_path=primary.local_path,
                             outputs=OutputFiles(caches=(cache,), cache_baselines=baselines))
+    with pytest.raises(ValueError, match="committed file mapping"):
+        prepare_submission(RunRecord.new(directory=tmp_path, target=target, files=declared),
+                           spec=ExecutionSpec.from_declarations(("unused",), directory=tmp_path))
     directory, files = map_submission(target, declared, WorkingDirectory(str(tmp_path)), mapping, tmp_path.resolve())
     assert files.mapping == mapping and declared.mapping is None
     assert files.outputs.caches == (cache,)
@@ -111,14 +114,3 @@ def test_submission_preserves_remote_only_cache_and_rejects_remapping(tmp_path, 
     for materialized in (FileManifest(input_declarations=None), FileManifest(outputs=OutputFiles(declarations=None))):
         with pytest.raises(ValueError, match="unmaterialized declarations"):
             map_submission(target, materialized, directory, mapping, tmp_path.resolve())
-
-
-def test_submission_requires_committed_mapping(tmp_path):
-    target = SshTarget("cluster")
-    files = FileManifest(outputs=OutputFiles(
-        declarations=(FileEntry(tmp_path / "out", "/remote/out"),), stdout_index=0,
-    ))
-    with pytest.raises(ValueError, match="committed file mapping"):
-        prepare_submission(RunRecord.new(directory=tmp_path, target=target, files=files),
-                           spec=ExecutionSpec.from_declarations(("unused",), directory=tmp_path))
-
