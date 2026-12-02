@@ -229,6 +229,10 @@ def test_queued_cancellation_uses_confirmed_submission_facts(stage, mode, monkey
             assert not cancellation.done()
             if other is not None:
                 assert not other.done()
+                import sys
+                independent = configured_run(execution_configuration("direct"),
+                    ExecutionSpec.from_declarations((sys.executable, "-c", "pass"), directory=tmp_path))
+                assert independent.run().return_code == 0
             if mode == "stop":
                 job.stop_observation()
         finally:
@@ -430,6 +434,16 @@ def test_cancel_while_observation_closes_reports_undispatched_request():
     assert job.state == RunState.UNKNOWN
     job.cancel()
     assert execution.cancel_calls == 1
+
+
+def test_cancel_without_execution_reference_can_be_retried():
+    execution = _ControlledExecution()
+    execution.native_status = ExecutionStatus(RunState.UNKNOWN)
+    job = native_run(execution, initial_status=execution.native_status, detached=True)
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="No execution reference"):
+            job.cancel()
+    assert execution.cancel_calls == 0
 
 
 def test_cancel_before_native_caller_does_not_launch(tmp_path, monkeypatch):
