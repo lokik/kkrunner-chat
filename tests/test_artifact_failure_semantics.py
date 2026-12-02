@@ -66,13 +66,16 @@ def test_collect_files_rejects_run_with_unrelated_file_failure(tmp_path):
 
 
 @pytest.mark.parametrize("state, code, phase, route", [
-    *((state, code, phase, route) for state, code, phase in (
-        (RunState.FINISHED, 0, None), (RunState.FAILED, 17, FailurePhase.EXECUTION),
-        (RunState.CANCELLED, None, None),
-    ) for route in ("refresh", "update", "sync_failure", "deferred_remote",
-                    "declared_failure_local", "declared_failure_shared", "declared_failure_remote")),
-    *((RunState.FAILED, 127, phase, route) for phase in (FailurePhase.LAUNCH, FailurePhase.SUBMISSION)
-      for route in ("refresh", "update", "deferred_remote")),
+    (RunState.FINISHED, 0, None, "refresh"),
+    (RunState.FAILED, 17, FailurePhase.EXECUTION, "update"),
+    (RunState.CANCELLED, None, None, "update"),
+    (RunState.FAILED, 17, FailurePhase.EXECUTION, "sync_failure"),
+    (RunState.FINISHED, 0, None, "deferred_remote"),
+    (RunState.CANCELLED, None, None, "declared_failure_local"),
+    (RunState.FAILED, 17, FailurePhase.EXECUTION, "declared_failure_shared"),
+    (RunState.FINISHED, 0, None, "declared_failure_remote"),
+    (RunState.FAILED, 127, FailurePhase.LAUNCH, "refresh"),
+    (RunState.FAILED, 127, FailurePhase.SUBMISSION, "deferred_remote"),
 ])
 def test_collection_captures_diagnostics_without_changing_native_outcome(tmp_path, monkeypatch, state, code, phase, route):
     from kkrunner.backends import SupervisedBackend

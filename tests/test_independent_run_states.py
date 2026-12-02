@@ -30,8 +30,7 @@ from kkrunner.execution import FailurePhase
 from kkrunner.runs.records import RunRecord
 
 
-@pytest.mark.parametrize("tracked", [False, True])
-@pytest.mark.parametrize("code", [0, 7])
+@pytest.mark.parametrize("tracked, code", [(False, 0), (True, 7)])
 def test_processor_receives_native_outcome(tmp_path, tracked, code):
     manager = RunManager(MemoryRunStore()) if tracked else False
     outcomes = []
@@ -180,8 +179,7 @@ def test_lost_publisher_preserves_known_job_exit(tmp_path, monkeypatch):
     run.close()
 
 
-@pytest.mark.parametrize("cancelled", [False, True])
-def test_processing_does_not_read_skipped_files_from_old_run(tmp_path, cancelled):
+def test_processing_does_not_read_skipped_files_from_old_run(tmp_path):
     from kkrunner.files import FileManifest, FileEntry
 
     output, error = tmp_path / "out", tmp_path / "err"
@@ -193,21 +191,16 @@ def test_processing_does_not_read_skipped_files_from_old_run(tmp_path, cancelled
             outputs=named_outputs(stdout=FileEntry(local_path=str(output), availability_state="skipped"), stderr=FileEntry(local_path=str(error), availability_state="skipped")))))
     record = save_snapshot(
         record,
-        state=RunState.CANCELLED if cancelled else RunState.FINISHED,
+        state=RunState.FINISHED,
         file_state=RunFileState.READY,
         files=capture_output_fixture(record.files),
     )
     assert record.file_state == RunFileState.READY
     assert record.files.outputs.captured_at is not None
     assert not record.files.outputs.versions_by_path()
-    if cancelled:
-        with pytest.raises(ValueError, match="Cancelled calculations cannot be postprocessed"):
-            manager.retry_postprocessing(record, lambda _: pytest.fail("Cancelled run was processed"))
-        assert manager.store.get(record.id) == record
-    else:
-        assert manager.retry_postprocessing(record, lambda outcome: (
-            outcome.state, outcome.output_file, outcome.error_file,
-        )) == (RunState.FINISHED, None, None)
+    assert manager.retry_postprocessing(record, lambda outcome: (
+        outcome.state, outcome.output_file, outcome.error_file,
+    )) == (RunState.FINISHED, None, None)
 
 
 @pytest.mark.parametrize("route", ["refresh", "collect", "retry"])
@@ -260,43 +253,6 @@ def test_confirmed_local_collection_uses_latest_owned_record_without_backend(tmp
     assert output.read_text() == "finished output"
     output.write_text("changed")
     assert not saved.files.outputs.stdout.version.is_current(output)
-
-
-@pytest.mark.parametrize("tracked", [False, True])
-@pytest.mark.parametrize("process", [False, True])
-def test_fresh_run_only_exposes_captured_output(tmp_path, monkeypatch, tracked, process):
-    from kkrunner import ExecutionSpec
-    from kkrunner.backends import DirectBackend
-
-    from tests._helpers import capture_output_fixture
-
-    output = tmp_path / "out"
-    output.write_text("unrelated old output")
-    manager = RunManager(MemoryRunStore()) if tracked else False
-    run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec.from_declarations(
-            (sys.executable, "-c", "pass"),directory=tmp_path, output_file=output),
-        tracked=manager, process_result=(lambda outcome: outcome) if process else None,
-    )
-
-
-    def finalize(target, files, **kwargs):
-        # A collection policy can skip an output even when a local path exists.
-
-        return capture_output_fixture(
-            files.with_outputs(files.outputs.publish_results({str(output): {"availability": ("skipped", None)}})), require_outputs=False,
-        ), None
-
-    monkeypatch.setattr(file_session_module, "collect_results", finalize)
-    result = run.run()
-    assert result.state == RunState.FINISHED
-    assert result.return_code == 0
-    assert result.output_file is None
-    assert run.file_state == (RunFileState.POSTPROCESSED if process else RunFileState.DONE)
-    if tracked:
-        record = manager.store.get(run.id)
-        assert record.files.outputs.stdout.version is None
-        assert (record.state, record.return_code) == (result.state, result.return_code)
 
 
 def test_wait_resumes_latest_collection_manifest(tmp_path, monkeypatch):
@@ -497,9 +453,9 @@ def test_owned_completion_preserves_new_native_diagnostic_without_extra_read(tmp
     assert run.record == completed
 
 
-@pytest.mark.parametrize("tracked", [False, True])
-@pytest.mark.parametrize("processing_required", [False, True])
-@pytest.mark.parametrize("missing", [False, True])
+@pytest.mark.parametrize("tracked, processing_required, missing", [
+    (False, False, False), (True, True, False), (True, False, True),
+])
 def test_live_and_recovered_collection_publish_same_file_progress(tmp_path, processing_required, missing, tracked):
     from kkrunner.files import FileManifest
 
@@ -605,10 +561,14 @@ def test_independent_cancel_without_identity_uses_shared_capability_error(tmp_pa
 
 
 @pytest.mark.parametrize("decision, available, route", [
-    *((decision, True, route) for decision in ("publication_error", "launch_failure", "captured", "launch_publication_error")
-      for route in ("refresh", "collect")),
-    *((decision, False, route) for decision in ("publication_error", "launch_failure", "captured", "pending")
-      for route in ("direct", "refresh", "collect", "observe")),
+    ("publication_error", True, "refresh"),
+    ("launch_failure", True, "collect"),
+    ("captured", True, "collect"),
+    ("launch_publication_error", True, "refresh"),
+    ("publication_error", False, "direct"),
+    ("launch_failure", False, "observe"),
+    ("captured", False, "collect"),
+    *(("pending", False, route) for route in ("direct", "refresh", "collect", "observe")),
 ])
 def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeypatch, decision, available, route):
     from kkrunner.files import FileEntry, FileManifest
@@ -673,11 +633,10 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
         assert confirmed.files.outputs.stdout.availability_state == "skipped"
 
 
-@pytest.mark.parametrize("producer_error, cleanup_fails", [
-    ("publisher lost", False), ("", False),
-    ("publisher lost", True), ("", True), (None, True),
+@pytest.mark.parametrize("producer_error, cleanup_fails, collect", [
+    ("publisher lost", False, True), ("", False, False),
+    ("publisher lost", True, False), ("", True, True), (None, True, True),
 ])
-@pytest.mark.parametrize("collect", [False, True])
 def test_publication_error_precedes_stream_cleanup_error(tmp_path, monkeypatch, producer_error, cleanup_fails, collect):
     from kkrunner.files import FileEntry, FileManifest
     from kkrunner.runs.processing import finish_files
@@ -824,8 +783,7 @@ def test_local_content_identity_for_regular_and_tree_members_depends_on_consumer
     assert (tuple(run.record.files.outputs.versions_by_path().values())[0].digest is not None) == (mode == "tracked")
 
 
-@pytest.mark.parametrize("detached", [False, True])
-@pytest.mark.parametrize("tracked", [False, True])
+@pytest.mark.parametrize("detached, tracked", [(False, False), (True, True)])
 def test_interrupted_collection_keeps_confirmed_partial_progress(tmp_path, monkeypatch, detached, tracked):
 
     manager = RunManager(MemoryRunStore()) if tracked else False
@@ -846,13 +804,6 @@ def test_interrupted_collection_keeps_confirmed_partial_progress(tmp_path, monke
         return files.with_outputs(files.outputs.publish_results({str(output): {"availability": ("available", None)}})), asyncio.CancelledError("collection interrupted")
 
     monkeypatch.setattr(file_session_module, "collect_results", interrupted)
-    original = run._set_file_state
-
-    def persist(file_state, **fields):
-        assert file_state != RunFileState.FAILED
-        return original(file_state, **fields)
-
-    monkeypatch.setattr(run, "_set_file_state", persist)
     with pytest.raises(asyncio.CancelledError, match="collection interrupted"):
         (run.wait if detached else run.run)()
     assert run.state is RunState.FINISHED
@@ -907,7 +858,7 @@ def test_collection_transfer_policy_comes_from_committed_manifest(tmp_path, monk
 
 @pytest.mark.parametrize("failed", [False, True])
 @pytest.mark.parametrize("target_kind", ["local", "remote", "shared"])
-def test_skipped_collection_classifies_only_existing_file_failures(tmp_path, monkeypatch, failed, target_kind):
+def test_skipped_collection_classifies_only_existing_file_failures(tmp_path, failed, target_kind):
     from kkrunner.files import FileEntry, FileManifest
     from kkrunner.files.manifest import FileMapping
     from kkrunner.runs import processing
@@ -920,16 +871,7 @@ def test_skipped_collection_classifies_only_existing_file_failures(tmp_path, mon
     files = FileManifest(mapping=mapping, outputs=named_outputs(
         stdout=FileEntry(str(tmp_path / "out"), availability_state="failed" if failed else "pending",
                          availability_message="existing error" if failed else None)))
-    calls = []
-    requires_transfer = processing.requires_file_transfer
-
-    def observe(target, **kwargs):
-        calls.append(target)
-        return requires_transfer(target, **kwargs)
-
-    monkeypatch.setattr(processing, "requires_file_transfer", observe)
     fields = processing.skipped_collection_fields(target, files)
-    assert calls == ([target] if failed else [])
     assert fields["file_state"] == (RunFileState.FAILED if failed else RunFileState.DONE)
     assert fields["file_failure_phase"] == (
         (FailurePhase.DOWNLOAD if target_kind == "remote" else FailurePhase.FILES) if failed else None

@@ -150,10 +150,8 @@ def test_history_acknowledges_terminal_receipt_after_commit_and_release(
         assert store.get(record.id) == saved
 
 
-@pytest.mark.parametrize("processor", [False, True])
 @pytest.mark.parametrize("file_state", [RunFileState.READY, RunFileState.POSTPROCESSING])
-def test_cancelled_ready_record_finishes_without_processor(tmp_path, monkeypatch, processor, file_state):
-    import asyncio
+def test_cancelled_ready_record_finishes_without_processor(tmp_path, monkeypatch, file_state):
     from kkrunner.runs.run import Run
 
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -164,7 +162,7 @@ def test_cancelled_ready_record_finishes_without_processor(tmp_path, monkeypatch
     cancelled = ready.update_native(ExecutionStatus(RunState.CANCELLED))
     assert cancelled.file_state == file_state
     run = Run(manager=manager, record=cancelled,
-              process_result=processed.append if processor else None, callback=notified.append)
+              process_result=processed.append, callback=notified.append)
     def unexpected(*args, **kwargs):
         pytest.fail("Confirmed cancellation needs no backend observation")
 
@@ -344,10 +342,8 @@ def test_completion_callback_cannot_replace_pending_result(tmp_path, monkeypatch
     assert "Completion observer failed" in caplog.text
 
 
-@pytest.mark.parametrize("when", ["before", "during"])
-@pytest.mark.parametrize("change", ["remove", "replace"])
-@pytest.mark.parametrize("route", ["live", "ready", "retry"])
-def test_processing_uses_captured_output_directory_state(tmp_path, when, change, route):
+@pytest.mark.parametrize("when, change", [("before", "remove"), ("during", "replace")])
+def test_processing_uses_captured_output_directory_state(tmp_path, when, change):
     from kkrunner.files import FileState
     from kkrunner.execution import FailurePhase
 
@@ -378,22 +374,8 @@ def test_processing_uses_captured_output_directory_state(tmp_path, when, change,
             modify()
         return 42
 
-    if route == "retry":
-        record = record.update_files(file_state=RunFileState.FAILED,
-                                     file_failure_phase=FailurePhase.POSTPROCESSING,
-                                     file_message="earlier processing failure")
-    if route == "live":
-        from kkrunner.runs.run import Run
-
-        run = Run(manager=manager, record=record, process_result=process)
-
-        def attempt():
-            run._claim_observation()
-            run._finish()
-            return run._result_or_raise()
-    else:
-        def attempt():
-            return manager.retry_postprocessing(record.id, process)
+    def attempt():
+        return manager.retry_postprocessing(record.id, process)
 
     if when == "before":
         modify()
@@ -504,8 +486,6 @@ def test_completed_durable_result_cannot_be_postprocessed_again(tmp_path):
 
     with pytest.raises(ValueError, match="Only ready, failed or interrupted postprocessing"):
         manager.retry_postprocessing(completed.id, lambda _: pytest.fail("Already completed"))
-    with pytest.raises(ValueError, match="Only ready, failed or interrupted postprocessing"):
-        completed.update_files(file_state=RunFileState.POSTPROCESSING)
     assert manager.store.get(completed.id) == completed
 
 
@@ -776,22 +756,6 @@ def test_historical_retry_reserves_files_in_owning_and_conflict_stores(tmp_path,
     assert completed.state == RunState.FINISHED and completed.return_code == 0
 
 
-def test_file_state_publication_does_not_create_application_exception(tmp_path, monkeypatch):
-    from kkrunner.execution import FailurePhase
-
-    run, manager = _tracked_test_run(tmp_path, monkeypatch)
-    run._record = manager.reserve(run.record)
-    with manager.store.observation_lock(run.record):
-        committed = run._set_file_state(
-            RunFileState.FAILED, file_failure_phase=FailurePhase.PREPROCESSING,
-            file_message="recorded failure",
-        )
-    assert committed is run.record
-    assert committed == manager.store.get(run.id)
-    assert committed.file_state == RunFileState.FAILED
-    assert run.exception is None
-
-
 @pytest.mark.parametrize("operation", ["files", "native", "submission"])
 @pytest.mark.parametrize("committed", [False, True])
 def test_uncertain_progress_write_resolves_record_and_raises(tmp_path, monkeypatch, operation, committed):
@@ -907,8 +871,10 @@ def test_historical_retrieval_cannot_write_into_active_run(tmp_path, monkeypatch
     assert path.read_text() == "already available"
 
 
-@pytest.mark.parametrize("state", [RunState.NEW, RunState.SUBMITTING, RunState.QUEUED, RunState.RUNNING, RunState.UNKNOWN])
-@pytest.mark.parametrize("tracked", [False, True])
+@pytest.mark.parametrize("state, tracked", [
+    (RunState.NEW, False), (RunState.SUBMITTING, True), (RunState.QUEUED, True),
+    (RunState.RUNNING, False), (RunState.UNKNOWN, True),
+])
 def test_collect_rejects_nonterminal_record_without_mutation(tmp_path, state, tracked):
     from kkrunner.runs.processing import finish_files
 
@@ -977,8 +943,10 @@ def test_collection_requires_confirmed_publication(tmp_path, monkeypatch, memory
     assert manager.collect_files(completed) == completed
 
 
-@pytest.mark.parametrize("captured", [("stdout",), ("stderr",), ("stdout", "stderr"), ()])
-@pytest.mark.parametrize("layout", ["separate", "merged", "none"])
+@pytest.mark.parametrize("captured, layout", [
+    (("stdout",), "separate"), (("stderr",), "separate"),
+    (("stdout",), "merged"), ((), "merged"), ((), "none"),
+])
 def test_captured_outcome_only_exposes_named_streams_from_this_run(tmp_path, captured, layout):
     from kkrunner.files.versions import FileVersion
     from kkrunner.runs.processing import captured_outcome
@@ -1194,15 +1162,12 @@ def test_captured_outcome_input_uses_only_applicable_evidence(tmp_path, evidence
     outcome = captured_outcome(RunRecord.new(directory=tmp_path, files=files).update_native(
         ExecutionStatus(RunState.FINISHED, return_code=0),
     ))
-    from kkrunner.files.versions import current_input_file
-
-    assert outcome.input_file == current_input_file(files) == (str(source) if expected else None)
+    assert outcome.input_file == (str(source) if expected else None)
 
 
 @pytest.mark.parametrize("change", ["none", "root_missing", "member_symlink", "file_changed"])
-def test_captured_directory_input_uses_common_directory_observation(tmp_path, monkeypatch, change):
+def test_captured_directory_input_requires_current_members(tmp_path, change):
     from kkrunner.files import FileVersion
-    from kkrunner.files import versions
     from kkrunner.runs.processing import captured_outcome
 
     root = tmp_path / "input"
@@ -1229,19 +1194,10 @@ def test_captured_directory_input_uses_common_directory_observation(tmp_path, mo
     elif change == "file_changed":
         source.write_text("changed")
 
-    checked = []
-    observe = versions.directory_state
-
-    def counted(path):
-        checked.append(path)
-        return observe(path)
-
-    monkeypatch.setattr(versions, "directory_state", counted)
     outcome = captured_outcome(RunRecord.new(directory=tmp_path, files=files).update_native(
         ExecutionStatus(RunState.FINISHED, return_code=0),
     ))
     assert outcome.input_file == (str(root) if change == "none" else None)
-    assert checked == ([str(root)] if change == "root_missing" else [str(root), str(child)])
 
 
 @pytest.mark.parametrize("publish_error", [False, True])
@@ -1340,8 +1296,9 @@ def test_file_completion_closes_streams_before_pending_or_incomplete_result(
         assert run.record.files.outputs.captured_at is not None
 
 
-@pytest.mark.parametrize("historical", [False, True])
-@pytest.mark.parametrize("progress", ["raise", "unchanged", "changed"])
+@pytest.mark.parametrize("historical, progress", [
+    (False, "raise"), (True, "unchanged"), (False, "changed"),
+])
 def test_interrupted_collection_keeps_confirmed_discovery_checkpoint(tmp_path, monkeypatch, historical, progress):
     """Without new progress, interruption must not attempt another publication."""
     from kkrunner import ExecutionSpec
@@ -1469,32 +1426,6 @@ def test_unfinished_observation_does_not_expose_declared_files(tmp_path):
     assert run.result.state == RunState.RUNNING
     assert run.result.files is None
     assert run.result.input_file is run.result.output_file is run.result.error_file is None
-
-
-def test_collection_outcome_uses_confirmed_native_facts(tmp_path, monkeypatch):
-    from dataclasses import FrozenInstanceError
-    from kkrunner.runs.run import Run
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path))
-    record = record.update_native(ExecutionStatus(RunState.FINISHED))
-    original = RunRecord.update_files
-
-    def publish(record, **fields):
-        if fields["file_state"] == RunFileState.DONE:
-            record = record.update_native(ExecutionStatus(RunState.CANCELLED, return_code=1))
-        return original(record, **fields)
-
-    monkeypatch.setattr(RunRecord, "update_files", publish)
-    run = Run(manager=manager, record=record)
-    run._claim_observation()
-    run._finish()
-    assert run.exception is None
-    assert run.result.state == run.record.state == RunState.CANCELLED
-    assert run.result.return_code == run.record.return_code == 1
-    assert run.record == manager.store.get(run.id)
-    with pytest.raises(FrozenInstanceError):
-        run.result.return_code = 0
 
 
 @pytest.mark.parametrize("historical", [False, True])

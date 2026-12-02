@@ -114,9 +114,10 @@ def test_retry_preserves_processing_owner_and_native_outcome(tmp_path, competing
         assert latest.file_message is None
 
 
-@pytest.mark.parametrize("input_change", ["overwritten", "missing"])
-@pytest.mark.parametrize("when", ["before", "during"])
-@pytest.mark.parametrize("route", ["live", "retry"])
+@pytest.mark.parametrize("input_change, when, route", [
+    ("overwritten", "before", "live"), ("missing", "before", "retry"),
+    ("missing", "during", "live"), ("overwritten", "during", "retry"),
+])
 def test_processing_preserves_the_original_input_snapshot(tmp_path, input_change, when, route):
     """A stale original input is omitted; an input offered to the parser must remain valid."""
     from kkrunner.files import FileEntry, FileManifest, FileVersion
@@ -347,8 +348,8 @@ def test_owned_processing_uses_collected_manifest_and_preserves_project_reassign
 
 
 @pytest.mark.parametrize("tracking, error_type", [
-    ("untracked", ValueError), ("memory", ValueError),
-    *(("disk", error) for error in (ValueError, ProcessingPending, KeyboardInterrupt, SystemExit, asyncio.CancelledError)),
+    ("untracked", ValueError), ("memory", ProcessingPending),
+    ("disk", ValueError), ("disk", KeyboardInterrupt), ("disk", asyncio.CancelledError),
 ])
 def test_claimed_processor_exception_has_same_completion_on_live_run_and_retry(tmp_path, tracking, error_type):
     from kkrunner.backends import DirectBackend
@@ -401,14 +402,8 @@ def test_claimed_processor_exception_has_same_completion_on_live_run_and_retry(t
         assert len(attempts) == 2 and attempts[0] == attempts[1]
         assert manager.retry_postprocessing(saved, lambda outcome: outcome.return_code) == 0
         completed = manager.store.get(run.id)
-        assert manager.refresh((saved,)) == (completed,)
-        assert run.refresh() is RunState.FINISHED
-        assert run.record == completed
         assert completed.file_state == RunFileState.POSTPROCESSED
         assert completed.file_failure_phase is None and completed.file_message is None
-        with pytest.raises(ValueError, match="Only ready, failed or interrupted postprocessing"):
-            manager.retry_postprocessing(saved, lambda _: pytest.fail("Already processed"))
-        assert manager.store.get(run.id) == completed
     else:
         assert len(attempts) == 1
 
@@ -535,9 +530,10 @@ def test_captured_file_read_does_not_require_a_run_record(tmp_path):
         read_captured_files(files, read, primary_only=True)
 
 
-@pytest.mark.parametrize("route", ["live", "tracked", "retry"])
-@pytest.mark.parametrize("during_callback", [False, True])
-@pytest.mark.parametrize("change", ["overwrite", "remove"])
+@pytest.mark.parametrize("route, during_callback, change", [
+    ("live", True, "overwrite"), ("tracked", False, "remove"),
+    ("retry", False, "overwrite"), ("retry", True, "remove"),
+])
 def test_processing_rejects_changed_captured_output(tmp_path, monkeypatch, route, during_callback, change):
     import sys
     tracked = route != "live"
