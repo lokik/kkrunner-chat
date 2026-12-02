@@ -23,7 +23,6 @@ from kkrunner import ExecutionSpec, RunState, FileSpec
 from kkrunner.targets import LocalTarget
 from kkrunner.files import FileMapping
 from kkrunner.files.manifest import FileManifest
-from kkrunner.runs.base import SubmissionNotStarted
 from kkrunner.execution import ExecutionStatus
 
 
@@ -154,7 +153,7 @@ def test_shared_missing_required_input_is_not_a_transfer(tmp_path):
         mapping=FileMapping(local_root=tmp_path, remote_root=tmp_path, shared_filesystem=True),
     )
     staging_directory, session = mapped_file_session(execution_configuration(target=SharedMount()), spec)
-    with pytest.raises(SubmissionNotStarted, match="Shared input file does not exist"):
+    with pytest.raises(FileNotFoundError, match="Shared input file does not exist"):
         file_session_module.prepare_submission(session.record, spec=spec)
 
 

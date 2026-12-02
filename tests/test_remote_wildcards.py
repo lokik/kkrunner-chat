@@ -11,7 +11,6 @@ import pytest
 from kkrunner.files.manifest import FileSyncPolicy
 from kkrunner.files import OutputFiles
 from kkrunner.files.queries import query_files as _query_files
-from kkrunner.runs.base import SubmissionNotStarted
 
 from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
 from .test_remote import _processed_run, _text_run, transfer_log
@@ -152,7 +151,7 @@ def test_all_local_patterns_are_resolved_before_upload(tmp_path, transfer_log):
         declared_input_files=(workdir / "present-*.dat", FileSpec(workdir / "missing-*.dat", kind="pattern", optional=True),
                               workdir / "alias" / "missing-*.dat"),
     )
-    with pytest.raises(SubmissionNotStarted, match="input pattern did not match"):
+    with pytest.raises(FileNotFoundError, match="input pattern did not match"):
         _processed_run(executor, spec).run()
     assert transfer_log.uploads == []
 

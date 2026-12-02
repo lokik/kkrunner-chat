@@ -24,6 +24,8 @@ FOLLOW. Both targets use the same backend methods. An SSH application
 error is decoded separately from a broken transport; a confirmed
 ``SubmissionNotStarted`` remains a confirmed non-submission across SSH.
 An interrupted transport remains uncertain and is never retried as a new job.
+Client-side preparation errors retain their original exception type; the Run
+already knows that the native submission boundary has not been crossed.
 
 Transports live under ``kkrunner.targets``. Their concrete implementations
 are organized symmetrically in ``implementations/local/`` and

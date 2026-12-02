@@ -22,7 +22,7 @@ from kkrunner.files.queries import query_files as _query_files
 from kkrunner.backends import SupervisedBackend
 from kkrunner.targets import LocalTarget
 from kkrunner.files import FileMapping
-from kkrunner.runs.base import ExecutionSpec, FailurePhase, RunState, SubmissionNotStarted
+from kkrunner.runs.base import ExecutionSpec, FailurePhase, RunState
 from kkrunner.runs.run import Run
 
 from .transfer_helpers import LoopbackFileTransfer, LoopbackFileTransfer as _OperationLoopbackTransport
@@ -429,20 +429,20 @@ def test_remote_preparation_failure_has_one_classification(tmp_path, preflight):
     runner = configured_run(client, spec, tracked=False)
     if preflight:
         staging_directory, session = mapped_file_session(client, spec)
-        with pytest.raises(SubmissionNotStarted, match="Local input file"):
+        with pytest.raises(FileNotFoundError, match="Local input file"):
             file_session_module.prepare_submission(session.record, spec=spec)
         # File preparation alone does not submit or mutate Run state.
         assert runner.state == RunState.NEW
         assert runner.record.failure_phase is None
 
-    with pytest.raises(SubmissionNotStarted, match="Local input file"):
+    with pytest.raises(FileNotFoundError, match="Local input file"):
         runner.submit()
     assert runner.record.file_failure_phase == FailurePhase.PREPROCESSING
     assert "Local input file" in runner.record.file_message
     assert runner.backend_id is None
     assert runner.state == RunState.NEW
     assert runner.file_state == RunFileState.FAILED
-    assert isinstance(runner.exception, SubmissionNotStarted)
+    assert isinstance(runner.exception, FileNotFoundError)
     assert "Local input file" in str(runner.exception)
 
 
@@ -619,7 +619,7 @@ def test_input_disappearing_after_comparison_is_not_rechecked(tmp_path, monkeypa
         **_launch(local, remote, input_files=FileSyncPolicy.CHANGED),
     )
     staging_directory, session = mapped_file_session(_executor(Target()), spec)
-    with pytest.raises(SubmissionNotStarted):
+    with pytest.raises(FileNotFoundError):
         file_session_module.prepare_submission(session.record, spec=spec, sync=False)
     assert target.read_text() == "same"
     assert hashes == []
@@ -1156,7 +1156,7 @@ def test_missing_input_policy_does_not_overwrite_late_destination(tmp_path):
         **_launch(local, remote, input_files=FileSyncPolicy.MISSING),
     )
     _, session = mapped_file_session(_executor(Target()), spec)
-    with pytest.raises(SubmissionNotStarted, match="exist"):
+    with pytest.raises(FileExistsError, match="exist"):
         file_session_module.prepare_submission(session.record, spec=spec, sync=False)
     assert destination.read_text() == "another producer"
     assert list(remote.iterdir()) == [destination]

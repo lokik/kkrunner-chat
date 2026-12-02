@@ -15,7 +15,7 @@ from kkrunner import ExecutionSpec, RunState
 from kkrunner.backends import DirectBackend, SupervisedBackend
 from kkrunner.execution import ExecutionStatus
 
-from kkrunner.runs.base import FailurePhase, SubmissionNotStarted
+from kkrunner.runs.base import FailurePhase
 
 
 class _TrackedOutput:
@@ -140,7 +140,7 @@ def test_submission_releases_session_before_attempting_close(tmp_path, monkeypat
 
     monkeypatch.setattr(run, "_submit_native", submit)
 
-    with pytest.raises(SubmissionNotStarted if remote else OSError, match="close failed"):
+    with pytest.raises(OSError, match="close failed"):
         run.submit()
     assert output.close_calls == 1
     assert submitted == ([] if remote else [True])
@@ -192,7 +192,7 @@ def test_run_releases_acquired_output_handles_once_even_on_failure(tmp_path, bac
         def fail(spec):
             raise OSError("flush failed")
         monkeypatch.setattr(file_session_module, "_flush_declared_handles", fail)
-        with pytest.raises(SubmissionNotStarted, match="flush failed"):
+        with pytest.raises(OSError, match="flush failed"):
             run.run()
     elif mode == "close_error":
         monkeypatch.setattr(file_session_module, "collect_results",
