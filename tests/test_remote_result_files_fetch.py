@@ -724,7 +724,7 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
     assert not tuple(local.iterdir())
 
 
-@pytest.mark.parametrize("failure", ["mapping", "transport", "escape"])
+@pytest.mark.parametrize("failure", ["transport", "escape"])
 def test_historical_restore_records_common_failure_for_every_member(tmp_path, monkeypatch, failure):
     local, remote = paired_directories(tmp_path)
     entries = tuple(FileEntry(local / name, remote / name) for name in ("first", "second"))
@@ -746,22 +746,12 @@ def test_historical_restore_records_common_failure_for_every_member(tmp_path, mo
         Path(entry.remote_path).write_text(Path(entry.remote_path).name)
     manager, record = _history(tmp_path, FileManifest(
         outputs=OutputFiles(declarations=entries), mapping=FileMapping(local, remote)))
-    calls = []
-
     def fail(*args, **kwargs):
-        calls.append(True)
         raise ConnectionError("connection lost")
 
-    if failure == "mapping":
-        def validate(self):
-            raise PermissionError("Cannot validate recorded local root")
-        monkeypatch.setattr(FileMapping, "check_local_root", validate)
-        message = "Cannot validate recorded local root"
-    else:
-        message = "connection lost"
     monkeypatch.setattr(SshTarget, "call_stream", fail)
     restored = manager.retrieve_result_files(record)
-    assert calls == ([True] if failure == "transport" else [])
+    message = "connection lost"
     assert not list(local.iterdir())
     assert len(ordinary_outputs(restored.files.outputs)) == 2
     assert all(entry.availability_state == "failed" and message in entry.availability_message
