@@ -23,7 +23,7 @@ from kkrunner.backends.support.messages import status_reply
 from kkrunner.client import slurm as waits
 from kkrunner.client.backend_execution import follow_native
 from kkrunner.client.output import OutputObservers
-from kkrunner.execution import FailurePhase, MpiSpec
+from kkrunner.execution import ExecutionStatus, FailurePhase, MpiSpec
 from kkrunner.remote.handles import encode_handle
 from kkrunner.backends.implementations.slurm.backend import decode_slurm_handle
 from kkrunner.support.client_loop import run_on_client_loop_sync
@@ -182,7 +182,7 @@ def test_waiters_across_threads_share_one_scheduler_batch(monkeypatch):
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         a, b = [pool.submit(wait, handle(str(i))) for i in (1, 2)]
-        assert a.result(timeout=4)["return_code"] == b.result(timeout=4)["return_code"] == 0
+        assert a.result(timeout=4)[0].return_code == b.result(timeout=4)[0].return_code == 0
     assert calls == [{handle("1"), handle("2")}]
 
 
@@ -197,11 +197,11 @@ def test_unknown_wait_is_bounded_and_does_not_invent_completion(monkeypatch, tra
             raise transport_error("transport unavailable")
         return [status_reply(RunState.UNKNOWN) for _ in ids]
     monkeypatch.setattr(LocalTarget, "call_async", call)
-    facts = run_on_client_loop_sync(asyncio.wait_for, waits.follow_slurm(LocalTarget(), handle(), lambda *_: None), 2)
-    assert facts["state"] == "unknown"
+    status, delivery = run_on_client_loop_sync(asyncio.wait_for, waits.follow_slurm(LocalTarget(), handle(), lambda *_: None), 2)
+    assert status.state == RunState.UNKNOWN and not delivery
     assert len(calls) == 2
     if transport_error is not None:
-        assert "transport unavailable" in facts["error"]
+        assert "transport unavailable" in status.message
 
 
 @pytest.mark.parametrize("queue_state, expected, commands", [
@@ -290,7 +290,7 @@ def test_cancelled_slurm_waiter_does_not_cancel_other_waiter(monkeypatch):
             assert not second.done()
         finally:
             release.set()
-        assert (await asyncio.wait_for(second, 5))["state"] == "finished"
+        assert (await asyncio.wait_for(second, 5))[0].state == RunState.FINISHED
 
     run_on_client_loop_sync(scenario)
     assert target not in waits._groups
@@ -439,7 +439,7 @@ def test_failed_slurm_poll_task_does_not_stop_shared_loop(monkeypatch):
         with pytest.raises(SystemExit) as caught:
             await waits.follow_slurm(Target(True), handle(), lambda *_: None)
         assert caught.value.code == 42
-        assert (await waits.follow_slurm(Target(False), handle(), lambda *_: None))["state"] == "finished"
+        assert (await waits.follow_slurm(Target(False), handle(), lambda *_: None))[0].state == RunState.FINISHED
 
     run_on_client_loop_sync(asyncio.wait_for, scenario(), 5)
 
@@ -465,9 +465,8 @@ def test_stopped_slurm_poll_worker_releases_waiters(monkeypatch):
         status, = await explicit
         assert status.state == RunState.UNKNOWN
         assert "worker stopped" in status.message
-        facts = await waiter
-        assert facts["state"] == "unknown"
-        assert "worker stopped" in facts["error"]
+        followed, delivery = await waiter
+        assert followed is status and not delivery
         with pytest.raises(asyncio.CancelledError):
             await worker
         assert target not in waits._groups
@@ -492,7 +491,7 @@ def test_slurm_different_targets_poll_on_one_internal_loop(monkeypatch):
             waits.follow_slurm(first, handle("1"), lambda *_: None),
             waits.follow_slurm(second, handle("2"), lambda *_: None),
         )
-        assert all(fact["state"] == "finished" for fact in facts)
+        assert all(status.state == RunState.FINISHED for status, _ in facts)
         assert len(loops) == 2
         assert loops[0] is loops[1]
         assert loops[0] is asyncio.get_running_loop()
@@ -511,7 +510,10 @@ def test_slurm_observation_rejects_invalid_handle_before_target_io(monkeypatch, 
     with pytest.raises(ValueError, match="Invalid remote execution id"):
         run_on_client_loop_sync(follow_native,
             ExecutionMetadata(LocalTarget(), WorkingDirectory("."), "invalid", backend=BackendConfig("slurm")),
-            lambda *_: None, subscription=None, stdout_path="out" if with_files else None,
+            lambda *_: None, subscription=None, follow_options=dict(
+                stdout_path="out" if with_files else None, stderr_path=None,
+                stdout_offset=0 if with_files else None, stderr_offset=None,
+            ),
         )
 
 
@@ -571,7 +573,7 @@ def test_explicit_slurm_status_returns_first_unknown_without_waiting(monkeypatch
         explicit = await waits.status_slurm(target, [identity, identity])
         assert [reply.state for reply in explicit] == [RunState.UNKNOWN, RunState.UNKNOWN]
         assert explicit[0] is explicit[1]
-        assert (await waiter)["state"] == "finished"
+        assert (await waiter)[0].state == RunState.FINISHED
 
     run_on_client_loop_sync(asyncio.wait_for, exercise(), 3)
     assert calls == [[identity], [identity]]
@@ -606,7 +608,7 @@ def test_explicit_status_wakes_backoff_without_using_cached_facts(monkeypatch):
             assert await asyncio.to_thread(paused.wait, 2)
             replies = await waits.status_slurm(target, [identity])
             assert replies[0].state == RunState.FINISHED
-            assert (await waiter)["state"] == "finished"
+            assert (await waiter)[0] is replies[0]
         finally:
             waiter.cancel()
             await asyncio.gather(waiter, return_exceptions=True)
@@ -652,7 +654,7 @@ def test_explicit_slurm_status_joins_inflight_poll_and_cancellation_is_independe
                 await requests[0]
             assert not waiter.done() and not requests[1].done()
             release.set()
-            assert (await waiter)["state"] == "finished"
+            assert (await waiter)[0].state == RunState.FINISHED
             assert (await requests[1])[0].state == RunState.FINISHED
         finally:
             release.set()
@@ -694,7 +696,7 @@ def test_new_slurm_waiter_gets_initial_status_without_poll_interval(monkeypatch,
             await asyncio.sleep(0)
             release.set()
             replies = await asyncio.gather(original, newcomer)
-            assert all(reply["state"] == "finished" for reply in replies)
+            assert all(status.state == RunState.FINISHED for status, _ in replies)
         finally:
             release.set()
             tasks = [original] if newcomer is None else [original, newcomer]
@@ -786,7 +788,7 @@ def test_queued_batch_backoff_survives_completed_waiter(monkeypatch, other):
         return [await first]
 
     facts = run_on_client_loop_sync(asyncio.wait_for, run(), 3)
-    assert all(fact["state"] == "finished" for fact in facts)
+    assert all(status.state == RunState.FINISHED for status, _ in facts)
     assert [ids for ids, _ in calls] == [{queued, completed} if other else {queued}] + [{queued}] * 5
     for (_, earlier), (_, later), multiple in zip(calls, calls[1:], [1, 2, 4, 5, 1]):
         assert later - earlier >= multiple * interval
@@ -805,9 +807,9 @@ def test_slurm_native_wait_is_independent_of_reader_failure(failure):
                 raise asyncio.CancelledError()
             raise OSError("cannot observe output")
 
-    facts = asyncio.run(waits.follow_slurm(Target(), handle(), lambda *_: None, stdout_path="out"))
-    error = facts.pop("output_error")
-    assert facts == status_reply(RunState.FAILED, 7)
+    status, delivery = asyncio.run(waits.follow_slurm(Target(), handle(), lambda *_: None, stdout_path="out"))
+    error = delivery["output_error"]
+    assert status == ExecutionStatus(RunState.FAILED, 7)
     if failure != "cancelled":
         assert error == "cannot observe output"
 
@@ -833,7 +835,7 @@ def test_slurm_follow_reads_only_subscribed_files(monkeypatch, tmp_path, remote,
 
     monkeypatch.setattr(type(target), "call_async", status)
     data = []
-    facts = run_on_client_loop_sync(asyncio.wait_for, follow_native(
+    status, delivery = run_on_client_loop_sync(asyncio.wait_for, follow_native(
         ExecutionMetadata(target, WorkingDirectory(str(tmp_path), str(tmp_path) if remote else None),
                           handle(), backend=BackendConfig("slurm")),
         lambda chunk, kind: data.append((kind, chunk)),
@@ -841,10 +843,10 @@ def test_slurm_follow_reads_only_subscribed_files(monkeypatch, tmp_path, remote,
         follow_options=dict(stdout_path=str(path), stderr_path=None, stdout_offset=0, stderr_offset=None),
     ), 5)
     assert observed == [handle()]
-    assert facts["state"] == "finished" and facts["return_code"] == 0
+    assert status.state == RunState.FINISHED and status.return_code == 0
     assert all(kind == "out" for kind, _ in data)
     assert b"".join(chunk for _, chunk in data) == (b"hello\n" if output is not False else b"")
-    assert facts["output_drained"] is (output is not False)
+    assert delivery["output_drained"] is (output is not False)
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -995,12 +997,13 @@ def test_recent_output_defers_shared_batch_with_bounded_delay(monkeypatch, mixed
         target = LocalTarget()
         with waits._observe_slurm(target, [handle("1")], 0, recent) as (native,):
             if mixed:
-                return await asyncio.gather(native, waits.follow_slurm(target, handle("2"), lambda *_: None))
-            return [await native]
+                status, (followed, _) = await asyncio.gather(native, waits.follow_slurm(target, handle("2"), lambda *_: None))
+                return status, followed
+            return (await native,)
 
-    facts = run_on_client_loop_sync(asyncio.wait_for, run(), 3)
+    statuses = run_on_client_loop_sync(asyncio.wait_for, run(), 3)
     expected = {handle("1"), handle("2")} if mixed else {handle("1")}
-    assert all(fact["state"] == "finished" for fact in facts)
+    assert all(status.state == RunState.FINISHED for status in statuses)
     assert [ids for ids, _ in calls] == [expected] * 2
     assert active
     assert calls[1][1] - calls[0][1] >= (interval if mixed else 5 * interval)
