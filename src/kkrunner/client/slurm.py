@@ -12,8 +12,7 @@ from contextlib import contextmanager
 from subprocess import SubprocessError
 from time import monotonic
 
-from kkrunner.backends.contracts import decode_status_batch
-from kkrunner.client.output import decode_delivery
+from kkrunner.backends.contracts import decode_delivery, decode_status_batch
 from kkrunner.backends.implementations.slurm.backend import SlurmBackend, decode_slurm_handle
 from kkrunner.backends.support.messages import status_query_error
 from kkrunner.execution import ExecutionStatus, RunState

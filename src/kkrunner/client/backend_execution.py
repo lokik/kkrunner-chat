@@ -5,13 +5,13 @@ from __future__ import annotations
 from subprocess import SubprocessError
 
 from kkrunner.backends.contracts import (
-    ObservationUnavailable, UnsupportedCapability, decode_job_status, decode_status_batch,
+    ObservationUnavailable, UnsupportedCapability, decode_delivery, decode_job_status, decode_status_batch,
 )
 from kkrunner.backends.support.messages import status_query_error, status_reply
 from kkrunner.targets.contracts import Operation
 from kkrunner.support.client_loop import run_on_client_loop_sync
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunState
-from kkrunner.client.output import decode_delivery, output_receiver
+from kkrunner.client.output import output_receiver
 
 
 def status_executions(*executions):

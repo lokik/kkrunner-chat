@@ -67,10 +67,21 @@ class ObservationUnavailable(OSError):
         self.backend_id = backend_id
 
 
+def _valid_delivery(facts):
+    return type(facts.get("output_drained", False)) is bool and isinstance(facts.get("output_error", ""), str)
+
+
+def decode_delivery(facts):
+    if (not isinstance(facts, dict) or "output_drained" not in facts
+            or not facts.keys() <= {"output_drained", "output_error"} or not _valid_delivery(facts)):
+        raise ValueError("Invalid output delivery reply")
+    return None, facts
+
+
 def decode_reply(facts):
-    """Decode native observation facts, excluding submission-only metadata."""
-    return decode_job_status(facts), {key: facts[key] for key in ("output_drained", "output_error")
-                                      if key in facts}
+    status = decode_job_status(facts)
+    delivery = {key: facts[key] for key in ("output_drained", "output_error") if key in facts}
+    return status, delivery if _valid_delivery(delivery) else {"output_error": "Invalid output delivery reply"}
 
 
 def confirm_submission(facts, status=None):
