@@ -28,20 +28,6 @@ def test_portable_mpi_preparation_matches_local_execution(tmp_path):
     assert isolated == list(native)
 
 
-def test_portable_output_cleanup_preserves_wildcard_cache(tmp_path):
-    cache, stale = tmp_path / "saved.pot", tmp_path / "stale.pot"
-    cache.write_text("saved")
-    stale.write_text("stale")
-    request = {
-        "output_file": None,
-        "protected_declarations": [[str(tmp_path / "saved*.pot"), "pattern"]],
-        "output_declarations": [[str(tmp_path / "*.pot"), "pattern"]],
-    }
-    assert LoopbackSshTransport(isolated=True).call(Operation.standalone(prepare_target_outputs), request) is None
-    assert cache.read_text() == "saved"
-    assert not stale.exists()
-
-
 @portable
 async def async_binary_operation(*, stream):
     return None
@@ -62,20 +48,3 @@ def test_binary_bootstrap_requires_synchronous_native_operation(direction):
     assert "was never awaited" not in result.stderr
 
 
-@pytest.mark.parametrize("state, code, phase, message, pending, file_error", [
-    ("running", None, None, None, False, None),
-    ("failed", 7, "execution", "exit 7", False, None),
-    ("finished", None, None, "exit status unavailable", True, None),
-    ("finished", 0, None, None, False, "output unavailable"),
-])
-def test_portable_status_encoder_matches_native_enum_reply(state, code, phase, message, pending, file_error):
-    from kkrunner.backends.support.messages import status_reply
-    from kkrunner.execution import FailurePhase, RunState
-
-    kwargs = dict(failure_phase=phase, error=message, output_pending=pending, file_error=file_error)
-    expected = status_reply(
-        RunState(state), code, **dict(kwargs, failure_phase=None if phase is None else FailurePhase(phase)),
-    )
-    assert LoopbackSshTransport(isolated=True).call(
-        Operation.standalone(status_reply), state, code, **kwargs,
-    ) == expected

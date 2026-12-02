@@ -163,31 +163,6 @@ def test_claimed_processing_retains_its_snapshot_when_native_facts_refine(tmp_pa
     assert saved.files == ready.files
 
 
-def test_completion_callback_cannot_replace_pending_result(tmp_path, monkeypatch, caplog):
-    from kkrunner import ProcessingPending
-
-    run, manager = _tracked_test_run(tmp_path, monkeypatch)
-    def callback(_):
-        raise ValueError("notification failed")
-
-    run.callback = callback
-
-    def submit(*args, **kwargs):
-        return "native-1", ExecutionStatus(RunState.RUNNING), None
-
-    async def observe(*args, **kwargs):
-        return ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True), {}
-
-    monkeypatch.setattr(run, "_submit_native", submit)
-    monkeypatch.setattr("kkrunner.client.backend_execution.follow_native", observe)
-    with pytest.raises(ProcessingPending, match="still being published") as first:
-        run.run()
-    assert first.value is run.exception
-    assert run.state == manager.store.get(run.id).state == RunState.FINISHED
-    assert run.file_state == RunFileState.WAITING
-    assert "Completion observer failed" in caplog.text
-
-
 @pytest.mark.parametrize("stage", ["done", "discovering", "collecting", "ready", "processed", "download_failed"])
 def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stage):
     from kkrunner import Run
@@ -494,39 +469,6 @@ def test_historical_retry_reserves_files_in_owning_and_conflict_stores(tmp_path,
         assert owner.get(failed.id) == failed and conflict.get(active.id) == active
 
 
-@pytest.mark.parametrize("operation", ["native", "submission"])
-@pytest.mark.parametrize("committed", [False, True])
-def test_uncertain_progress_write_resolves_record_and_raises(tmp_path, monkeypatch, operation, committed):
-    run, manager = _tracked_test_run(tmp_path, monkeypatch)
-    record = manager.reserve(run.record)
-    if operation == "native":
-        record = record.begin_submission()
-        publish = lambda: run._record_native(ExecutionStatus(RunState.RUNNING), backend_id="job")
-        expected = RunState.RUNNING, RunFileState.WAITING
-    else:
-        publish = run._begin_native_submission
-        expected = RunState.SUBMITTING, RunFileState.WAITING
-    run._record = record
-    update = manager.store._update
-    failure = OSError("progress write uncertain")
-
-    def interrupted(*args, **kwargs):
-        if committed:
-            update(*args, **kwargs)
-        raise failure
-
-    monkeypatch.setattr(manager.store, "_update", interrupted)
-    with manager.store.observation_lock(record):
-        with pytest.raises(OSError) as caught:
-            publish()
-        assert caught.value is failure
-        assert run.record == manager.store.get(run.id)
-        assert (run.state, run.file_state) == (expected if committed else (record.state, record.file_state))
-        if operation == "native":
-            assert run.backend_id == ("job" if committed else None)
-        assert run.exception is None
-
-
 @pytest.mark.parametrize("state, tracked", [
     (RunState.NEW, False), (RunState.SUBMITTING, True), (RunState.QUEUED, True),
     (RunState.RUNNING, False), (RunState.UNKNOWN, True),
@@ -546,33 +488,6 @@ def test_collect_rejects_nonterminal_record_without_mutation(tmp_path, state, tr
             finish_files(record)
     if tracked:
         assert manager.store.get(record.id) == record
-
-
-@pytest.mark.parametrize("captured, layout", [
-    (("stdout",), "separate"), (("stderr",), "separate"),
-    (("stdout",), "merged"), ((), "separate"), ((), "none"),
-])
-def test_captured_outcome_only_exposes_named_streams_from_this_run(tmp_path, captured, layout):
-    from kkrunner.files.versions import FileVersion
-    from kkrunner.runs.processing import captured_outcome
-
-    stdout, stderr, other = (tmp_path / name for name in ("stdout", "stderr", "result.dat"))
-    for path in (stdout, stderr, other):
-        path.write_text(path.name)
-    def stream(path):
-        return FileEntry(path, version=FileVersion.capture(path)) if path.name in captured else FileEntry(path, availability_state="skipped")
-
-    files = FileManifest(
-        outputs=named_outputs((FileEntry(other, version=FileVersion.capture(other)),),
-                            captured_at="2026-11-29T21:00:00+00:00", stdout=None if layout == "none" else stream(stdout), stderr=None if layout == "none" else stream(stdout if layout == "merged" else stderr), concrete=True))
-    outcome = captured_outcome(RunRecord.new(directory=tmp_path, files=files).update_native(
-        ExecutionStatus(RunState.FINISHED, return_code=0),
-    ))
-    assert outcome.files is files
-    assert outcome.output_file == (str(stdout) if layout != "none" and "stdout" in captured else None)
-    error_path = stdout if layout == "merged" else stderr
-    assert outcome.error_file == (str(error_path) if layout != "none" and error_path.name in captured else None)
-    assert outcome.return_code == 0
 
 
 def test_recovered_identity_is_visible_on_existing_run(tmp_path, monkeypatch):

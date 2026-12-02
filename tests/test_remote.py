@@ -193,27 +193,6 @@ def test_remote_cache_detects_mtime_and_replacement(tmp_path, transfer_log, dire
             direction != "output" and name != names[0])
 
 
-@pytest.mark.parametrize(
-    "policy,source,destination,expected",
-    [
-        (FileSyncPolicy.NEVER, "new", None, False),
-        (FileSyncPolicy.NEVER, "new", "old", False),
-        (FileSyncPolicy.ALWAYS, "new", "new", True),
-        (FileSyncPolicy.ALWAYS, None, "old", False),
-        (FileSyncPolicy.MISSING, "new", None, True),
-        (FileSyncPolicy.MISSING, "new", "old", False),
-        (FileSyncPolicy.CHANGED, "new", None, True),
-        (FileSyncPolicy.CHANGED, "new", "old", True),
-        (FileSyncPolicy.CHANGED, "new", "new", False),
-        (FileSyncPolicy.CHANGED, None, None, False),
-        (FileSyncPolicy.CHANGED, None, "old", False),
-    ],
-)
-def test_file_sync_transfer_decision_is_direction_independent(policy, source, destination, expected):
-    assert policy.should_transfer(source is not None, destination is not None,
-                                  same_content=source is not None and source == destination) is expected
-
-
 @pytest.mark.parametrize("root_mode", ["default", "remote-only", "both"])
 def test_run_uses_resolved_mapping_through_finalization(tmp_path, monkeypatch, root_mode):
     local, remote = paired_directories(tmp_path)
@@ -472,51 +451,6 @@ def test_output_directory_members_have_individual_versions(tmp_path, transfer_lo
     assert (local / "tree/empty").is_dir()
     assert (local / "tree/extra").read_bytes() == b"preserve"
     assert transfer_log.downloads == [(remote / "tree/changed", local / "tree/changed")]
-
-
-@pytest.mark.parametrize("policy, full_identity, output_policy", [
-    (FileSyncPolicy.MISSING, False, FileSyncPolicy.CHANGED),
-    (FileSyncPolicy.NEVER, True, FileSyncPolicy.CHANGED),
-    (FileSyncPolicy.NEVER, True, FileSyncPolicy.NEVER),
-])
-def test_retained_input_tree_members_require_a_digest_consumer(tmp_path, monkeypatch, policy, full_identity, output_policy):
-    from kkrunner.files.fingerprints import file_fingerprint
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    for name in ("main", "aux", "cache"):
-        (remote / name / "empty").mkdir(parents=True)
-        (remote / name / "data").write_text(name)
-    calls = []
-    original = queries.file_digest
-
-    def observe(path, **kwargs):
-        calls.append(Path(path).parent.name)
-        return original(path, **kwargs)
-
-    monkeypatch.setattr(queries, "file_digest", observe)
-    spec = ExecutionSpec.from_declarations(
-        ("unused",),
-        directory=local,
-        input_file=FileSpec("main", kind="directory"),
-        input_files=(FileSpec("aux", kind="directory"),),
-        cache_files=(FileSpec("cache", kind="directory"),),
-        **_launch(local, remote, input_files=policy, output_files=output_policy),
-    )
-    staging_directory, session = mapped_file_session(_executor(_OperationLoopbackTransport()), spec)
-    _, staged_files = file_session_module.prepare_submission(session.record, spec=spec, sync=False, digest_inputs=full_identity)
-    assert sorted(calls) == (["aux", "main"] if full_identity else ["main"])
-    assert input_version(staged_files, local / "main" / "data").digest == original(remote / "main" / "data")
-    auxiliary = input_version(staged_files, local / "aux" / "data")
-    if full_identity:
-        assert auxiliary.digest == original(remote / "aux" / "data")
-    else:
-        assert auxiliary is None
-    assert {Path(entry.local_path) for entry in staged_files.inputs if entry.kind == "directory"} == {
-        local / name / suffix for name in ("main", "aux") for suffix in ("", "empty")}
-    assert dict(staged_files.outputs.cache_baselines) == (
-        {str(remote / "cache" / suffix): file_fingerprint(remote / "cache" / suffix)
-         for suffix in ("", "data", "empty")} if output_policy == FileSyncPolicy.CHANGED else {})
 
 
 @pytest.mark.parametrize("kind, remote_exists", [

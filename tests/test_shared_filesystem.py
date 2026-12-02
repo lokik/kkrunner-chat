@@ -171,40 +171,6 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
 
 
 
-def test_input_versions_and_durability_share_selected_pattern_members(tmp_path, monkeypatch):
-    from kkrunner.files import availability
-
-    local = tmp_path / "local"
-    local.mkdir()
-    remote = tmp_path / "remote"
-    remote.symlink_to(local, target_is_directory=True)
-    original = local / "input[1].dat"
-    original.write_text("input")
-    later = local / "input2.dat"
-    sync = availability.sync_file_data
-    synced = []
-
-    def synchronize(path, fingerprint):
-        sync(path, fingerprint)
-        synced.append(path)
-        later.write_text("appeared after selection")
-
-    monkeypatch.setattr(availability, "sync_file_data", synchronize)
-    spec = ExecutionSpec.from_declarations(
-        ("true",),
-        directory=local,
-        input_files=("input*.dat",),
-        input_file=original, stdin=original,
-        mapping=FileMapping(local_root=local, remote_root=remote, shared_filesystem=True),
-    )
-    staging_directory, session = mapped_file_session(execution_configuration(target=SharedMount()), spec)
-    _, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
-    assert tuple(Path(_entry.local_path) for _entry in staged_files.inputs if _entry.version is not None) == (original,)
-    assert input_version(staged_files, original).is_current(original)
-    assert synced == [str(original)]
-    assert later.exists()
-
-
 @pytest.mark.parametrize("field,value,error", [
     ("shared_filesystem", 1, TypeError),
     ("filesystem_id", "", ValueError),

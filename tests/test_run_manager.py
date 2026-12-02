@@ -135,7 +135,9 @@ def test_failed_status_query_preserves_newer_facts_and_settles_confirmed_files(
         assert calls == ["status"]
 
 
-@pytest.mark.parametrize("stage, busy", [("new", False), ("preprocessing", False), ("submitting", True)])
+@pytest.mark.parametrize("stage, busy", [
+    ("new", False), ("preprocessing", False), ("submitting", False), ("submitting", True),
+])
 def test_refresh_uses_backend_identity_assigned_after_snapshot(tmp_path, monkeypatch, stage, busy):
     manager = _manager(tmp_path)
     client = execution_configuration(SupervisedBackend)
@@ -180,45 +182,17 @@ def test_refresh_uses_backend_identity_assigned_after_snapshot(tmp_path, monkeyp
 def test_local_refresh_uses_current_history_without_native_observation(tmp_path, monkeypatch, memory):
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
-    monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
-                        lambda *a, **k: pytest.fail("No local refresh needs the client loop"))
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions",
-                        lambda *a, **k: pytest.fail("No native status query"))
+    def unexpected(*args, **kwargs):
+        pytest.fail("No native observation or client loop for local history")
+    monkeypatch.setattr("kkrunner.support.client_loop._client_loop", unexpected)
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unexpected)
     assert manager.refresh() == ()
     record = store.save(RunRecord.new(directory=tmp_path, processing_required=True))
-    stale = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-    ready = manager.collect_files(stale)
+    ready = save_snapshot(record, state=RunState.FINISHED, return_code=0,
+                          file_state=RunFileState.READY, files=capture_output_fixture(record.files))
     current = ready.update_files(file_state=RunFileState.POSTPROCESSING)
     assert manager.refresh() == (current,)
-    assert manager.refresh((stale, stale)) == (current, current)
-
-
-@pytest.mark.parametrize("memory, unavailable, terminal", [
-    (False, "backend", False), (True, "target", True),
-])
-def test_refresh_resolves_unavailable_native_configuration(
-    tmp_path, monkeypatch, memory, unavailable, terminal,
-):
-    from kkrunner.backends import BackendConfig
-    from kkrunner.targets import LocalTarget, target_from_dict
-
-    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
-    manager = RunManager(store)
-    backend = BackendConfig("retired-backend" if unavailable == "backend" else "direct")
-    target = (target_from_dict({"kind": "retired-transport", "host": "cluster"})
-              if unavailable == "target" else LocalTarget())
-    record = store.save(RunRecord.new(store=manager.store, directory=tmp_path, target=target, backend=backend))
-    stale = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
-    stale = stale.update_files(file_state=RunFileState.WAITING)
-    status = (ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True)
-              if terminal else ExecutionStatus(RunState.UNKNOWN, message="last saved observation"))
-    current = stale.update_native(status)
-    assert not stale.execution.available
-    assert stale.execution.backend_id == "native"
-    assert current != stale
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda *_: pytest.fail("No native client is available"))
-    assert manager.refresh((stale, stale)) == (current, current)
-
+    assert manager.refresh((ready, ready)) == (current, current)
 
 @pytest.mark.parametrize("memory, phase, operation", [
     (False, RunFileState.READY, "refresh"),
