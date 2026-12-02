@@ -998,16 +998,17 @@ def test_run_publishes_exit_received_during_owned_call_retirement(observation_fa
 
     class Target(TransportTarget):
         async def open_call(self, operation, request, on_output, **options):
-            async def invoke(started, receive):
-                started({"state": "running", "remote_id": "job"})
+            async def invoke(emit):
+                await emit("started", {"state": "running", "remote_id": "job"})
                 entered.set()
                 try:
                     await asyncio.Future()
                 except asyncio.CancelledError:
                     retired.append(run.state)
                     if confirmed:
-                        return {"state": "failed", "return_code": 7, "output_drained": True}
-                    raise
+                        await emit("terminal", {"state": "failed", "return_code": 7, "output_drained": True})
+                    else:
+                        raise
 
             async def send(command):
                 assert command == b"follow"

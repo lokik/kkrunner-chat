@@ -158,7 +158,7 @@ class PsijBackend(Backend):
 
     @staticmethod
     async def follow(
-        remote_id, stdout, stderr, *, stdout_offset=0, stderr_offset=0,
+        remote_id, *, emit, stdout_offset=0, stderr_offset=0,
         poll_interval=0.1, stdout_path=None, stderr_path=None, output=True, control=None,
     ):
         """Follow scheduler-owned files while PSI/J waits for completion."""
@@ -186,11 +186,12 @@ class PsijBackend(Backend):
         try:
             job.set_job_status_callback(status_changed)
             status_changed(job, job.status)
-            return await controlled_named_files(
-                finished, stdout, stderr, stdout_path=stdout_path, stderr_path=stderr_path,
+            facts = await controlled_named_files(
+                finished, emit, stdout_path=stdout_path, stderr_path=stderr_path,
                 stdout_offset=stdout_offset, stderr_offset=stderr_offset,
                 poll_interval=max(poll_interval, 1.0), output=output, control=control,
             )
+            await emit("terminal", facts)
         finally:
             finished.cancel()
             # PSI/J versions that wrap None as a callback require a callable.

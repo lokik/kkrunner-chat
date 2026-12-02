@@ -62,7 +62,7 @@ def follow_record(record, on_output, *, from_start=False):
                         continue
                     path = paths[kind] = entry.local_path
                     version = entry.version
-                    current = FileVersion.capture(version, digest=version.digest is not None)
+                    current = FileVersion.capture(path, previous=version, digest=version.digest is not None)
                     if current != version or current.fingerprint is None:
                         raise ValueError(f"Captured output has changed or is unavailable: {path}")
                     try:
@@ -91,14 +91,13 @@ def follow_record(record, on_output, *, from_start=False):
         raise ValueError("Unsupported backend or transport; only local history is available")
 
     stdout, stderr = record.files.outputs.stream_paths(remote=not execution.target.is_local)
-    from kkrunner.client.backend_execution import follow_native
-    from kkrunner.support.client_loop import run_on_client_loop_sync
-
-    return run_on_client_loop_sync(
-        follow_native, execution, on_output, subscription=None,
-        stdout_path=stdout, stderr_path=stderr,
-        stdout_offset=0 if from_start and stdout is not None else None,
-        stderr_offset=0 if from_start and stderr is not None else None,
+    return backend_execution.follow_saved_execution(
+        execution, on_output,
+        follow_options=dict(
+            stdout_path=stdout, stderr_path=stderr,
+            stdout_offset=0 if from_start and stdout is not None else None,
+            stderr_offset=0 if from_start and stderr is not None else None,
+        ),
     )
 
 

@@ -21,6 +21,12 @@ def invoke_sync(function, /, *args, **kwargs):
     return result
 
 
+def framed_operation(function):
+    """Declare that a live operation supplies already encoded wire bytes."""
+    function.__kkrunner_framed__ = True
+    return function
+
+
 @dataclass(frozen=True)
 class Operation:
     """Reference a backend method or a standalone function for a transport.
@@ -54,6 +60,10 @@ class Operation:
         if self.backend is None:
             return self.function
         return getattr(self.backend, self.method)
+
+    @property
+    def framed(self):
+        return getattr(self.resolve(), "__kkrunner_framed__", False)
 
     @classmethod
     def for_backend(cls, backend: type, method: str):

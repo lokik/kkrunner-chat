@@ -1,5 +1,7 @@
 """Direct SSH execution without an agent; local transport exercises the wire worker."""
 
+from tests._helpers import capture_stream
+
 from ._helpers import input_versions
 from tests._helpers import execution_configuration, configured_run
 
@@ -25,7 +27,7 @@ from kkrunner.targets.rpc import operation_result
 
 _QUERY_SOURCE = operation_command(Operation.standalone(query_files), python=(sys.executable,))[-1]
 WORKER_SOURCE = operation_command(
-    Operation.for_backend(DirectBackend, "stream"), python=(sys.executable,), submitting=True,
+    Operation.for_backend(DirectBackend, "stream"), python=(sys.executable,), live=True,
 )[-1]
 
 
@@ -101,7 +103,7 @@ def test_direct_attached_transfers_only_subscribed_output(tmp_path, target, outp
         }
         call = await target.open_call(
             Operation.for_backend(DirectBackend, "stream"), request,
-            lambda data, kind: received.append((kind, data)), output=output,
+            lambda data, kind, offset: received.append((kind, data)), output=output,
         )
         try:
             assert (await asyncio.wait_for(call.wait(acceptance=True), 5))["state"] == "running"
@@ -142,7 +144,7 @@ def test_direct_attached_changes_subscription_without_stopping_process(tmp_path)
                      "print('third')"],
             "directory": str(tmp_path), "output_file": str(path), "detached": False,
         }
-        task = asyncio.create_task(DirectBackend.stream(
+        task = asyncio.create_task(capture_stream(DirectBackend.stream,
             request, stdout=received, stderr=BytesIO(), control=Control(), output=False,
         ))
 

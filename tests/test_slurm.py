@@ -838,7 +838,7 @@ def test_slurm_follow_reads_only_subscribed_files(monkeypatch, tmp_path, remote,
                           handle(), backend=BackendConfig("slurm")),
         lambda chunk, kind: data.append((kind, chunk)),
         subscription=None if output is None else OutputObservers((lambda *_: None) if output else None),
-        stdout_path=str(path), stderr_path=None, stdout_offset=0, stderr_offset=None,
+        follow_options=dict(stdout_path=str(path), stderr_path=None, stdout_offset=0, stderr_offset=None),
     ), 5)
     assert observed == [handle()]
     assert facts["state"] == "finished" and facts["return_code"] == 0

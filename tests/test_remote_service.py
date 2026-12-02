@@ -4,12 +4,16 @@ import json
 import sys
 from types import SimpleNamespace
 
-import pytest
+from tests._helpers import capture_stream
 
+import pytest
+from kkrunner.backends.contracts import ObservationUnavailable
+
+from tests._helpers import follow_backend
 from kkrunner.runs import FailurePhase
 from kkrunner import RunState
 from kkrunner.remote.handles import decode_handle, encode_handle
-from kkrunner.remote.stream import STREAM_MAGIC, encode_frame
+from kkrunner.remote.stream import STREAM_MAGIC, StreamProtocolError, encode_frame
 from kkrunner.backends.implementations.supervised import mailbox as remote_mailbox
 from kkrunner.backends.implementations.supervised import backend as process_operations
 from kkrunner.backends.implementations.supervised import streams as supervisor
@@ -148,7 +152,7 @@ def test_backend_rejects_other_backend_handle_before_native_io(tmp_path, kind):
     with pytest.raises(ValueError, match=f"Invalid remote execution id for {kind} backend"):
         backend.cancel(wrong_id)
     with pytest.raises(ValueError, match=f"Invalid remote execution id for {kind} backend"):
-        asyncio.run(backend.follow(wrong_id, None, None))
+        asyncio.run(follow_backend(backend, wrong_id, None, None))
     if kind == "kkrunner":
         with pytest.raises(ValueError, match="Invalid remote execution id for kkrunner backend"):
             backend.acknowledge(wrong_id)
@@ -266,7 +270,7 @@ def test_non_slurm_follow_uses_psij_terminal_without_slurm_queries(
     from kkrunner.backends.implementations.slurm import scheduler
     monkeypatch.setattr(scheduler, "_scheduler_output",
                         lambda *args: pytest.fail("PBS must not query Slurm"))
-    outcome = asyncio.run(scheduler_operations.PsijBackend.follow(remote_id, io.BytesIO(), io.BytesIO()))
+    outcome = asyncio.run(capture_stream(scheduler_operations.PsijBackend.follow, remote_id, io.BytesIO(), io.BytesIO()))
     assert outcome == {
         "state": expected_state.value,
         "return_code": return_code,
@@ -461,7 +465,7 @@ def test_direct_follow_uses_shared_socket_protocol(tmp_path, monkeypatch, worker
             "receipt_id": "a" * 32,
         })
         out, err = (io.BytesIO(), io.BytesIO())
-        terminal = await process_operations.SupervisedBackend.follow(
+        terminal = await follow_backend(process_operations.SupervisedBackend,
             remote_id,
             out,
             err,
@@ -943,12 +947,12 @@ def test_launcher_preserves_submission_certainty(tmp_path, monkeypatch, attached
         os.write(inherited[0], wire)
 
     monkeypatch.setattr(process_operations.subprocess, "Popen", popen)
-    monkeypatch.setattr(process_operations, "follow_socket",
+    monkeypatch.setattr(process_operations, "relay_observation",
                         lambda *args, **kwargs: pytest.fail("No observer was started"))
     request = {"directory": str(tmp_path), "argv": [sys.executable, "-c", "pass"],
                "detached": not attached, "submission_key": "launch-key"}
     if attached:
-        operation = lambda: asyncio.run(process_operations.SupervisedBackend.stream(
+        operation = lambda: asyncio.run(capture_stream(process_operations.SupervisedBackend.stream,
             request, stdout=io.BytesIO(), stderr=io.BytesIO(), started=started.append,
         ))
     else:
@@ -979,14 +983,14 @@ def test_launcher_preserves_submission_certainty(tmp_path, monkeypatch, attached
     [
         (b"", RunState.FAILED, FailurePhase.LAUNCH, None),
         (b"", RunState.FAILED, FailurePhase.EXECUTION, "unavailable"),
-        (b"", RunState.RUNNING, None, supervisor.SupervisorConnectionError),
-        (b"", RunState.UNKNOWN, None, supervisor.SupervisorConnectionError),
+        (b"", RunState.RUNNING, None, ObservationUnavailable),
+        (b"", RunState.UNKNOWN, None, ObservationUnavailable),
         (b"", RunState.FINISHED, None, "unavailable"),
         (STREAM_MAGIC[:3], RunState.FAILED, FailurePhase.LAUNCH, None),
         (STREAM_MAGIC, RunState.FAILED, FailurePhase.LAUNCH, None),
         (STREAM_MAGIC + encode_frame("out", b"x")[:2], RunState.FAILED, FailurePhase.LAUNCH, None),
         (STREAM_MAGIC + encode_frame("out", b"x")[:-1], RunState.FAILED, FailurePhase.LAUNCH, None),
-        (b"BADMAGIC", RunState.FAILED, FailurePhase.LAUNCH, ValueError),
+        (b"BADMAGIC", RunState.FAILED, FailurePhase.LAUNCH, StreamProtocolError),
     ],
 )
 def test_follow_uses_confirmed_launch_failure_after_connection_loss(
@@ -1006,19 +1010,24 @@ def test_follow_uses_confirmed_launch_failure_after_connection_loss(
         if state == RunState.RUNNING:
             remote_mailbox.publish_state(handle["receipt_id"], facts)
 
+    server = None
+
     async def close_connection(reader, writer):
         try:
             await reader.readline()
             writer.write(wire)
             await writer.drain()
         finally:
+            server.close()
+            Path(handle["socket_path"]).unlink(missing_ok=True)
             writer.close()
             await writer.wait_closed()
 
     async def check():
-        async with await asyncio.start_unix_server(close_connection, handle["socket_path"]):
+        nonlocal server
+        async with await asyncio.start_unix_server(close_connection, handle["socket_path"]) as server:
             out = io.BytesIO()
-            following = process_operations.SupervisedBackend.follow(remote_id, out, io.BytesIO())
+            following = follow_backend(process_operations.SupervisedBackend, remote_id, out, io.BytesIO())
             if expected_error is None:
                 assert await asyncio.wait_for(following, 2) == facts
             elif expected_error == "unavailable":
@@ -1047,10 +1056,13 @@ def test_launch_failure_receipt_does_not_mask_rejected_follow_offset(tmp_path, m
     remote_mailbox.publish_state(handle["receipt_id"], messages.status_reply(
         RunState.FAILED, 127, failure_phase=FailurePhase.LAUNCH,
     ))
-    with pytest.raises(ValueError, match=message):
-        asyncio.run(process_operations.SupervisedBackend.follow(
-            remote_id, io.BytesIO(), io.BytesIO(), stdout_offset=offset,
-        ))
+    observation = follow_backend(process_operations.SupervisedBackend,
+                                 remote_id, io.BytesIO(), io.BytesIO(), stdout_offset=offset)
+    if type(offset) is int and offset > 0:
+        assert asyncio.run(observation)["output_error"] == message
+    else:
+        with pytest.raises(ValueError, match=message):
+            asyncio.run(observation)
 
 
 def test_standalone_supervisor_submit_rejects_attached_without_observer(tmp_path):

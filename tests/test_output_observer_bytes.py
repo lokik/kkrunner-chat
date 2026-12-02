@@ -1,5 +1,7 @@
 """Byte-output decoding and delivery for local, remote and PSI/J execution."""
 
+import asyncio
+
 from tests._helpers import native_run
 
 
@@ -225,26 +227,54 @@ def test_split_utf8_and_incomplete_eof_are_independent_per_channel():
     assert seen == [("out:", "out"), ("err:", "err"), ("€", "out"), ("�", "err")]
 
 
-@pytest.mark.parametrize("offset", [0, 7, None])
-def test_client_cursor_commits_only_after_receiver_accepts_chunk(offset):
-    from kkrunner.client.output import output_receiver
-    from kkrunner.targets.calls import OutputSink
+@pytest.mark.parametrize("path, initial, source_offset, rejected", [
+    ("named", 3, 3, False), ("named", 3, 5, True),
+    (None, 3, 5, False), (None, 3, 1, True),
+    ("named", None, 7, False), ("named", 3, None, False),
+    ("named", None, None, False),
+])
+@pytest.mark.parametrize("sink_fails", [False, True])
+def test_client_cursor_commits_only_after_receiver_accepts_chunk(path, initial, source_offset, rejected, sink_fails):
+    from kkrunner.remote.stream import StreamProtocolError
+    from kkrunner.targets import LocalTarget
+    from kkrunner.targets.contracts import Operation
 
-    options = dict(stdout_offset=offset, stderr_offset=13)
-    accepted = []
+    async def check():
+        options = dict(stdout_path=path, stdout_offset=initial, stderr_offset=13)
+        accepted = []
 
-    def receive(data, kind):
-        if data == b"failed":
-            raise OSError("receiver rejected chunk")
-        accepted.append((data, kind))
+        async def observe(argument, *, emit, **kwargs):
+            await emit("out", b"ok", offset=source_offset)
+            await emit("terminal", {"state": "finished", "return_code": 0})
 
-    sink = OutputSink(output_receiver(receive, options), "out")
-    with pytest.raises(OSError, match="receiver rejected chunk"):
-        sink.write(b"failed")
-    assert options == dict(stdout_offset=offset, stderr_offset=13)
-    assert sink.write(b"ok") == 2
-    assert options == dict(stdout_offset=None if offset is None else offset + 2, stderr_offset=13)
-    assert accepted == [(b"ok", "out")]
+        def receive(data, kind):
+            assert options["stdout_offset"] == initial
+            if sink_fails:
+                raise OSError("receiver rejected chunk")
+            accepted.append((data, kind))
+
+        from kkrunner.client.output import output_receiver
+        call = await LocalTarget().open_call(
+            Operation.standalone(observe), None, output_receiver(receive, options),
+            submitting=False,
+        )
+        try:
+            if rejected:
+                with pytest.raises(StreamProtocolError, match="offset mismatch"):
+                    await call.wait()
+            else:
+                facts = await call.wait()
+                assert facts.get("output_error") == ("receiver rejected chunk" if sink_fails else None)
+        finally:
+            await call.close()
+        position = initial if source_offset is None else source_offset
+        assert options["stdout_offset"] == (
+            initial if rejected or sink_fails or position is None else position + 2
+        )
+        assert options["stderr_offset"] == 13
+        assert accepted == ([] if rejected or sink_fails else [(b"ok", "out")])
+
+    asyncio.run(check())
 
 
 def test_listener_warning_as_error_does_not_interrupt_other_listeners(caplog):

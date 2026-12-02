@@ -16,7 +16,7 @@ from kkrunner.backends.contracts import decode_job_status, decode_status_batch
 from kkrunner.backends.implementations.slurm.backend import SlurmBackend, decode_slurm_handle
 from kkrunner.backends.support.messages import status_query_error, status_reply
 from kkrunner.execution import RunState
-from kkrunner.support.growing_file_tail import controlled_named_files
+from kkrunner.support.growing_file_tail import observe_named_files
 from kkrunner.targets.contracts import Operation
 
 
@@ -176,11 +176,11 @@ async def follow_slurm(target, identity, on_output, *, subscription=None, **opti
     """Keep native scheduler coordination separate from optional file delivery."""
     last_output = float("-inf")
 
-    def receive(data, kind):
+    def receive(data, kind, offset=None):
         nonlocal last_output
         if data:
             last_output = monotonic()
-        on_output(data, kind)
+        on_output(data, kind, offset)
 
     with _observe_slurm(target, [identity], 0,
                         lambda: monotonic() - last_output < _POLL_INTERVAL) as (native,):
@@ -189,7 +189,7 @@ async def follow_slurm(target, identity, on_output, *, subscription=None, **opti
             if options.get("stdout_path") or options.get("stderr_path"):
                 try:
                     delivery = await target.follow(
-                        Operation.standalone(controlled_named_files), None, receive,
+                        Operation.standalone(observe_named_files), None, receive,
                         subscription=subscription, completion=native, **options,
                     )
                 except Exception as exc:

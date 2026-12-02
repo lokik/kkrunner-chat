@@ -7,7 +7,7 @@ filesystems). Ordinary file EOF is not a waitable event, even under asyncio.
 
 from __future__ import annotations
 
-from kkrunner.files.streams import _close_distinct, deliver_output, select_stream_paths, validate_offsets
+from kkrunner.files.streams import _close_distinct, select_stream_paths, validate_offsets
 from kkrunner.support.decorators import depends_on, portable
 
 
@@ -230,8 +230,8 @@ async def follow_growing_files(paths, emit, completion, *, offsets, sources, pol
 
 
 @portable
-@depends_on(follow_growing_files, close_output_sources, deliver_output, validate_offsets, select_stream_paths)
-async def controlled_named_files(completion, stdout, stderr, *, stdout_path=None, stderr_path=None,
+@depends_on(follow_growing_files, close_output_sources, validate_offsets, select_stream_paths)
+async def controlled_named_files(completion, emit, *, stdout_path=None, stderr_path=None,
                                  stdout_offset=0, stderr_offset=0, poll_interval=0.2,
                                  output=True, control=None, cancel=None, required=False):
     """Wait for native completion independently of an optional file reader.
@@ -265,9 +265,6 @@ async def controlled_named_files(completion, stdout, stderr, *, stdout_path=None
     drained = False
     output_error = None
     sources = {}
-
-    async def emit(kind, data):
-        await deliver_output(stdout if kind == "out" else stderr, data)
 
     async def read(stop=None):
         nonlocal output_error
@@ -379,3 +376,10 @@ async def controlled_named_files(completion, stdout, stderr, *, stdout_path=None
         if output_error is not None:
             facts["output_error"] = output_error
     return facts
+
+
+@portable
+@depends_on(controlled_named_files)
+async def observe_named_files(completion, *, emit, **options):
+    """Expose the named-file reader as an application message producer."""
+    await emit("terminal", await controlled_named_files(completion, emit, **options))

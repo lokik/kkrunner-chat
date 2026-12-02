@@ -60,7 +60,7 @@ class Target:
             operation, identity, on_output, submitting=False, observe_only=True,
             output=enabled, **options,
         )
-        from kkrunner.remote.stream import confirmed_response
+        from kkrunner.backends.contracts import confirmed_response
         import logging
 
         facts = error = None

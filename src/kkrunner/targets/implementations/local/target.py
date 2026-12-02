@@ -26,20 +26,19 @@ class LocalTarget(Target):
 
     async def open_call(self, operation, argument, on_output, *,
                         submitting=True, observe_only=False, output=True, **options):
-        from ...calls import Call, OutputSink
+        from ...calls import Call
+        from kkrunner.remote.stream import FrameDecoder
 
         function = operation.resolve()
         control = asyncio.StreamReader()
 
-        async def invoke(started, receive):
-            if submitting:
-                options["started"] = started
-            if not submitting or not output:
-                options["output"] = output
-            return await function(
-                argument, stdout=OutputSink(receive, "out"),
-                stderr=OutputSink(receive, "err"), control=control, **options,
-            )
+        async def invoke(emit):
+            if operation.framed:
+                decoder = FrameDecoder(emit)
+                await function(argument, write=decoder.write, control=control, output=output, **options)
+                decoder.finish()
+            else:
+                await function(argument, emit=emit, control=control, output=output, **options)
 
         async def send(command):
             control.feed_data(command + b"\n")

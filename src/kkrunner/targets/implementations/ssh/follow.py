@@ -1,10 +1,10 @@
 """SSH framing, control channel and subprocess cleanup."""
 
 import asyncio
-import inspect
 from contextlib import suppress
 
-from kkrunner.remote.stream import StreamProtocolError, confirmed_response, read_stream_frames
+from kkrunner.remote.stream import StreamProtocolError, receive_frames
+from kkrunner.backends.contracts import ObservationUnavailable
 
 
 def open_framed_call(process, on_output, *, observe_only=False, output=True, submitting=True):
@@ -17,8 +17,6 @@ def open_framed_call(process, on_output, *, observe_only=False, output=True, sub
         writer.write(command + b"\n")
         await writer.drain()
 
-    receipt = asyncio.get_running_loop().create_future()
-
     async def retire(task):
         writer = process.stdin
         if writer is not None and not writer.is_closing():
@@ -27,15 +25,14 @@ def open_framed_call(process, on_output, *, observe_only=False, output=True, sub
             # Only SSH owns the cooperative EOF grace period.
             await asyncio.wait((task,), timeout=3)
 
-    async def invoke(started, receive):
-        return await follow_framed_command(process, receive, on_started=started,
-                                           receipt=receipt)
+    async def invoke(emit):
+        await follow_framed_command(process, emit)
 
-    return Call(invoke, send, on_output=on_output, retire=retire, receipt=receipt, observe_only=observe_only,
+    return Call(invoke, send, on_output=on_output, retire=retire, observe_only=observe_only,
                 output=output, submitting=submitting)
 
 
-async def follow_framed_command(process, on_output, *, on_started=None, receipt=None):
+async def follow_framed_command(process, emit):
     """Read calculation frames and diagnostics, then reap the SSH command.
 
     Cancelling this coroutine terminates only the transport observer. The
@@ -47,28 +44,7 @@ async def follow_framed_command(process, on_output, *, on_started=None, receipt=
         while data := await process.stderr.read(65536):
             diagnostics.extend(data[:max(0, 65536 - len(diagnostics))])
 
-    async def receive():
-        nonlocal on_started
-        terminal = None
-        async for kind, data in read_stream_frames(process.stdout):
-            if kind == "terminal":
-                terminal = data
-                if receipt is not None and confirmed_response(data):
-                    receipt.set_result(data)
-            elif kind == "started":
-                if on_started is None:
-                    raise StreamProtocolError("Unexpected execution-start frame")
-                on_started(data)
-                on_started = None
-            else:
-                pending = on_output(data, kind)
-                if inspect.isawaitable(pending):
-                    await pending
-        if terminal is None:
-            raise StreamProtocolError("Remote stream ended without terminal frame")
-        return terminal
-
-    receiver = asyncio.create_task(receive())
+    receiver = asyncio.create_task(receive_frames(process.stdout, emit))
     readers = [receiver, asyncio.create_task(drain_diagnostics())]
     waiting = asyncio.create_task(process.wait())
     protocol_error = None
@@ -80,12 +56,11 @@ async def follow_framed_command(process, on_output, *, on_started=None, receipt=
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
         # FIRST_EXCEPTION returns before all tasks finish only on failure.
         # Retrieve completed results in the same order as error precedence.
-        terminal, _, code = (task.result() if task in done else None for task in tasks)
-        if code and not confirmed_response(terminal):
-            raise StreamProtocolError(f"Remote stream helper exited with status {code}")
-        # A valid terminal backend receipt remains authoritative even if the
-        # SSH/helper process subsequently exits unsuccessfully during cleanup.
-    except StreamProtocolError as exc:
+        _, _, code = (task.result() if task in done else None for task in tasks)
+        if code:
+            error_type = ObservationUnavailable if code == 255 or code < 0 else StreamProtocolError
+            raise error_type(f"Remote stream helper exited with status {code}")
+    except (StreamProtocolError, ObservationUnavailable) as exc:
         protocol_error = exc
     finally:
         # Close the observer before cancelling readers so a full pipe cannot
@@ -125,5 +100,7 @@ async def follow_framed_command(process, on_output, *, on_started=None, receipt=
     if protocol_error is not None:
         diagnostic = diagnostics.decode("utf8", errors="replace").strip()
         detail = f"; remote transport diagnostic: {diagnostic}" if diagnostic else ""
-        raise StreamProtocolError(str(protocol_error) + detail) from protocol_error
-    return terminal
+        # An SSH transport loss (255) does not make a truncated frame malformed.
+        error_type = (StreamProtocolError if process.returncode is not None
+                      and 0 < process.returncode < 255 else type(protocol_error))
+        raise error_type(str(protocol_error) + detail) from protocol_error

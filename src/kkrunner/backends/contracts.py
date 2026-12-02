@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import warnings
 from typing import (
-    Awaitable, ClassVar, Optional, Protocol,
+    ClassVar, Protocol,
 )
 
 from kkrunner.execution import ExecutionStatus, FailurePhase, MpiNotFoundWarning, RunState
@@ -91,18 +91,18 @@ def confirm_submission(facts):
     raise ObservationUnavailable("Backend returned no execution identity")
 
 
-class ByteSink(Protocol):
-    """Borrowed binary output; write/flush complete before returning."""
-
-    def write(self, data: bytes, /) -> Optional[int]: ...
-    def flush(self) -> None: ...
-
-
-class AsyncByteSink(Protocol):
-    """Borrowed binary output whose write awaits available capacity."""
-
-    def write(self, data: bytes, /) -> Awaitable[Optional[int]]: ...
-    def flush(self) -> None: ...
+def confirmed_response(facts):
+    """A completed native operation or an independent reader's delivery receipt."""
+    if not isinstance(facts, dict):
+        return False
+    if "state" not in facts:
+        return (type(facts.get("output_drained")) is bool
+                and facts.keys() <= {"output_drained", "output_error"}
+                and ("output_error" not in facts or isinstance(facts["output_error"], str)))
+    try:
+        return decode_job_status(facts).state.is_terminal
+    except (TypeError, ValueError):
+        return False
 
 
 class ControlReader(Protocol):
@@ -130,8 +130,11 @@ class Backend:
     Receipt-owning backends expose acknowledgement operations.
     All supported backends implement status(refs) with replies in input order.
     Short operations are synchronous and exchange JSON-compatible values.
-    ``follow(ref, stdout, stderr, **options)`` is asynchronous and borrows its
-    sinks; cancelling it releases observation without cancelling execution.
+    Live operations emit application messages via emit(kind, data, offset=...)
+    and borrow a control reader. Operations providing an existing wire stream
+    declare @framed_operation and instead borrow write(bytes). Both emit
+    acceptance (for stream) and the final reply; neither returns native facts.
+    Cancelling a follow releases observation without cancelling execution.
     recover(key, request, submitted_at=...) returns a receipt, None when
     indeterminate, or raises NotImplementedError when recovery is unsupported.
     It never resubmits.
@@ -168,7 +171,7 @@ class Backend:
 
 
 __all__ = [
-    "Backend", "ByteSink", "AsyncByteSink", "ControlReader",
+    "Backend", "ControlReader",
     "ObservationUnavailable",
     "UnsupportedCapability", "SubmissionNotStarted", "decode_job_status",
     "decode_status_batch", "confirm_submission",
