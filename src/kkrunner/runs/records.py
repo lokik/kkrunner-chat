@@ -288,7 +288,6 @@ class RunRecord:
     def collection_fields(self, *, files=None, collection_error=None, skip=False, preprocessing_error=None):
         """Classify collection evidence or settle outputs without a producer."""
         producer_error = self.file_message if not skip and self.file_failure_phase == FailurePhase.OUTPUT else None
-        settle_failed = files is None or collection_error is None or producer_error is not None
         files = self.files if files is None else files
         skip = skip or (producer_error is None and collection_error is None and self.failure_phase in NO_EXECUTION_FAILURES)
         if skip:
@@ -309,7 +308,7 @@ class RunRecord:
                         file_failure_phase=None, file_message=None)
         else:
             return None
-        if not skip and settle_failed:
+        if not skip:
             files = files.with_outputs(files.outputs.publish_results(pending=("failed", message)))
         return dict(files=files, file_state=RunFileState.FAILED, file_failure_phase=phase, file_message=message)
 

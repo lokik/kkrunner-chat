@@ -418,9 +418,8 @@ def _collect_remote_results(target, manifest, *, policy, digest_regular_files=Tr
             )
     except BaseException as exc:
         error = exc
-    pending = (("skipped", None) if error is None else
-               ("failed", str(error)) if isinstance(error, Exception) else None)
-    return manifest.with_outputs(manifest.outputs.publish_results(updates, pending=pending)), error
+    return manifest.with_outputs(manifest.outputs.publish_results(
+        updates, pending=("skipped", None) if error is None else None)), error
 
 
 def discover_results(target, files, *, require_outputs, local_stream_decision=None):
@@ -442,7 +441,7 @@ def discover_results(target, files, *, require_outputs, local_stream_decision=No
         if failure := files.outputs.first_failed_file:
             raise FileNotFoundError(failure.availability_message or "File discovery failed")
     except Exception as exc:
-        return files.with_outputs(files.outputs.publish_results(pending=("failed", str(exc)))), exc, None
+        return files, exc, None
     return files, None, observed
 
 
@@ -463,7 +462,5 @@ def collect_results(target, files, *, sync=True, digest_regular_files=True, obse
         from kkrunner.files.availability import snapshot_result_files
 
         return snapshot_result_files(files, sync=sync, digest_regular_files=digest_regular_files, observed=observed), None
-    except Exception as exc:
-        return files.with_outputs(files.outputs.publish_results(pending=("failed", str(exc)))), exc
     except BaseException as exc:
         return files, exc
