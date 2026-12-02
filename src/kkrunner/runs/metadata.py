@@ -1,6 +1,6 @@
 """JSON-only immutable application metadata, opaque to the execution layer."""
 
-import json
+from math import isfinite
 
 
 class _FrozenMetadata(dict):
@@ -25,9 +25,10 @@ def freeze_metadata(value):
             return _FrozenMetadata((k, freeze(v)) for k, v in item.items())
         if isinstance(item, (list, tuple)):
             return tuple(freeze(v) for v in item)
-        return item
+        if isinstance(item, float) and not isfinite(item):
+            raise ValueError("Out of range float values are not JSON compliant")
+        if item is None or isinstance(item, (str, int, float)):
+            return item
+        raise TypeError("Metadata values must be JSON serializable")
 
-    frozen = freeze(value)
-    # Validate scalar JSON values (including non-finite floats) using the encoder.
-    json.dumps(frozen, allow_nan=False)
-    return frozen
+    return freeze(value)
