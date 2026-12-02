@@ -94,41 +94,15 @@ def test_store_validates_ids_before_accessing_history(store):
         assert not tuple(store.active_records()) and not store._layout_marker.exists()
 
 
-def test_foreign_attach_observes_and_completes_in_own_store(tmp_path):
-    import sys
-    from kkrunner import ExecutionSpec, Run
-
-    disk, memory = RunStore(tmp_path / "runs"), MemoryRunStore()
-    a, b = RunManager(disk), RunManager(memory)
-    marker, gate = tmp_path / "done", tmp_path / "gate"
-    spec = ExecutionSpec.from_declarations(
-        (sys.executable, "-c",
-         "import pathlib,time; gate=pathlib.Path(%r); deadline=time.monotonic()+8; "
-         "exec('while not gate.exists() and time.monotonic()<deadline: time.sleep(.02)'); "
-         "pathlib.Path(%r).write_text('done')" % (str(gate), str(marker))),directory=str(tmp_path), output_file=str(tmp_path / "out"))
-    disk.save(RunRecord.new(store=a.store, directory=tmp_path, run_id=dated_id("same")))
-    run = configured_run(execution_configuration(DirectBackend), spec, tracked=b,
-                     detached=True, run_id=dated_id("same"))
-    run.submit()
-    try:
-        record = memory.get(run.id)
-        assert not record.state.is_terminal and record.detached
-        attached = a.attach(record)
-        gate.touch()
-        attached.wait()
-        assert memory.get(dated_id("same")).state == RunState.FINISHED
-        assert disk.get(dated_id("same")).state == RunState.NEW
-        assert marker.exists()
-    finally:
-        gate.touch()
-
-
-def test_attach_is_lazy_and_failed_wait_releases_ownership_for_retry(store, tmp_path, monkeypatch):
-    manager = RunManager(store)
+@pytest.mark.parametrize("foreign", [False, True])
+def test_attach_is_lazy_and_failed_wait_releases_ownership_for_retry(store, tmp_path, monkeypatch, foreign):
+    other = MemoryRunStore() if isinstance(store, RunStore) else RunStore(tmp_path / "other")
+    manager = RunManager(other if foreign else store)
     from kkrunner.runs import run as run_module
     client = execution_configuration(DirectBackend)
     record = store.save(RunRecord.new(store=store, directory=tmp_path,
         target=client.target, backend=client.backend, detached=True))
+    unrelated = other.save(RunRecord.new(directory=tmp_path, run_id=record.id))
     stale = save_snapshot(record, state=RunState.RUNNING, execution=record.execution.submitted("native"))
     owner = store.observation_lock(stale)
 
@@ -155,8 +129,11 @@ def test_attach_is_lazy_and_failed_wait_releases_ownership_for_retry(store, tmp_
             attached.wait()
     assert owner.acquire(blocking=False)
     owner.release()
-    save_snapshot(stale, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0)
-    assert manager.attach(stale).wait().return_code == 0
+    ended = save_snapshot(stale, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0)
+    recovered = manager.attach(stale)
+    assert recovered.wait().return_code == 0
+    assert recovered.record == store.get(stale.id) == ended
+    assert other.get(stale.id) == unrelated
     assert owner.acquire(blocking=False)
     owner.release()
 

@@ -388,14 +388,44 @@ def test_stored_run_cannot_bypass_submission_reservation(tmp_path):
     assert store.get(record.id) == record
 
 
-@pytest.mark.parametrize("backend", [DirectBackend, SupervisedBackend])
-@pytest.mark.parametrize("submit_only", [False, True])
-def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, monkeypatch, backend, submit_only):
+@pytest.mark.parametrize("backend, submit_only, tracked, ack_error", [
+    *((backend, submit_only, "memory", None)
+      for backend in (DirectBackend, SupervisedBackend) for submit_only in (False, True)),
+    (SupervisedBackend, False, "disk", OSError),
+    (SupervisedBackend, False, None, ValueError), (SupervisedBackend, True, None, None),
+])
+def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, monkeypatch, backend, submit_only, tracked, ack_error):
+    from threading import get_ident
+    caller = get_ident()
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
     (tmp_path / "input").write_text("prepared input")
-    manager = RunManager(MemoryRunStore())
-    received, staged, accepted = [], [], []
+    manager = RunManager(RunStore(tmp_path / "runs") if tracked == "disk" else MemoryRunStore()) if tracked else None
+    received, staged, accepted, acknowledged = [], [], [], []
     gate = tmp_path / "resume"
+    final_state = kkrunner.RunFileState.POSTPROCESSED if tracked == "disk" else kkrunner.RunFileState.DONE
+    original = LocalTarget.call
+
+    def snapshot():
+        return manager.store.get(run.id) if manager else run.record
+
+    def invoke(target, operation, *args, **kwargs):
+        if operation.method != "acknowledge":
+            return original(target, operation, *args, **kwargs)
+        assert get_ident() == caller and target == run.record.execution.target
+        saved = snapshot()
+        assert saved.file_state == run.file_state == final_state
+        assert args == (saved.execution.backend_id,)
+        if manager:
+            owner = manager.store.observation_lock(saved)
+            assert owner.acquire(blocking=False)
+            owner.release()
+        acknowledged.append(args[0])
+        result = original(target, operation, *args, **kwargs)
+        if ack_error:
+            raise ack_error("receipt acknowledgement failed")
+        return result
+
+    monkeypatch.setattr(LocalTarget, "call", invoke)
     code = (
         "import time; from pathlib import Path\n"
         "deadline = time.monotonic() + 10\n"
@@ -406,16 +436,17 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
     )
     run = Run.create(ExecutionSpec.from_declarations((sys.executable, "-c", code),
         directory=tmp_path, input_files=("input",), output_file="out"),
-        backend=backend, tracked=manager, detached=True,
+        backend=backend, tracked=manager if manager else False, detached=True,
+        process_result=(lambda outcome: outcome) if tracked == "disk" else None,
         output_listener=lambda text, kind: received.append((text, kind)))
 
     def on_submitted(current):
-        accepted.append((current, manager.store.get(current.id), run.backend_id,
+        accepted.append((current, snapshot(), run.backend_id,
                          run.state, tuple(received), run.result))
         if not submit_only:
             gate.touch()
 
-    options = dict(validate_inputs=lambda _: staged.append(manager.store.get(run.id)),
+    options = dict(validate_inputs=lambda _: staged.append(snapshot()),
                    on_submitted=on_submitted)
     try:
         if submit_only:
@@ -434,14 +465,19 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
         assert current is run
         assert after.file_state == kkrunner.RunFileState.WAITING
         assert after.execution == before.execution.submitted(identity)
-        assert after.execution.submission_key and after.files == before.files
+        assert bool(after.execution.submission_key) == bool(manager) and after.files == before.files
         assert not state.is_terminal and not early_output and early_result is None
         assert result.return_code == (None if backend is DirectBackend and submit_only else 0)
         assert (tmp_path / "out").read_text() == "42\n"
         assert "".join(text for text, kind in received if kind == "out") == "42\n"
-        assert manager.store.get(run.id) == run.record
-        assert run.state == kkrunner.RunState.FINISHED
-        assert run.file_state == kkrunner.RunFileState.DONE
+        assert snapshot() == run.record
+        assert run.state == kkrunner.RunState.FINISHED and run.file_state == final_state
+        assert acknowledged == ([run.backend_id] if backend is SupervisedBackend else [])
+        if backend is SupervisedBackend:
+            assert SupervisedBackend.status([run.backend_id])[0]["return_code"] is None
+            assert not list((tmp_path / "state/remote-outcomes").glob("*.json"))
+        if not manager:
+            assert run.record.store is None and run.manager is None
     finally:
         gate.touch()
         run.close()
