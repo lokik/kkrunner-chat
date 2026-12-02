@@ -135,20 +135,24 @@ def test_only_save_creates_record_and_forget_never_deletes_files(store, tmp_path
             with pytest.raises(ValueError):
                 operation(bad_id)
 
-    def absent():
-        for operation in (lambda: store.get(record.id),
-                          lambda: record.update_native(ExecutionStatus(RunState.RUNNING)),
-                          lambda: manager.collect_files(record),
-                          lambda: store.forget(record.id, force=True)):
+    def absent(*, collect=True):
+        operations = [lambda: store.get(record.id),
+                      lambda: record.update_native(ExecutionStatus(RunState.RUNNING)),
+                      lambda: store.forget(record.id, force=True)]
+        if collect:
+            operations.append(lambda: manager.collect_files(record))
+        for operation in operations:
             with pytest.raises(FileNotFoundError):
                 operation()
         assert store.runs() == ()
 
-    absent()
+    absent(collect=False)
     if store.durable:
         assert not store.directory.exists()
         store.directory.mkdir()
         assert not tuple(store.active_records()) and not store._layout_marker.exists()
+    with pytest.raises(FileNotFoundError):
+        manager.collect_files(record)
     saved = store.save(record)
     with pytest.raises(ValueError, match="already exists"):
         store.save(saved)
