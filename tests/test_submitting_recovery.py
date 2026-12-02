@@ -109,25 +109,38 @@ def test_unavailable_recovery_is_not_a_missing_receipt(tmp_path, monkeypatch, ba
     assert manager.store.get(record.id) == recovered
 
 
-@pytest.mark.parametrize("reply", [{"state": "invalid"}, {"state": "running"}, None])
-def test_recovered_identity_is_durable_before_failed_status(tmp_path, monkeypatch, reply):
-    client = execution_configuration(SupervisedBackend)
+@pytest.mark.parametrize("reply, slurm", [
+    ({"state": "invalid"}, False), ({"state": "running"}, False), (None, False),
+    ({"state": "queued"}, True),
+])
+def test_recovery_commits_identity_without_changing_configuration(tmp_path, monkeypatch, reply, slurm):
+    from kkrunner.backends import SlurmBackend
+    from kkrunner.targets import SshTarget
+    from kkrunner.files.manifest import FileMapping
+    from kkrunner.runs.model import WorkingDirectory
+
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = reserve_submitting(manager, _record(manager, client, tmp_path))
+    if slurm:
+        client = execution_configuration(SlurmBackend, target=SshTarget("cluster"), backend_options={"cluster": "test"})
+        files = FileManifest(outputs=named_outputs(stdout=FileEntry(tmp_path / "out", "/scratch/case/out"),
+            stderr=FileEntry(tmp_path / "err", "/scratch/case/err")), mapping=FileMapping(tmp_path, "/scratch/case"))
+        candidate = RunRecord.new(store=manager.store, directory=WorkingDirectory(str(tmp_path), "/scratch/case"),
+            target=client.target, backend=client.backend, files=files, submission_key="submission-key")
+    else:
+        client = execution_configuration(SupervisedBackend)
+        candidate = _record(manager, client, tmp_path)
+    record = reserve_submitting(manager, candidate)
     calls = []
 
     def invoke(target, operation, identity, *args, **kwargs):
         calls.append(operation.method)
         if operation.method == "recover":
             assert identity == record.execution.submission_key
-            result = {"remote_id": "late-job"}
-            if reply is not None:
-                result["status"] = reply
-            return result
-        saved = manager.store.get(record.id)
-        assert saved.execution.backend_id == "late-job"
-        assert operation.method == "status" and identity == ["late-job"]
-        assert reply is None
+            assert args == (dict(client.backend.options),)
+            assert kwargs["submitted_at"] == record.created_at
+            return {"remote_id": "late-job", **({"status": reply} if reply is not None else {})}
+        assert manager.store.get(record.id).execution.backend_id == "late-job"
+        assert operation.method == "status" and identity == ["late-job"] and reply is None
         raise ConnectionError("status unavailable")
 
     monkeypatch.setattr(type(client.target), "call", invoke)
@@ -140,45 +153,16 @@ def test_recovered_identity_is_durable_before_failed_status(tmp_path, monkeypatc
         assert manager.store.get(record.id).state == RunState.SUBMITTING
     else:
         recovered, = manager.refresh((record,))
-        assert recovered.state == RunState.UNKNOWN and recovered.message
+        assert recovered.state == (RunState.QUEUED if slurm else RunState.UNKNOWN)
+        if not slurm:
+            assert recovered.message
+        assert manager.store.get(record.id) == recovered
     assert calls == (["recover"] if reply is not None else ["recover", "status"])
     saved = manager.store.get(record.id)
-    assert saved.execution.backend_id == "late-job"
+    assert saved.execution == record.execution.submitted("late-job") and saved.files == record.files
     owner = manager.store.observation_lock(saved)
     assert owner.acquire(blocking=False)
     owner.release()
-
-
-def test_slurm_recovery_preserves_saved_paths_and_configuration(tmp_path, monkeypatch):
-    from kkrunner.backends import SlurmBackend
-    from kkrunner.targets import SshTarget
-    from kkrunner.files.manifest import FileMapping
-    from kkrunner.runs.model import WorkingDirectory
-
-    client = execution_configuration(SlurmBackend, target=SshTarget("cluster"), backend_options={"cluster": "test"})
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    files = FileManifest(
-        outputs=named_outputs(stdout=FileEntry(tmp_path / "out", "/scratch/case/out"),
-                              stderr=FileEntry(tmp_path / "err", "/scratch/case/err")),
-        mapping=FileMapping(tmp_path, "/scratch/case"))
-    record = reserve_submitting(manager, RunRecord.new(store=manager.store,
-        directory=WorkingDirectory(str(tmp_path), "/scratch/case"), target=client.target,
-        backend=client.backend, files=files, submission_key="submission-key"))
-
-    def invoke(target, operation, key, backend_options, **kwargs):
-        assert operation.method == "recover"
-        assert key == record.execution.submission_key
-        assert backend_options == {"cluster": "test"}
-        assert kwargs["submitted_at"] == record.created_at
-        return {"remote_id": "native-job", "status": {"state": "queued"}}
-
-    monkeypatch.setattr(type(client.target), "call", invoke)
-    recovered, = manager.refresh((record,))
-    assert recovered.state == RunState.QUEUED
-    assert recovered.execution.backend_id == "native-job"
-    assert recovered.execution.directory == record.execution.directory
-    assert recovered.files == record.files
-    assert manager.store.get(record.id) == recovered
 
 
 def test_recovered_identities_without_status_join_the_normal_refresh_batch(tmp_path, monkeypatch):

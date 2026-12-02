@@ -35,35 +35,11 @@ def _run(native_id, *, backend="psij", submission_key=None):
     )
 
 
-@pytest.mark.parametrize("from_start", [False, True])
-def test_read_only_confirmed_follow_needs_no_native_backend(monkeypatch, from_start):
+@pytest.mark.parametrize("reason", ["terminal", "unsubmitted", "unavailable", "unsupported"])
+def test_status_and_confirmed_follow_use_saved_facts(monkeypatch, reason):
     from dataclasses import replace
     from kkrunner.files.manifest import FileEntry
-    from kkrunner.runs.observation import follow_record, record_facts
-
-    record = _run(None, backend="old-backend")
-    record = replace(record, state=RunState.FINISHED, return_code=0, file_state=RunFileState.FINALIZING,
-        files=replace(record.files, outputs=named_outputs(
-            concrete=True, stdout=FileEntry(local_path="/local/case/out", remote_path="/work/case/out"),
-        )))
-    seen = []
-
-    async def follow(target, operation, identity, receive, **options):
-        assert from_start and operation.backend is None and identity is True
-        assert options["stdout_path"] == "/work/case/out" and options["stdout_offset"] == 0
-        receive(b"output", "out", offset=0)
-        return options["decode"]({"output_drained": True})
-
-    monkeypatch.setattr(SshTarget, "follow", follow)
-    facts = follow_record(record, lambda data, kind: seen.append((data, kind)), from_start=from_start)
-    assert facts == dict(record_facts(record), **({"output_drained": True} if from_start else {}))
-    assert seen == ([(b"output", "out")] if from_start else [])
-
-
-@pytest.mark.parametrize("reason", ["terminal", "unsubmitted", "unavailable", "unsupported"])
-def test_status_without_native_observation_uses_saved_facts(monkeypatch, reason):
-    from dataclasses import replace
-    from kkrunner.runs.observation import status_record
+    from kkrunner.runs.observation import follow_record, record_facts, status_record
     from kkrunner.targets import target_from_dict
 
     record = _run(None if reason == "unsubmitted" else "native",
@@ -75,9 +51,30 @@ def test_status_without_native_observation_uses_saved_facts(monkeypatch, reason)
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions",
                         lambda *_: pytest.fail("Saved status must not query a native backend"))
     facts = status_record(record)
-    assert facts["state"] == record.state.value
-    assert facts["return_code"] == record.return_code
-    assert facts["file_state"] == record.file_state.value
+    assert (facts["state"], facts["return_code"], facts["file_state"]) == (
+        record.state.value, record.return_code, record.file_state.value)
+
+    if reason != "unsupported":
+        return
+    record = replace(record, state=RunState.FINISHED, return_code=0, file_state=RunFileState.FINALIZING,
+        execution=replace(record.execution, backend_id=None),
+        files=replace(record.files, outputs=named_outputs(
+            concrete=True, stdout=FileEntry(local_path="/local/case/out", remote_path="/work/case/out"),
+        )))
+    seen = []
+
+    async def follow(target, operation, identity, receive, **options):
+        assert operation.backend is None and identity is True
+        assert options["stdout_path"] == "/work/case/out" and options["stdout_offset"] == 0
+        receive(b"output", "out", offset=0)
+        return options["decode"]({"output_drained": True})
+
+    monkeypatch.setattr(SshTarget, "follow", follow)
+    receive = lambda data, kind: seen.append((data, kind))
+    assert follow_record(record, receive, from_start=False) == record_facts(record)
+    assert seen == []
+    assert follow_record(record, receive, from_start=True) == dict(record_facts(record), output_drained=True)
+    assert seen == [(b"output", "out")]
 
 
 @pytest.mark.parametrize("streams", ["none", "shared", "uncaptured", "stderr-only", "replace-during-replay", "replace-before-open", "same-content", "metadata-only", "metadata-only-stale"])
