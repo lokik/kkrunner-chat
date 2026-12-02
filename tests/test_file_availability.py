@@ -1,7 +1,6 @@
 """Contracts shared by local project and PSI/J artifact discovery."""
 
 from tests._helpers import named_outputs, ordinary_outputs
-from ._helpers import input_versions
 from tests._helpers import execution_configuration
 
 from ._helpers import mapped_file_session

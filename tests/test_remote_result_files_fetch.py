@@ -2,7 +2,6 @@ from pathlib import Path
 
 from tests._helpers import reserve_submitting
 from tests._helpers import named_outputs, ordinary_outputs
-from ._helpers import input_versions
 from tests._helpers import execution_configuration
 
 from kkrunner.files import OutputFiles
@@ -10,7 +9,6 @@ from kkrunner.files.fingerprints import FileFingerprint
 from ._helpers import attached_file_fixture, collect_fixture, discover_fixture, file_fixture
 
 import asyncio
-from unittest.mock import Mock
 
 import pytest
 
@@ -23,7 +21,7 @@ from kkrunner.files.manifest import FileMapping
 from kkrunner.targets import SshTarget, LocalTarget
 from kkrunner.runs.processing import finish_files
 from kkrunner.client.file_access import plan_result_downloads
-from kkrunner.runs import ExecutionMetadata, RunRecord, WorkingDirectory
+from kkrunner.runs import RunRecord
 
 from .transfer_helpers import LoopbackFileTransfer, local_query_files
 from kkrunner.files import transport as file_transport

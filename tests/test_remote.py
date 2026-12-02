@@ -1,4 +1,4 @@
-from tests._helpers import stage_request, project_request
+from tests._helpers import project_request
 from tests._helpers import ordinary_outputs
 from ._helpers import input_version, input_versions
 from tests._helpers import execution_configuration, configured_run
@@ -8,7 +8,6 @@ from kkrunner.files import OutputFiles
 from ._helpers import attached_file_fixture, file_fixture
 from ._helpers import mapped_file_session, discover_and_collect
 
-import asyncio
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,7 +20,7 @@ from kkrunner import RunFileState
 from kkrunner.files.manifest import FileSyncPolicy
 from kkrunner.files.queries import query_files as _query_files
 from kkrunner.backends import SupervisedBackend
-from kkrunner.targets import SshTarget, LocalTarget
+from kkrunner.targets import LocalTarget
 from kkrunner.files import FileMapping
 from kkrunner.runs.base import ExecutionSpec, FailurePhase, RunState, SubmissionNotStarted
 from kkrunner.runs.run import Run

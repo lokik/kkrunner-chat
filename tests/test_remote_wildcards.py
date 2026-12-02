@@ -1,17 +1,15 @@
-from tests._helpers import selected_outputs
-from tests._helpers import named_outputs, ordinary_outputs
+from tests._helpers import ordinary_outputs
 from ._helpers import input_version, input_versions
 from tests._helpers import execution_configuration
 
 from ._helpers import collect_fixture, discover_fixture, file_fixture
 from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
-import asyncio
 
 import pytest
 
 from kkrunner.files.manifest import FileSyncPolicy
-from kkrunner.files import transport as file_transport, OutputFiles
+from kkrunner.files import OutputFiles
 from kkrunner.files.queries import query_files as _query_files
 from kkrunner.runs.base import SubmissionNotStarted
 

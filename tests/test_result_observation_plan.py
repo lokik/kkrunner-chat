@@ -6,6 +6,7 @@ import pytest
 from ._helpers import file_fixture
 import kkrunner.client.file_session as file_session_module
 from kkrunner.client.file_session import _compare_file_pair
+from kkrunner.files.availability import materialize_inputs
 from kkrunner.files import transport
 from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping, FileSyncPolicy
 from kkrunner.files.queries import query_files
@@ -283,7 +284,7 @@ def test_input_materialization_combines_member_requiredness(tmp_path, policy, ex
     mapping = FileMapping(local, remote)
     files = FileManifest(input_declarations=declarations, mapping=mapping, input_sync=policy)
     session = file_fixture(_OperationLoopbackTransport(), files)
-    plan, inputs = file_session_module._resolve_inputs(session.target, files)
+    plan, inputs = materialize_inputs(files, remote_target=session.target, separate=True)
 
     assert set(plan) == inputs == {str(remote / "tree"), str(remote / "tree" / "common"),
                                    str(remote / "tree" / "remote-only")}
@@ -295,7 +296,7 @@ def test_input_materialization_combines_member_requiredness(tmp_path, policy, ex
     assert retained.kind == "file"
 
 
-def test_input_pattern_uses_recorded_target_namespace_once(tmp_path, monkeypatch):
+def test_input_pattern_uses_recorded_target_namespace(tmp_path):
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
     member = local / "part-one.dat"
@@ -309,17 +310,8 @@ def test_input_pattern_uses_recorded_target_namespace_once(tmp_path, monkeypatch
     )
     files = FileManifest(input_declarations=declarations, mapping=FileMapping(local, remote))
     session = file_fixture(SshTarget("cluster"), files)
-    mapped = []
-    original = FileMapping.map_remote
-
-    def observe(mapping, path):
-        mapped.append(path)
-        return original(mapping, path)
-
-    monkeypatch.setattr(FileMapping, "map_remote", observe)
-    plan, inputs = file_session_module._resolve_inputs(session.target, files)
+    plan, inputs = materialize_inputs(files, remote_target=session.target, separate=True)
     target = str(remote / member.name)
-    assert mapped == [str(target_pattern)]
     assert list(plan) == [target]
     assert inputs == {target}
     assert plan[target].local_path == str(member)

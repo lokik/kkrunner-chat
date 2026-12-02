@@ -194,6 +194,13 @@ def test_discovery_freezes_members_without_observing_remote_literals(tmp_path, r
     assert member.availability_state == ("pending" if remote else "available")
     (source / "part-b.dat").write_text("later")
     assert discover_result_files(frozen, remote_target=endpoint) is frozen
+    fresh = discover_result_files(files, remote_target=endpoint)
+    assert {entry.local_path for entry in ordinary_outputs(fresh.outputs)} == {
+        str(local / name) for name in ("literal.dat", "part-a.dat", "part-b.dat")
+    }
+    if not remote:
+        (source / "literal.dat").unlink()
+        assert discover_result_files(files).outputs.first_failed_file is not None
 
 
 @pytest.mark.parametrize("reply", ["incomplete", "outside", "wrong-kind"])
