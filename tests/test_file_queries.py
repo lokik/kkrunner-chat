@@ -1,5 +1,6 @@
 """Portable file service contracts and real CLI round trips."""
 
+from tests._helpers import paired_directories
 from tests._helpers import execution_configuration
 
 import kkrunner.client.file_session as file_session_module
@@ -350,9 +351,7 @@ def test_cache_observation_batches_members_without_hashing_contents(tmp_path, po
     from kkrunner.files import FileMapping
     from kkrunner.execution import ExecutionStatus
 
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
+    local, remote = paired_directories(tmp_path)
     names = ("one.pot", "two.pot", "three.cache", "exact")
     for name in names:
         (remote / name).write_text(name)
@@ -412,9 +411,7 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
     from kkrunner.files import FileMapping
     from kkrunner.execution import ExecutionStatus
 
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
+    local, remote = paired_directories(tmp_path)
     names = ("exact", "member.cache")
     for root, content in ((local, "local"), (remote, "remote")):
         for name in names:

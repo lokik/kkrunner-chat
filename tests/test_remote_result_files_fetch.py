@@ -2,7 +2,7 @@ from pathlib import Path
 from dataclasses import replace
 from kkrunner import RunStore, RunManager
 
-from tests._helpers import reserve_submitting
+from tests._helpers import paired_directories, reserve_submitting
 from tests._helpers import named_outputs, ordinary_outputs
 from tests._helpers import execution_configuration
 
@@ -58,11 +58,6 @@ def loopback_file_transport(monkeypatch):
     monkeypatch.setattr(SshTarget, "call_stream", call_stream)
 
 
-def _roots(tmp_path):
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    return local, remote
 
 
 def _history(tmp_path, files, *, state=RunState.FINISHED, file_state=RunFileState.DONE,
@@ -87,7 +82,7 @@ def _recorded(local, remote, name, *, source=None, digest=True):
 
 
 def _one_result_history(tmp_path, manager=None, *, filesystem_id=None):
-    local, remote = _roots(tmp_path)
+    local, remote = paired_directories(tmp_path)
     entry = _recorded(local, remote, "result.out")
     files = FileManifest(mapping=FileMapping(local, remote, filesystem_id=filesystem_id),
         outputs=named_outputs(stdout=entry, concrete=True, captured_at="2026-10-13T08:00:00+00:00"))
@@ -139,7 +134,7 @@ def test_historical_batch_preserves_confirmed_versions_and_independent_member_fa
     from kkrunner.files import queries
     from kkrunner.files.transfer import send_archive
 
-    local, remote = _roots(tmp_path)
+    local, remote = paired_directories(tmp_path)
     names = ("run.out", "missing.dat", "denied.dos", "metadata-only", "existing.dat", "verified.dat")
     entries = {}
     for name in names:
@@ -316,7 +311,7 @@ def test_historical_wildcard_restores_frozen_canonical_members(tmp_path):
 def test_restore_results_without_original_execution_backend(tmp_path, monkeypatch):
     from kkrunner.backends.config import BackendConfig
 
-    local, remote = _roots(tmp_path)
+    local, remote = paired_directories(tmp_path)
     entry = FileEntry(local / "result.dat", remote / "result.dat")
     Path(entry.remote_path).write_text("historical result")
     manager, record = _history(tmp_path, FileManifest(outputs=named_outputs(stdout=entry),
@@ -429,7 +424,7 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     from kkrunner.files.queries import discover_members
     from kkrunner.files.transfer import send_archive
 
-    local, remote = _roots(tmp_path)
+    local, remote = paired_directories(tmp_path)
     names = ("stdout", "stderr", "first.dat", "second.dat")
     for name in names:
         (remote / name).write_text(name)
@@ -527,7 +522,7 @@ def test_ended_file_collection_needs_mapping_not_original_backend(tmp_path, monk
     from kkrunner.backends.config import BackendConfig
     from kkrunner.execution import ExecutionStatus
 
-    local, remote = _roots(tmp_path)
+    local, remote = paired_directories(tmp_path)
     (remote / "stdout").write_text("result")
     target = SshTarget("loopback")
     record = RunRecord.new(
@@ -566,7 +561,7 @@ def test_ended_file_collection_needs_mapping_not_original_backend(tmp_path, monk
 def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatch):
     from tests._helpers import capture_output_fixture
 
-    local, remote = _roots(tmp_path)
+    local, remote = paired_directories(tmp_path)
     output = local / "result.dat"
     output.write_text("original result")
     (remote / output.name).write_text("another run's result")
@@ -601,7 +596,7 @@ def test_ended_collection_retry_keeps_published_members(
 ):
     from kkrunner.execution import ExecutionStatus
 
-    local, remote = _roots(tmp_path)
+    local, remote = paired_directories(tmp_path)
     for name in ("first-1.dat", "second-1.dat"):
         (remote / name).write_text(name)
     target = SshTarget("loopback")
@@ -684,52 +679,31 @@ def test_ended_collection_retry_keeps_published_members(
         assert {Path(_path).name for _path, version in completed.outputs.versions_by_path().items()} == {"first-1.dat", "second-1.dat"}
 
 
-def test_published_directory_does_not_satisfy_required_file_pattern(tmp_path, monkeypatch):
-    from kkrunner.execution import ExecutionStatus
-
-    local, remote = _roots(tmp_path)
-    (local / "tree.dat").mkdir()
-    target = SshTarget("loopback")
-    record = RunRecord.new(store=None,
-        directory=local, remote_directory=remote, target=target,
-        files=FileManifest(
-            outputs=OutputFiles(declarations=(
-                FileEntry(local / "tree.dat", remote / "tree.dat", kind="directory",
-                          availability_state="available"),
-                FileEntry(local / "*.dat", remote / "*.dat", kind="pattern", availability_state="pending"),
-            )),
-            mapping=FileMapping(local, remote)),
-    )
-    monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
-    confirmed, error = finish_files(
-        record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)),
-    )
-    files = confirmed.files
-    assert isinstance(error, FileNotFoundError)
-    assert ordinary_outputs(files.outputs)[0].availability_state == "available"
-    assert len(ordinary_outputs(files.outputs)) == 1
-    assert files.outputs.failed_declarations[0].availability_state == "failed"
-
-
-@pytest.mark.parametrize("fail_kind", ["output", "cache"])
+@pytest.mark.parametrize("fail_kind", ["output", "cache", "directory_only"])
 def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, monkeypatch, fail_kind):
     from kkrunner.execution import ExecutionStatus
 
-    local, remote = _roots(tmp_path)
-    for name in ("stdout", "first.dat", "cache.dat"):
-        (remote / name).write_text(name)
+    local, remote = paired_directories(tmp_path)
+    if fail_kind == "directory_only":
+        (local / "tree.dat").mkdir()
+    else:
+        for name in ("stdout", "first.dat", "cache.dat"):
+            (remote / name).write_text(name)
     target = SshTarget("loopback")
     initial = (FileEntry(remote_path=remote / "bad-existing.dat"),) if fail_kind == "cache" else ()
-    record = RunRecord.new(store=None,
-        directory=local, remote_directory=remote, target=target,
-        files=FileManifest(
-            outputs=named_outputs((FileEntry(local / "first*.dat", remote / "first*.dat", kind="pattern", availability_state="pending"),
+    if fail_kind == "directory_only":
+        outputs = OutputFiles(declarations=(
+            FileEntry(local / "tree.dat", remote / "tree.dat", kind="directory", availability_state="available"),
+            FileEntry(local / "*.dat", remote / "*.dat", kind="pattern", availability_state="pending"),
+        ))
+    else:
+        outputs = named_outputs((FileEntry(local / "first*.dat", remote / "first*.dat", kind="pattern", availability_state="pending"),
                      FileEntry(local / "bad*.dat", remote / "bad*.dat", kind="pattern", availability_state="pending")) if fail_kind == "output"
                     else (FileEntry(local / "first*.dat", remote / "first*.dat", kind="pattern", availability_state="pending"),), caches=((FileEntry(local / "bad*.dat", remote / "bad*.dat", kind="pattern", availability_state="pending"),)
                     if fail_kind == "cache" else ()) + initial, stdout=FileEntry(local / "stdout", remote / "stdout", availability_state="pending"),
-                    cache_baselines=tuple((entry.remote_path, FileFingerprint(1, 2, 0o100644, 0, 0, 0)) for entry in initial)),
-            mapping=FileMapping(local, remote)),
-    )
+                    cache_baselines=tuple((entry.remote_path, FileFingerprint(1, 2, 0o100644, 0, 0, 0)) for entry in initial))
+    record = RunRecord.new(store=None, directory=local, remote_directory=remote, target=target,
+        files=FileManifest(outputs=outputs, mapping=FileMapping(local, remote)))
     from kkrunner.files.queries import discover_members
     queries = []
     original = SshTarget.call
@@ -750,6 +724,12 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     confirmed, error = finish_files(record.update_native(status))
     files = confirmed.files
+    if fail_kind == "directory_only":
+        assert isinstance(error, FileNotFoundError)
+        assert len(ordinary_outputs(files.outputs)) == 1
+        assert ordinary_outputs(files.outputs)[0].availability_state == "available"
+        assert files.outputs.failed_declarations[0].availability_state == "failed"
+        return
     assert isinstance(error, PermissionError)
     assert str(error) == "cannot expand source"
     assert confirmed.file_failure_phase.value == "discovery"
@@ -774,7 +754,7 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
 
 @pytest.mark.parametrize("failure", ["mapping", "transport", "escape"])
 def test_historical_restore_records_common_failure_for_every_member(tmp_path, monkeypatch, failure):
-    local, remote = _roots(tmp_path)
+    local, remote = paired_directories(tmp_path)
     entries = tuple(FileEntry(local / name, remote / name) for name in ("first", "second"))
     if failure == "escape":
         from kkrunner.runs.files import retrieve_result_files
@@ -819,7 +799,7 @@ def test_historical_restore_records_common_failure_for_every_member(tmp_path, mo
 
 def test_historical_retrieval_uses_final_canonical_version(tmp_path):
 
-    local, remote = _roots(tmp_path)
+    local, remote = paired_directories(tmp_path)
     inputs, outputs = [], []
     for name in ("in-place", "repeated-output"):
         path = local / name
@@ -862,7 +842,7 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
     from kkrunner.files.queries import discover_members
     from kkrunner.support import durability
 
-    local, remote = _roots(tmp_path)
+    local, remote = paired_directories(tmp_path)
     captured = history in ("captured", "input_only")
     include_outputs = history in ("captured", "uncaptured", "merged")
     source = _recorded(local, remote, "file[1].dat", source="renamed.dat")
@@ -971,7 +951,7 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
     from kkrunner.execution import ExecutionStatus
     from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
 
-    local, remote = _roots(tmp_path)
+    local, remote = paired_directories(tmp_path)
     pattern = local / "result-*.dat"
     first, second = local / "result-1.dat", local / "result-2.dat"
     for path in (first, second):
@@ -1017,7 +997,7 @@ def test_collection_preserves_previous_identity(tmp_path, case):
     from kkrunner.execution import ExecutionStatus
     from kkrunner.files.versions import FileVersionCaptureError
 
-    local, remote = _roots(tmp_path)
+    local, remote = paired_directories(tmp_path)
     first, second = local / "first", local / "second"
     first.write_text("original result")
     original = FileVersion.capture(first, digest=case != "metadata-only")
@@ -1067,7 +1047,7 @@ def test_collection_preserves_previous_identity(tmp_path, case):
 def test_interrupted_history_publication_commits_completed_members(tmp_path, monkeypatch):
     from kkrunner.files import transfer
 
-    local, remote = _roots(tmp_path)
+    local, remote = paired_directories(tmp_path)
     entries = []
     for name in ("result[1].dat", "result[2].dat"):
         path, source = local / name, remote / name

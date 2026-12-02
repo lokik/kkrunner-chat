@@ -1,5 +1,6 @@
 """The concrete result observation is selected once, independently of discovery."""
 
+from tests._helpers import paired_directories
 from tests._helpers import ordinary_outputs
 import pytest
 
@@ -17,9 +18,7 @@ from kkrunner.targets import LocalTarget, SshTarget
 @pytest.mark.parametrize("role", ["output", "cache"])
 @pytest.mark.parametrize("policy", list(FileSyncPolicy))
 def test_regular_result_observation_respects_role_and_policy(tmp_path, monkeypatch, role, policy):
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
+    local, remote = paired_directories(tmp_path)
     (local / "present").write_text("same")
     (remote / "present").write_text("same")
     (remote / "absent").write_text("data")
@@ -106,9 +105,7 @@ def test_changed_inputs_do_not_reopen_comparison(tmp_path, monkeypatch, request_
     from kkrunner.files.queries import file_digest
     from pathlib import Path
 
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
+    local, remote = paired_directories(tmp_path)
     entries = {}
     for name in ("one", "two"):
         source, target = local / ("shared" if shared_source else name), remote / name
@@ -197,9 +194,7 @@ def test_input_comparison_does_not_retry_unstable_local_content(tmp_path, monkey
 
 
 def test_always_inputs_observe_only_unavailable_optional_sources(tmp_path, monkeypatch):
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
+    local, remote = paired_directories(tmp_path)
     (local / "one").write_text("new")
     (local / "two").write_text("new")
     (remote / "retained").write_text("old")
@@ -330,9 +325,7 @@ def test_input_pattern_uses_recorded_target_namespace(tmp_path):
 def test_remote_input_capture_uses_each_target_receipt(tmp_path):
     from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
 
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
+    local, remote = paired_directories(tmp_path)
     source = local / "source"
     first, second, cache = (str(remote / name) for name in ("first", "second", "cache"))
     for name in ("first", "second", "cache"):
@@ -367,9 +360,7 @@ def test_collection_returns_verified_receipts_after_partial_transfer(tmp_path, m
     from kkrunner.files.versions import FileVersion
     from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
 
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
+    local, remote = paired_directories(tmp_path)
     entries = tuple(FileEntry(local / name, remote / name, availability_state="pending")
                     for name in ("first", "second"))
     from pathlib import Path

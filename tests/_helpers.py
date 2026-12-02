@@ -363,3 +363,11 @@ async def read_frames(source):
         for kind, offset, data in decoder.feed(chunk):
             yield kind, offset, data
     decoder.finish()
+
+
+def paired_directories(tmp_path, names=("local", "remote")):
+    """Create the two independent filesystem roots used by transfer scenarios."""
+    first, second = (tmp_path / name for name in names)
+    first.mkdir()
+    second.mkdir()
+    return first, second

@@ -9,6 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests._helpers import paired_directories
 import pytest
 
 from ._helpers import save_snapshot
@@ -670,9 +671,7 @@ def test_exact_ssh_download_allows_explicit_cross_directory_source_alias(tmp_pat
     (("first", "second", "third"), "archive"), (("first", "second", "third"), "publication"),
 ])
 def test_download_publication_requires_successful_verified_transfer(tmp_path, monkeypatch, names, failure):
-    source, destination = tmp_path / "source", tmp_path / "destination"
-    source.mkdir()
-    destination.mkdir()
+    source, destination = paired_directories(tmp_path, ("source", "destination"))
     overwrite = failure in ("remote", "rewrite", "archive", "publication")
     for name in names:
         (source / name).write_bytes(b"new")
@@ -816,9 +815,7 @@ def test_transfer_hashes_only_selected_exact_destinations(tmp_path, monkeypatch,
     (False, "gz", True),
 ])
 def test_get_files_batches_independent_failures_and_required_digests(tmp_path, matches, compression, best_effort):
-    source, destination = tmp_path / "source", tmp_path / "destination"
-    source.mkdir()
-    destination.mkdir()
+    source, destination = paired_directories(tmp_path, ("source", "destination"))
     for name in ("valid", "verified", "collision"):
         (source / name).write_bytes(b"payload")
     (destination / "collision").write_bytes(b"keep")
@@ -873,9 +870,7 @@ def test_local_staging_failure_is_independent_only_in_best_effort_mode(
         tmp_path, monkeypatch, error_at, best_effort, compression):
     from .transfer_helpers import LoopbackFileTransfer
 
-    source, destination = tmp_path / "source", tmp_path / "destination"
-    source.mkdir()
-    destination.mkdir()
+    source, destination = paired_directories(tmp_path, ("source", "destination"))
     (source / "bad").write_bytes(b"x" * (2 * 1024 * 1024))
     (source / "good").write_text("good")
     if error_at == "mkdir":
