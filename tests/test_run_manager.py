@@ -236,6 +236,7 @@ def test_settles_cancelled_processing_only_after_owner_releases(
     (False, "kkrunner", RunFileState.FINALIZING),
     (True, "direct", RunFileState.FINALIZING),
     (True, "kkrunner", RunFileState.DONE),
+    (False, "psij", RunFileState.WAITING),
 ])
 def test_refresh_needs_native_publication_not_return_code(tmp_path, monkeypatch, tracked, phase, backend):
     from kkrunner.runs.run import Run
@@ -246,15 +247,24 @@ def test_refresh_needs_native_publication_not_return_code(tmp_path, monkeypatch,
         directory=tmp_path, target=client.target, backend=client.backend,
         store=manager.store if tracked else None,
     )
-    if tracked:
-        record = manager.store.save(record)
-    record = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
-    record = record.update_files(file_state=RunFileState.WAITING)
-    record = record.update_native(ExecutionStatus(
-        RunState.FINISHED, output_pending=phase == RunFileState.WAITING,
-    ))
-    if phase == RunFileState.DONE:
-        record = record.update_files(files=capture_output_fixture(record.files), file_state=phase)
+    if backend == "psij":
+        from kkrunner.backends import PsijBackend
+        monkeypatch.setattr(PsijBackend, "submit", staticmethod(
+            lambda request: {"remote_id": "native", "state": "finished", "return_code": None}))
+        run = Run.create(("unused",), directory=tmp_path, backend=PsijBackend)
+        run.submit()
+        record = run.record
+    else:
+        if tracked:
+            record = manager.store.save(record)
+        record = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
+        record = record.update_files(file_state=RunFileState.WAITING)
+        record = record.update_native(ExecutionStatus(
+            RunState.FINISHED, output_pending=phase == RunFileState.WAITING,
+        ))
+        if phase == RunFileState.DONE:
+            record = record.update_files(files=capture_output_fixture(record.files), file_state=phase)
+        run = Run(record=record)
     assert record.file_state == phase
     assert record.return_code is None
 
@@ -265,7 +275,6 @@ def test_refresh_needs_native_publication_not_return_code(tmp_path, monkeypatch,
 
     queries = []
     acknowledged = []
-    run = Run(record=record)
 
     def query(self, operation, identities):
         if operation.method == "acknowledge":
@@ -277,16 +286,19 @@ def test_refresh_needs_native_publication_not_return_code(tmp_path, monkeypatch,
             return True
         assert operation.method == "status"
         queries.append(identities)
+        if backend == "psij":
+            return [{"state": "failed", "return_code": 7, "failure_phase": "execution"}]
         return [{"state": "finished", "return_code": 0}]
 
     monkeypatch.setattr(type(client.target), "call", query)
-    assert run.refresh() == RunState.FINISHED
+    expected = RunState.FAILED if backend == "psij" else RunState.FINISHED
+    assert run.refresh() == expected
     pending = phase == RunFileState.WAITING
     assert queries == ([["native"]] if pending else [])
-    assert run.record.return_code == (0 if pending else None)
+    assert run.record.return_code == (7 if backend == "psij" else 0 if pending else None)
     assert run.file_state == RunFileState.DONE
     assert run.record.files.outputs.captured_at is not None
-    assert run.refresh() == RunState.FINISHED
+    assert run.refresh() == expected
     assert queries == ([["native"]] if pending else [])
     assert acknowledged == (["native"] if backend == "kkrunner" and phase != RunFileState.DONE else [])
     if tracked and backend == "direct":
@@ -296,3 +308,4 @@ def test_refresh_needs_native_publication_not_return_code(tmp_path, monkeypatch,
             for reference in (run.record, run.id):
                 assert not manager.reconcile_acknowledgements(reference)
         assert not acknowledged
+    run.close()

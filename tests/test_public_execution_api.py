@@ -263,36 +263,6 @@ def test_run_requires_explicit_refresh_of_conflicting_reservation(
     else:
         assert operations == ["status"]
 
-def test_untracked_refresh_can_refine_an_exit_without_return_code(tmp_path, monkeypatch):
-    from kkrunner.backends import PsijBackend
-
-    calls = []
-
-    def submit(request):
-        return {"remote_id": "native-job", "state": "finished", "return_code": None}
-
-    def status(remote_ids):
-        assert remote_ids == ["native-job"]
-        calls.extend(remote_ids)
-        return [{"state": "failed", "return_code": 7, "failure_phase": "execution"}]
-
-    monkeypatch.setattr(PsijBackend, "submit", staticmethod(submit))
-    monkeypatch.setattr(PsijBackend, "status", staticmethod(status))
-    run = configured_run(execution_configuration(PsijBackend), 
-        ExecutionSpec.from_declarations((sys.executable, "-c", "pass"),directory=tmp_path),
-    )
-    try:
-        run.submit()
-        assert run.state == kkrunner.RunState.FINISHED
-        assert run.record.return_code is None
-        assert run.refresh() == kkrunner.RunState.FAILED
-        assert run.record.return_code == 7
-        assert run.refresh() == kkrunner.RunState.FAILED
-        assert calls == ["native-job"]
-    finally:
-        run.close()
-
-
 @pytest.mark.parametrize("memory", [False, True])
 def test_untracked_custom_target_needs_no_persistent_representation(tmp_path, memory):
     class CustomTarget(LocalTarget):

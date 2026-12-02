@@ -196,13 +196,13 @@ def test_detached_direct_rejects_descriptorless_stream_before_cleanup(tmp_path, 
 
 
 @pytest.mark.parametrize("operation, detached, store_stdout, store_stderr", [
-    ("run", True, True, True), ("submit", True, True, True),
+    ("run", True, True, True), ("submit", True, True, True), ("exited", True, True, True),
     *(("run", False, out, err) for out in (False, True) for err in (False, True)),
 ])
-def test_direct_accepts_owned_input_streams(tmp_path, operation, detached, store_stdout, store_stderr):
+def test_direct_accepts_owned_input_streams(tmp_path, monkeypatch, operation, detached, store_stdout, store_stderr):
     from contextlib import ExitStack
 
-    if operation == "submit" and not sys.platform.startswith("linux"):
+    if operation in ("submit", "exited") and not sys.platform.startswith("linux"):
         pytest.skip("This test requires a verifiable Linux process identity")
     data = b"input bytes" if detached else b"x" * (256 * 1024)
     source = tmp_path / "input"
@@ -220,10 +220,29 @@ def test_direct_accepts_owned_input_streams(tmp_path, operation, detached, store
         run = configured_run(execution_configuration(DirectBackend), spec, detached=detached)
         if not detached:
             run.add_output_listener(lambda chunk, kind: observed[kind].append(chunk))
-        if operation == "submit":
-            run.submit()
-            assert out.closed and err.closed
-            asyncio.run(asyncio.wait_for(asyncio.to_thread(run.wait), timeout=5))
+        if operation in ("submit", "exited"):
+            children = []
+            if operation == "exited":
+                launch = subprocess.Popen
+
+                def exited_child(*args, **kwargs):
+                    child = launch(*args, **kwargs)
+                    if args and tuple(args[0]) == spec.argv:
+                        children.append(child)
+                        os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+                    return child
+
+                monkeypatch.setattr(subprocess, "Popen", exited_child)
+            try:
+                run.submit()
+                assert out.closed and err.closed
+                if operation == "exited":
+                    assert len(children) == 1 and run.backend_id.startswith("direct:")
+                asyncio.run(asyncio.wait_for(asyncio.to_thread(run.wait), timeout=5))
+            finally:
+                for child in children:
+                    child.wait()
+                run.close()
         else:
             assert run.run().return_code == 0
         assert run.state == RunState.FINISHED
@@ -236,40 +255,11 @@ def test_direct_accepts_owned_input_streams(tmp_path, operation, detached, store
             assert "".join(observed["err"]) == "error\n"
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux process identity")
-def test_detached_direct_accepts_identity_of_already_exited_child(tmp_path, monkeypatch):
-    original = subprocess.Popen
-    children = []
-
-    def launch(*args, **kwargs):
-        child = original(*args, **kwargs)
-        if args and list(args[0]) == [sys.executable, "-c", "pass"]:
-            children.append(child)
-            # Ensure it has exited but leave its PID/start ticks available.
-            os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
-        return child
-
-    monkeypatch.setattr(subprocess, "Popen", launch)
-    run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec.from_declarations((sys.executable, "-c", "pass"),directory=tmp_path),
-        detached=True,
-    )
-    try:
-        run.submit()
-        assert len(children) == 1
-        assert run.backend_id.startswith("direct:")
-        asyncio.run(asyncio.wait_for(asyncio.to_thread(run.wait), timeout=5))
-        assert run.state == RunState.FINISHED
-    finally:
-        for child in children:
-            child.wait()
-        run.close()
-
-
 @pytest.mark.parametrize("operation, queued", [("run", False), ("submit", False), ("run", True)])
 def test_detached_direct_cancel_during_acceptance_preserves_native_outcome(tmp_path, monkeypatch, operation, queued):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
+    from tests.test_cancellation import _join_cancel
 
     if operation == "submit" and sys.platform not in ("linux", "darwin"):
         pytest.skip("Explicit wait requires a verifiable process identity")
@@ -306,20 +296,24 @@ def test_detached_direct_cancel_during_acceptance_preserves_native_outcome(tmp_p
         assert current.state == RunState.CANCELLED
 
     try:
-        with ThreadPoolExecutor(max_workers=2) as pool:
+        with ThreadPoolExecutor(max_workers=3) as pool:
             future = pool.submit(getattr(run, operation), on_submitted=accepted)
-            cancellation = None
+            cancellation = other = None
             try:
                 if queued:
                     assert entered.wait(5)
                     cancellation = pool.submit(run.cancel)
                     assert waiting.wait(5) and not cancellation.done()
+                    other = _join_cancel(pool, run, monkeypatch)
+                    assert not other.done()
             finally:
                 release.set()
             result = future.result(timeout=5)
             if operation == "submit":
                 result = pool.submit(run.wait).result(timeout=5)
             reply = cancellation.result(timeout=5) if queued else requests[0]
+            if other is not None:
+                assert other.result(timeout=5) == reply
         assert len(requests) == len(calls) == 1
         assert requests[0] in (None, reply)
         assert reply.state == run.state == RunState.CANCELLED
