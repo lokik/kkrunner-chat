@@ -130,12 +130,13 @@ def test_remote_execution_stages_declared_inputs_and_streams_result(tmp_path, tr
     assert len(home_queries) == int(root_mode == "default")
 
 
-@pytest.mark.parametrize("policy, required, reverse", [
-    (FileSyncPolicy.ALWAYS, False, False), (FileSyncPolicy.ALWAYS, True, True),
-    (FileSyncPolicy.CHANGED, False, True), (FileSyncPolicy.MISSING, True, False),
-    (FileSyncPolicy.NEVER, False, False),
+@pytest.mark.parametrize("policy, required, reverse, missing_pattern", [
+    (FileSyncPolicy.ALWAYS, False, False, False), (FileSyncPolicy.ALWAYS, True, True, False),
+    (FileSyncPolicy.ALWAYS, False, False, True),
+    (FileSyncPolicy.CHANGED, False, True, False), (FileSyncPolicy.MISSING, True, False, False),
+    (FileSyncPolicy.NEVER, False, False, False),
 ])
-def test_remote_input_tree_policies(tmp_path, policy, required, reverse, transfer_log, monkeypatch):
+def test_remote_input_tree_policies(tmp_path, policy, required, reverse, missing_pattern, transfer_log, monkeypatch):
     from kkrunner.files.queries import file_digest
 
     local, remote = paired_directories(tmp_path)
@@ -160,15 +161,26 @@ def test_remote_input_tree_policies(tmp_path, policy, required, reverse, transfe
     declarations = (FileSpec("tree", kind="directory"), "tree/data", "literal",
                     FileSpec("new-literal", optional=policy == FileSyncPolicy.NEVER),
                     FileSpec("tree/obsolete", optional=not required, write=True))
+    if missing_pattern:
+        (local / "alias").symlink_to(local, target_is_directory=True)
+        declarations += ("tree/*", FileSpec("missing-*.dat", kind="pattern", optional=True), "alias/missing-*.dat")
     spec = ExecutionSpec.from_declarations(("unused",), directory=local,
         input_files=declarations[::-1] if reverse else declarations,
         **_launch(local, remote, input_files=policy))
-    _, session = mapped_file_session(_executor(), spec)
-    if required and policy == FileSyncPolicy.ALWAYS:
-        with pytest.raises(FileNotFoundError, match="Local input file does not exist: .*tree/obsolete"):
-            file_session_module.prepare_submission(session.record, spec=spec, sync=False)
+    if policy == FileSyncPolicy.ALWAYS and (required or missing_pattern):
+        from kkrunner import RunFileState
+        run = configured_run(_executor(), spec, tracked=False)
+        with pytest.raises(FileNotFoundError, match="input pattern did not match" if missing_pattern else
+                           "Local input file does not exist: .*tree/obsolete") as caught:
+            (run.run if missing_pattern else run.submit)()
         assert not transfer_log.uploads
+        assert (run.state, run.file_state) == (RunState.NEW, RunFileState.FAILED)
+        assert run.record.file_failure_phase == FailurePhase.PREPROCESSING
+        assert run.backend_id is None and run.exception is caught.value
+        assert run.record.execution.directory.remote == str(remote)
+        assert run.record.files.mapping == FileMapping(local, remote)
         return
+    _, session = mapped_file_session(_executor(), spec)
     _, files = file_session_module.prepare_submission(session.record, spec=spec, sync=False)
     members = {entry.remote_path: entry for entry in files.inputs}
     assert not members[str(remote / "tree")].optional

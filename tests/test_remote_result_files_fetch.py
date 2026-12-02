@@ -103,7 +103,7 @@ def _freeze_historical_outputs(record):
 
 
 @pytest.mark.parametrize("wildcard, explicit_remote", [(False, True), (True, False)])
-def test_fetch_rejects_local_symlink_escape(tmp_path, wildcard, explicit_remote):
+def test_fetch_rejects_local_symlink_escape(tmp_path, monkeypatch, wildcard, explicit_remote):
     local, remote, outside = (tmp_path / name for name in ("local", "remote", "outside"))
     local.mkdir()
     (remote / "alias").mkdir(parents=True)
@@ -126,6 +126,21 @@ def test_fetch_rejects_local_symlink_escape(tmp_path, wildcard, explicit_remote)
     if explicit_remote:
         transfers, errors = plan_result_downloads(mapping, [(FileEntry(final, recorded), False)], overwrite=True)
         assert not errors and transfers[str(final)][0] == recorded
+
+        from kkrunner.runs.files import retrieve_result_files
+        entries = (FileEntry(local / "first", remote / "first"),
+                   FileEntry(local / "second", outside / "second"))
+        record = RunRecord.new(directory=local, remote_directory=remote, target=SshTarget("loopback"),
+            files=FileManifest(outputs=OutputFiles(declarations=entries), mapping=mapping))
+        record = replace(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
+                         execution=record.execution.submitted("historical"))
+
+        def unexpected(*args, **kwargs):
+            pytest.fail("All paths must be validated before reservation or transfer")
+        monkeypatch.setattr(file_transport, "get_files", unexpected)
+        with pytest.raises(ValueError, match="outside source root"):
+            retrieve_result_files(record, reserve=unexpected)
+        assert not (local / "first").exists() and not (local / "second").exists()
 
     # The parent entry is outside even when the final symlink points back in.
     (local / "inside").write_text("inside")
@@ -571,24 +586,6 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
         assert list(local.iterdir()) == [tree]
     else:
         assert not tuple(local.iterdir())
-
-
-def test_historical_restore_validates_every_path_before_reserving(tmp_path, monkeypatch):
-    from kkrunner.runs.files import retrieve_result_files
-
-    local, remote = paired_directories(tmp_path)
-    entries = (FileEntry(local / "first", remote / "first"),
-               FileEntry(local / "second", tmp_path / "outside" / "second"))
-    record = RunRecord.new(directory=local, remote_directory=remote, target=SshTarget("loopback"),
-        files=FileManifest(outputs=OutputFiles(declarations=entries), mapping=FileMapping(local, remote)))
-    record = replace(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
-                     execution=record.execution.submitted("historical"))
-    def unexpected(*args, **kwargs):
-        pytest.fail("All paths must be validated before reservation or transfer")
-    monkeypatch.setattr(file_transport, "get_files", unexpected)
-    with pytest.raises(ValueError, match="outside source root"):
-        retrieve_result_files(record, reserve=unexpected)
-    assert not list(local.iterdir())
 
 
 @pytest.mark.parametrize("history", ["captured", "uncaptured", "failed_discovery", "input_only", "unresolved"])
