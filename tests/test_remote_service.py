@@ -272,8 +272,11 @@ def test_supervisor_stdin_ownership_and_close_failure_preserve_terminal_receipt(
     assert not Path(process_operations.decode_supervised_handle(saved["remote_id"])["socket_path"]).exists()
 
 
-@pytest.mark.parametrize("failure_point", ("socketpair", "popen", "json"))
-def test_remote_submit_ipc_setup_failure_closes_every_fd(tmp_path, monkeypatch, failure_point):
+@pytest.mark.parametrize("failure_point, key", [
+    ("socketpair", "never-launched"), ("popen", "never-launched"), ("json", "never-launched"),
+    ("attached", "never-launched"), *(("key", key) for key in ("", 42, "run\x00key")),
+])
+def test_remote_submission_failure_does_not_leave_a_worker_or_receipt(tmp_path, monkeypatch, failure_point, key):
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
     created = []
     real_pair = socket.socketpair
@@ -297,23 +300,20 @@ def test_remote_submit_ipc_setup_failure_closes_every_fd(tmp_path, monkeypatch, 
     monkeypatch.setattr(process_operations.subprocess, "Popen", fail_popen)
     if failure_point == "json":
         monkeypatch.setattr(process_operations, "json", SimpleNamespace(dumps=fail_json))
-    with pytest.raises(TypeError if failure_point == "json" else SubmissionNotStarted):
+    output = tmp_path / "existing.out"
+    output.touch()
+    error = {"attached": "requires an initial observer", "key": "Invalid submission key"}.get(failure_point)
+    with pytest.raises(TypeError if failure_point == "json" else SubmissionNotStarted, match=error):
         process_operations.SupervisedBackend.submit({"argv": (sys.executable,), "directory": str(tmp_path),
-            "detached": True, "submission_key": "never-launched"})
+            "detached": failure_point != "attached", "submission_key": key,
+            "output_declarations": [[str(output), "file"]]})
+    if error is not None:
+        assert output.exists()
     assert process_operations.SupervisedBackend.recover("never-launched", {}) is None
-    assert len(created) == (0 if failure_point == "socketpair" else 2)
+    assert len(created) == (2 if failure_point in ("popen", "json") else 0)
     for fd in created:
         with pytest.raises(OSError):
             os.fstat(fd)
-
-
-def test_standalone_supervisor_submit_rejects_attached_without_observer(tmp_path):
-    with pytest.raises(SubmissionNotStarted, match="requires an initial observer"):
-        process_operations.SupervisedBackend.submit({
-            "argv": [sys.executable, "-c", "raise AssertionError('must not launch')"],
-            "directory": str(tmp_path),
-            "detached": False,
-        })
 
 
 @pytest.mark.parametrize("receipt", ["old-handle", "kkrunner:invalid", "psij:payload"])

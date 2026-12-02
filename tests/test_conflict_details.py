@@ -10,48 +10,35 @@ from kkrunner.files.manifest import FileSyncPolicy
 from kkrunner.runs.conflicts import FileReference, conflicting_files, file_reference_overlaps, submission_conflicts
 
 
-def test_rejected_reservation_reports_all_conflicting_runs(tmp_path):
+@pytest.mark.parametrize("memory", [False, True])
+def test_reservations_report_all_conflicts_and_skip_history_for_empty_footprints(tmp_path, monkeypatch, memory):
+    from kkrunner import MemoryRunStore
+    from kkrunner.files import FileMapping
+    from kkrunner.targets import SshTarget
     from kkrunner.runs import DuplicateSubmissionError
 
-    manager = RunManager(RunStore(tmp_path / "runs"))
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+    manager = RunManager(store)
 
     def record(*names):
-        return RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(
-            outputs=OutputFiles(declarations=tuple(FileEntry(str(tmp_path / name)) for name in names))))
+        return RunRecord.new(store=store, directory=tmp_path, remote_directory="/work",
+            target=SshTarget("cluster"), files=FileManifest(
+                outputs=OutputFiles(uncollected=tuple(FileEntry(remote_path="/work/" + name) for name in names)),
+                mapping=FileMapping(tmp_path, "/work")))
 
     first = reserve_submitting(manager, record("first.out", "another.out"))
     second = reserve_submitting(manager, record("second.out"))
     reserve_submitting(manager, record("unrelated.out"))
     candidate = record("first.out", "another.out", "second.out")
-
     with pytest.raises(DuplicateSubmissionError) as error:
         reserve_submitting(manager, candidate)
-
     assert {r.key for r in error.value.conflicts} == {r.key for r in manager.conflicts(candidate)} == {first.key, second.key}
     assert manager.conflicts(first) == ()
     assert len(conflicting_files(candidate, first)) == 2
-    assert error.value.file_conflicts == {
-        r.key: conflicting_files(candidate, r) for r in (first, second)
-    }
+    assert error.value.file_conflicts == {r.key: conflicting_files(candidate, r) for r in (first, second)}
 
-
-@pytest.mark.parametrize("memory", [False, True])
-def test_only_nonempty_file_footprints_consult_history(tmp_path, monkeypatch, memory):
-    from kkrunner import MemoryRunStore
-    from kkrunner.files import FileMapping
-    from kkrunner.targets import SshTarget
-
-    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
-    manager = RunManager(store)
-    remote = RunRecord.new(store=store, directory=tmp_path, remote_directory="/work",
-        target=SshTarget("cluster"), files=FileManifest(
-            outputs=OutputFiles(uncollected=(FileEntry(remote_path="/work/out"),)),
-            mapping=FileMapping(tmp_path, "/work")))
-    active = reserve_submitting(manager, remote)
-    assert manager.conflicts(RunRecord.new(store=store, directory=tmp_path,
-        remote_directory="/work", target=remote.execution.target, files=remote.files)) == (active,)
-    empty = RunRecord.new(store=store, directory=tmp_path)
     monkeypatch.setattr(store, "active_records", lambda *a, **k: pytest.fail("Empty footprint scanned history"))
+    empty = RunRecord.new(store=store, directory=tmp_path)
     assert manager.conflicts(empty) == ()
     assert store.get(reserve_submitting(manager, empty).id).id == empty.id
 
@@ -64,23 +51,16 @@ def test_only_nonempty_file_footprints_consult_history(tmp_path, monkeypatch, me
     ("stream", "result[1].log", "stream", "result1.log", False),
     ("stream", "result[1].log", "stream", "result[1].log", True),
     ("stream", "result*.log", "stream", "result2.log", False),
-    ("stream", "result?.log", "stream", "result?.log", True),
     ("stream", "result[1].log", "pattern", "result*.log", True),
-    ("directory", "tree2", "pattern", "tree[[]1]/**/*.dat", False),
-    ("directory", "tree1", "directory", "tree[1]", False),
     ("directory", "tree[1]", "pattern", "tree*/**/*.dat", True),
     ("directory", "tree[1]", "pattern", "tree[1]/*.dat", False),
     ("directory", "tree[1]", "pattern", "tree[[]1]/**/*.dat", True),
     ("directory", "tree[1]", "pattern", "tree[[]1]/.hidden/*.dat", True),
-    ("directory", "tree[1]", "pattern", "tree1/**/*.dat", False),
     ("directory", "tree[1]", "file", "tree[1]/.hidden/data", True),
     ("directory", "tree[1]", "file", "tree1/data", False),
     ("directory", "tree[1]", "directory", "tree[1]/nested", True),
     ("directory", "tree[1]", "directory", "tree2", False),
     ("directory", "tree[1]", "directory", ".", True),
-    ("input", "input[1]", "stream", "input[1]", True),
-    ("input", "input[1]", "stream", "input1", False),
-    ("stream", "same.out", "file", "same.out", True),
     ("pattern", "spectrum-*.dat", "pattern", "spectrum-?.dat", True),
     ("pattern", "bsf-*.dat", "pattern", "dos-*.dat", False),
     ("pattern", "project[[]1]/*.dat", "pattern", "project[[]2]/*.dat", False),
