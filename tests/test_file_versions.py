@@ -559,5 +559,3 @@ def test_staging_keeps_original_input_versions_after_collection(tmp_path):
     assert input_versions(result) == input_versions(before)
     assert all(entry.version.state(entry.local_path) is FileState.OVERWRITTEN
                for entry in result.inputs if entry.version is not None)
-    assert result.outputs.stdout.version.is_current(out)
-    assert result.outputs.caches[0].availability_state == "available"

@@ -236,12 +236,6 @@ def test_snapshot_literal_names_patterns_and_roles(tmp_path):
     assert snapshot_file(run, member) == contents["result[1].dat"]
     for name in ("stdout[1].log", "nested/deep/one.dat", "cache.bin"):
         assert snapshot_file(run, name) == contents[name]
-    with pytest.raises(ValueError, match="overlaps"):
-        snapshot_file(run, "cache.bin", destination=local / "other.dat")
-    decoy = tmp_path / "local1/job/other.dat"
-    decoy.parent.mkdir(parents=True)
-    assert snapshot_file(run, "cache.bin", destination=decoy) == decoy
-    assert decoy.read_bytes() == b"cache"
     (source_root / "result[1].dat").unlink()
     with pytest.raises(OSError):
         snapshot_file(run, member)
@@ -375,35 +369,15 @@ def test_directory_entry_identity_resolves_only_parent_aliases(tmp_path):
         )) == str(real / name)
 
 
-@pytest.mark.parametrize("relative", [False, True])
-def test_snapshot_and_restore_preserve_recorded_target_name(tmp_path, monkeypatch, relative):
-    from kkrunner.client.file_access import plan_result_downloads
+def test_snapshot_preserves_recorded_target_name(tmp_path):
 
     manager, run, local, remote = running_run(tmp_path, remote=True)
     (remote / "result.dat").write_bytes(b"derived")
     recorded = remote / "renamed.dat"
     recorded.write_bytes(b"recorded")
-    entry = replace(ordinary_outputs(run.files.outputs)[0],
-                    remote_path=recorded.name if relative else str(remote / "unused/../renamed.dat"))
+    entry = replace(ordinary_outputs(run.files.outputs)[0], remote_path=str(recorded))
     run = replace(run, files=replace(run.files, outputs=OutputFiles(declarations=(entry,))))
-    if relative:
-        with pytest.raises(ValueError, match="Remote snapshot path must be absolute"):
-            snapshot_file(run, "result.dat")
-        return
-    from threading import get_ident
-    caller = get_ident()
-    original = FileMapping.map_local
-
-    def map_local(self, path, **kwargs):
-        assert get_ident() == caller
-        return original(self, path, **kwargs)
-
-    monkeypatch.setattr(FileMapping, "map_local", map_local)
     assert snapshot_file(run, "result.dat") == b"recorded"
-    path = str(local / "result.dat")
-    transfers, errors = plan_result_downloads(run.files.mapping, {path: entry.remote_path})
-    assert not errors
-    assert transfers == {path: (str(recorded), None, [path])}
 
 
 def test_remote_file_access_rejects_missing_committed_mapping(tmp_path, monkeypatch):

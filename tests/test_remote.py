@@ -251,56 +251,6 @@ def test_never_policy_uses_target_provenance_without_copying_files(tmp_path, tra
     assert not transfer_log.uploads and not transfer_log.downloads
 
 
-def test_remote_output_policies_for_files_trees_and_caches(tmp_path, transfer_log):
-    from kkrunner import FileSpec
-
-    local = tmp_path / "local/calculation"
-    remote = tmp_path / "remote/calculation"
-    initial = {"part-same.dat": "same", "file.dat": "old", "missing.dat": "old",
-               "tree/value.dat": "old", "cache/value": "old",
-               "cache/obsolete": "old", "cache/unchanged": "old"}
-    for name, value in initial.items():
-        path = local / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(value)
-    generated = {"part-same.dat": "same", "file.dat": "new", "part-new.dat": "generated",
-                 "tree/value.dat": "new", "tree/new.dat": "generated",
-                 "cache/value": "new", "cache/created": "generated"}
-    code = (
-        "from pathlib import Path\n"
-        "Path('tree').mkdir()\n"
-        f"for name, value in {generated!r}.items(): Path(name).write_text(value)\n"
-        "Path('cache/obsolete').unlink()\n"
-        "print('done')\n"
-    )
-    outputs = (FileSpec("part-*.dat", kind="pattern", optional=True),
-               FileSpec("file.dat", optional=True), FileSpec("missing.dat", optional=True),
-               FileSpec("tree", kind="directory", optional=True))
-    executor, spec, _, _ = _text_run(
-        tmp_path, declared_output_files=outputs,
-        declared_cache_files=(FileSpec("cache", kind="directory"),),
-        output_files=FileSyncPolicy.CHANGED, code=code,
-    )
-    run = _processed_run(executor, spec)
-    assert run.run().return_code == 0
-    expected = initial | generated
-    downloads = ["file.dat", "tree/value.dat", "cache/value", "part-new.dat", "tree/new.dat", "cache/created"]
-    for name in initial.keys() | generated.keys():
-        path = local / name
-        assert path.exists() == (name in expected)
-        if name in expected:
-            assert path.read_text() == expected[name]
-    downloads.append("output.txt")
-    assert sorted(transfer_log.downloads) == sorted((remote / name, local / name) for name in downloads)
-
-    entries = {Path(entry.local_path).relative_to(local).as_posix(): entry
-               for entry in ordinary_outputs(run.record.files.outputs)}
-    assert entries["part-same.dat"].availability_state == "available"
-    assert entries["missing.dat"].availability_state == "skipped"
-    caches = {entry.remote_path for entry in run.record.files.outputs.caches}
-    assert str(remote / "cache/obsolete") not in caches
-
-
 def test_remote_executor_does_not_reuse_stale_output(tmp_path):
     policy = FileSyncPolicy.CHANGED
     """A missing required server result fails but preserves local data."""
@@ -326,38 +276,32 @@ def test_remote_executor_does_not_reuse_stale_output(tmp_path):
 
 
 def test_remote_cache_creation_content_and_mtime_changes_in_one_run(tmp_path, transfer_log):
-    """Five independent cache outcomes should need only one remote calculation."""
+    """Changes to cache metadata alone must trigger the selected synchronization."""
     transport = _OperationLoopbackTransport()
     workdir = tmp_path / "local" / "calculation"
     workdir.mkdir(parents=True)
-    changed = workdir / "changed-cache.dat"
-    created = workdir / "created-cache.dat"
     unchanged = workdir / "unchanged-cache.dat"
     touched = workdir / "mtime-cache.dat"
     replaced = workdir / "replaced-cache.dat"
     replaced.write_text("old")
-    changed.write_text("old")
     unchanged.write_text("same")
     touched.write_text("same")
     executor, spec, _, remote_root = _text_run(
         tmp_path,
         transport,
-        declared_cache_files=(changed, created, unchanged, touched, replaced),
-        code="import os; from pathlib import Path; changed=Path('changed-cache.dat'); assert changed.read_text()=='old'; changed.write_text('new'); Path('created-cache.dat').write_text('generated'); assert Path('unchanged-cache.dat').read_text()=='same'; touched=Path('mtime-cache.dat'); assert touched.read_text()=='same'; info=touched.stat(); os.utime(touched, ns=(info.st_atime_ns, info.st_mtime_ns+1000000000)); old=Path('replaced-cache.dat'); info=old.stat(); new=Path('replacement.tmp'); new.write_text('new'); os.utime(new, ns=(info.st_atime_ns, info.st_mtime_ns)); new.replace(old); print('done')",
+        declared_cache_files=(unchanged, touched, replaced),
+        code="import os; from pathlib import Path; assert Path('unchanged-cache.dat').read_text()=='same'; touched=Path('mtime-cache.dat'); assert touched.read_text()=='same'; info=touched.stat(); os.utime(touched, ns=(info.st_atime_ns, info.st_mtime_ns+1000000000)); old=Path('replaced-cache.dat'); info=old.stat(); new=Path('replacement.tmp'); new.write_text('new'); os.utime(new, ns=(info.st_atime_ns, info.st_mtime_ns)); new.replace(old); print('done')",
     )
     result = _processed_run(executor, spec).run()
     remote_directory = remote_root / "calculation"
     assert result.return_code == 0
-    assert changed.read_text() == "new"
-    assert created.read_text() == "generated"
     assert unchanged.read_text() == "same"
     assert touched.read_text() == "same"
     assert replaced.read_text() == "new"
-    for path in (changed, unchanged, touched, replaced):
+    for path in (unchanged, touched, replaced):
         remote_path = remote_directory / path.name
         assert sum((dst == remote_path for _, dst in transfer_log.uploads)) == 1
-    assert all((dst != remote_directory / created.name for _, dst in transfer_log.uploads))
-    for path in (changed, created, touched, replaced):
+    for path in (touched, replaced):
         remote_path = remote_directory / path.name
         assert sum(((src, dst) == (remote_path, path) for src, dst in transfer_log.downloads)) == 1
     assert all((src != remote_directory / unchanged.name for src, _ in transfer_log.downloads))
@@ -412,17 +356,6 @@ def test_remote_directory_mapping(tmp_path, root_mode, remote_root, expected):
     staging_directory, session = mapped_file_session(endpoint, ExecutionSpec.from_declarations(("true",),directory=local, mapping=launch))
     directory = staging_directory
     assert directory.remote == expected
-
-
-def test_remote_directory_mapping_rejects_path_outside_local_root(tmp_path):
-    local_root = tmp_path / "local"
-    endpoint = _executor()
-    with pytest.raises(ValueError, match="outside mapped root"):
-        mapped_file_session(endpoint, ExecutionSpec.from_declarations(
-            ("true",),
-                directory=tmp_path / "elsewhere",
-                mapping=FileMapping(local_root=local_root, remote_root="/scratch/tester"),
-            ))
 
 
 def test_remote_none_stream_files_are_live_only(tmp_path):

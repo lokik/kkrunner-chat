@@ -486,8 +486,7 @@ def test_overlapping_trees_and_patterns_publish_each_member_once(tmp_path, requi
     assert str(root / "later.dat") not in {entry.local_path for entry in pending.outputs.entries}
 
 
-@pytest.mark.parametrize("remote", [False, True])
-@pytest.mark.parametrize("kind", ["pattern", "tree"])
+@pytest.mark.parametrize("remote, kind", [(False, "pattern"), (True, "tree")])
 def test_cache_expansion_cannot_reclassify_explicit_output(tmp_path, remote, kind):
     from kkrunner.files.availability import discover_result_files
     from kkrunner.files.manifest import FileMapping

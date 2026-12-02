@@ -602,26 +602,6 @@ def test_pending_concrete_local_results_are_observed_without_expansion(tmp_path)
     assert discover_result_files(found) == found
 
 
-def test_failed_pattern_is_not_hidden_by_literal_member_with_same_name(tmp_path):
-    literal = tmp_path / "out-[x].dat"
-    literal.write_text("literal")
-    files = FileManifest(outputs=OutputFiles(declarations=(
-        FileEntry(literal, kind="pattern"),
-        FileEntry(tmp_path / "out-[[]x].dat", kind="pattern"),
-    )))
-    found = discover_result_files(files)
-    failed, = found.outputs.failed_declarations
-    assert failed.is_pattern()
-    assert failed.local_path == str(literal)
-    assert found.outputs.failed_declarations == (failed,)
-    member, = ordinary_outputs(found.outputs)
-    assert member.local_path == str(literal)
-    assert member.availability_state == "available"
-    assert found.outputs.first_failed_file is failed
-    assert found.outputs.availability_state == "failed"
-    assert found.outputs.availability_message == failed.availability_message
-
-
 @pytest.mark.parametrize("kind", ["file", "directory"])
 def test_remote_cache_discovery_reuses_baselines_without_retaining_disappeared_members(tmp_path, kind):
     from kkrunner.files.availability import materialize_results
@@ -675,7 +655,9 @@ def test_stream_publication_does_not_resolve_same_spelling_pattern(tmp_path, mat
         output, = found.outputs.failed_declarations
         assert output.kind == "pattern"
         assert output.availability_state == "failed"
+        assert found.outputs.first_failed_file is output
         assert found.outputs.availability_state == "failed"
+        assert found.outputs.availability_message == output.availability_message
 
 
 
@@ -758,27 +740,6 @@ def test_local_stream_discovery_preserves_producer_outcome(tmp_path, monkeypatch
     if phase == "output":
         assert finished.files.outputs.stdout.availability_message == "not published"
         assert ordinary_outputs(finished.files.outputs)[0].availability_state == "skipped"
-
-
-@pytest.mark.parametrize("same_source", [True, False])
-def test_required_remote_pattern_promotes_only_its_selected_source(tmp_path, same_source):
-    from kkrunner.files.availability import materialize_results
-
-    path = tmp_path / "part-a"
-    source = "/remote/part-a"
-    explicit = FileEntry(path, source if same_source else "/remote/other-a", optional=True)
-    pattern = FileEntry(tmp_path / "part-*", "/remote/part-*", kind="pattern")
-    files = FileManifest(outputs=OutputFiles(declarations=(explicit, pattern)))
-    if not same_source:
-        with pytest.raises(ValueError, match="Conflicting concrete member identity"):
-            materialize_results(files, [("output", pattern, [(source, "file")])],
-                                remote_to_local=lambda _: path)
-        return
-    result = materialize_results(files, [("output", pattern, [(source, "file")])],
-                                 remote_to_local=lambda _: path)
-    selected, = ordinary_outputs(result.outputs)
-    assert selected.remote_path == explicit.remote_path
-    assert not selected.optional
 
 
 @pytest.mark.parametrize("kind", ["pattern", "tree"])

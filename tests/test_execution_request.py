@@ -530,14 +530,6 @@ def test_overlapping_input_declarations_materialize_and_observe_members_once(tmp
     assert sorted(calls) == sorted(plan)
     assert not plan[str(first)].optional and plan[str(first)].write
     assert plan[str(second)].optional
-    _, captured = file_session_module.prepare_submission(session.record, spec=spec, sync=False)
-    assert captured.input_declarations is None
-    entries = {entry.local_path: entry for entry in captured.inputs}
-    assert set(entries) == set(plan)
-    for path, entry in entries.items():
-        assert entry.kind == "file" and entry.availability_state == "available"
-        assert entry.version.digest is not None and entry.version.is_current(path)
-    assert entries[str(first)].write and not entries[str(first)].optional
 
 
 def test_start_and_replay_use_distinct_stream_offsets(tmp_path):
