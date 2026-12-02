@@ -6,7 +6,7 @@ import json
 import os
 import posixpath
 import re
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import date, datetime, timezone
 from uuid import uuid4
@@ -36,8 +36,10 @@ class ActiveRunDeletionError(RuntimeError):
 class CorruptRunRecord(RuntimeError):
     """A persisted run record cannot be decoded or validated."""
 
-    def __init__(self, path, message):
+    def __init__(self, path, message, *, store=None):
+        self.store = store
         self.path = Path(path)
+        self.key = ("corrupt-record", self.path)
         super().__init__(f"Corrupt run record {self.path}: {message}")
 
 
@@ -542,7 +544,7 @@ class RunStore:
         if source == destination:
             return
         if destination.exists():
-            raise CorruptRunRecord(destination, "duplicate run identity across date shards")
+            raise CorruptRunRecord(destination, "duplicate run identity across date shards", store=self)
         durable_mkdir(destination.parent)
         durable_replace(source, destination)
 
@@ -557,7 +559,7 @@ class RunStore:
         historical = self.directory / validate_run_id(run_id) / filename
         if active.is_file():
             if historical.is_file():
-                raise CorruptRunRecord(active, "duplicate run identity in active and dated history")
+                raise CorruptRunRecord(active, "duplicate run identity in active and dated history", store=self)
             return active
         if historical.is_file():
             return historical
@@ -588,7 +590,7 @@ class RunStore:
         except CorruptRunRecord:
             raise
         except (json.JSONDecodeError, UnicodeDecodeError, TypeError, ValueError, KeyError) as exc:
-            raise CorruptRunRecord(path, str(exc)) from exc
+            raise CorruptRunRecord(path, str(exc), store=self) from exc
 
     def _write_unlocked(self, record, *, data, previous_path=None):
         destination = self._path(record)
@@ -614,6 +616,7 @@ class RunStore:
                     raise CorruptRunRecord(
                         self.directory, "Unsupported unmarked run store; finish or recover existing "
                         "runs with their original KKRunner version and archive the old store",
+                        store=self,
                     )
                 durable_write_text(self._layout_marker, "1\n")
             yield
@@ -666,7 +669,8 @@ class RunStore:
     def forget(self, run, *, force=False):
         """Forget persisted metadata, never the running process or result files.
 
-        Active or unknown jobs require force=True. Updates never recreate missing records.
+        Force permits removal of active history, including an explicitly
+        selected unreadable active file. Updates never recreate missing records.
         """
         with self.submission_lock():
             return self.forget_under_submission_lock(run, force=force)
@@ -679,6 +683,20 @@ class RunStore:
         """
         if type(force) is not bool:
             raise TypeError("force must be a bool")
+        if isinstance(run, CorruptRunRecord):
+            if not force:
+                raise ValueError("Discarding corrupt history requires force=True")
+            # The user selected this exact active history file, not a decoded run.
+            path = run.path
+            if path.parent != self._active_directory or path.suffix != ".json" or path.parent.is_symlink():
+                raise ValueError("Not an active history file in this store")
+            try:
+                lock = FileLock(self._run_lock_path(path.stem))
+            except ValueError:
+                lock = nullcontext()  # No run can own an invalid ID.
+            with lock:
+                durable_unlink(path)
+            return path
         run_id = run if isinstance(run, str) else run.id
         with self._locked_record(run_id) as (path, record):
             validate_forget(record, run, force=force)
@@ -724,9 +742,8 @@ class RunStore:
         """List run history.
 
         Strict by default: an invalid record raises CorruptRunRecord. History
-        viewers may supply on_error(exception) to report and skip individual
-        unreadable records while preserving their files unchanged. Safety-
-        critical consumers (e.g. submission conflict checks) stay strict.
+        viewers may supply on_error(exception) to report unreadable records
+        without changing their files. Reservation checks report them as blockers.
         """
         if limit is not None and limit < 0:
             raise ValueError("limit must be non-negative")

@@ -63,6 +63,19 @@ def test_history_can_report_and_skip_a_corrupt_record(tmp_path):
     manager.refresh(on_error=errors.append)
     assert store.get(good.id).id == good.id
     assert [error.path for error in errors] == [path]
+    from kkrunner.files import FileManifest
+    from kkrunner.runs import DuplicateSubmissionError
+    proposed = RunRecord.new(directory=tmp_path, files=FileManifest.from_declarations(
+        directory=tmp_path, output_file="new.out"))
+    blocker, = manager.conflicts(proposed)
+    assert blocker.key == errors[0].key and blocker.store is store
+    with pytest.raises(ValueError, match="force=True"):
+        manager.forget(blocker)
+    with pytest.raises(DuplicateSubmissionError) as caught:
+        manager.reserve(proposed)
+    assert caught.value.conflicts[0].key == blocker.key
+    assert manager.forget(blocker, force=True) == path
+    assert manager.reserve(proposed).id == proposed.id
 
 
 @pytest.mark.parametrize("newest", [False, True])

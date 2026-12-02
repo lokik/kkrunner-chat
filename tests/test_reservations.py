@@ -240,3 +240,14 @@ def test_reservation_is_atomic_and_never_refreshes_history(tmp_path, monkeypatch
     submitted = reserved.begin_submission()
     assert store.get(record.id) == submitted
     assert (submitted.state, submitted.file_state) == (RunState.SUBMITTING, RunFileState.WAITING)
+
+
+def test_force_forget_temporary_reservation_while_scope_is_alive(tmp_path):
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    entry = FileEntry(tmp_path / "same.out")
+    proposed = RunRecord.new(directory=tmp_path,
+                             files=FileManifest.from_declarations(output_file=entry.local_path))
+    with manager.file_mutation((entry,)):
+        reservation, = manager.conflicts(proposed)
+        assert manager.forget(reservation, force=True) == reservation
+        assert manager.reserve(proposed).id == proposed.id
