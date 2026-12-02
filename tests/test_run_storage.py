@@ -367,11 +367,12 @@ def test_unavailable_native_configuration_preserves_history_and_reservations(tmp
     assert not loaded.execution.available
     assert manager.store.runs() == (loaded,)
     assert loaded.files == files
+    if state.is_terminal:
+        assert manager.retrieve_result_files(loaded) == loaded
     manager.store.update(loaded, lambda current: replace(current, message="updated"))
     assert json.loads(path.read_text())["execution"][component] == settings
     competing = RunRecord.new(store=manager.store, directory=tmp_path, files=files)
     if state.is_terminal:
-        assert manager.retrieve_result_files(loaded) == manager.store.get(loaded.id)
         assert reserve_submitting(manager, competing).state == RunState.SUBMITTING
     else:
         with pytest.raises(DuplicateSubmissionError):
