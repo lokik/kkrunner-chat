@@ -361,10 +361,7 @@ def materialize_inputs(manifest, *, remote_target=None, separate=False, observat
 
     for role, entry in declarations:
         syntax = entry.kind
-        required = role == "input" and (
-            not entry.optional or (not entry.is_pattern() and
-                entry.local_path in (manifest.input_path, manifest.stdin_path))
-        )
+        required = role == "input" and not entry.optional
         local_members = local.get(local_request(entry), ())
         remote_members = remote.get((entry.remote_path, syntax), ())
         if syntax in ("file", "directory"):

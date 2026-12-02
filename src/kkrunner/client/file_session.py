@@ -204,7 +204,7 @@ def _stage_inputs(endpoint, manifest, plan, input_targets, *, sync, digest_input
     else:
         # The named main input is also part of the immediate ExecutionOutcome.
         # None marks a requested digest until staging or observation supplies it.
-        primary = manifest.input
+        primary = None if digest_inputs else manifest.input
         digests = dict.fromkeys(
             target for target, entry in plan.items() if target in input_targets
             and entry.kind == "file" and (digest_inputs or (

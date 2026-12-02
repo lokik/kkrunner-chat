@@ -27,8 +27,7 @@ def test_rejected_reservation_reports_all_conflicting_runs(tmp_path):
     with pytest.raises(DuplicateSubmissionError) as error:
         reserve_submitting(manager, candidate)
 
-    assert set(r.key for r in error.value.conflicts) == {first.key, second.key}
-    assert error.value.conflicts == manager.conflicts(candidate) == (first, second)
+    assert {r.key for r in error.value.conflicts} == {r.key for r in manager.conflicts(candidate)} == {first.key, second.key}
     assert manager.conflicts(first) == ()
     assert len(conflicting_files(candidate, first)) == 2
     assert error.value.file_conflicts == {
@@ -53,7 +52,7 @@ def test_only_nonempty_file_footprints_consult_history(tmp_path, monkeypatch, me
         remote_directory="/work", target=remote.execution.target, files=remote.files)) == (active,)
     empty = RunRecord.new(store=store, directory=tmp_path)
     with monkeypatch.context() as patch:
-        patch.setattr(store, "runs", lambda *a, **k: pytest.fail("Empty footprint scanned history"))
+        patch.setattr(store, "active_records", lambda *a, **k: pytest.fail("Empty footprint scanned history"))
         assert manager.conflicts(empty) == ()
         assert store.get(reserve_submitting(manager, empty).id).id == empty.id
         patch.setattr(store, "submission_lock", lambda *a, **k: pytest.fail("Empty operation locked store"))

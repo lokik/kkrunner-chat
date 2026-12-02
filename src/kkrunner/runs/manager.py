@@ -107,16 +107,11 @@ class RunManager:
             for store in stores:
                 locks.enter_context(store.submission_lock())
 
-            temporary_view = None
-
             def temporary():
-                # Acquire once, only after the tracked history scan; keep
-                # the same lock through all checks and publication.
-                nonlocal temporary_view
-                if temporary_view is None:
-                    locks.enter_context(_RESERVATION_LOCK)
-                    temporary_view = _TEMPORARY_RESERVATIONS.values()
-                yield from temporary_view
+                # The single check consumes this after scanning tracked records.
+                # Hold the reservation lock through publication.
+                locks.enter_context(_RESERVATION_LOCK)
+                yield from _TEMPORARY_RESERVATIONS.values()
 
             def check(record):
                 conflicts = tuple(self._conflicts(record, stores, temporary(), all_details=True))
@@ -130,7 +125,7 @@ class RunManager:
         if key[0] is None and self.store is not None:
             key = (self.store.lock_key, key[1])
         unreadable = []
-        records = chain.from_iterable(store.runs(active=True, on_error=unreadable.append) for store in stores)
+        records = chain.from_iterable(store.active_records(on_error=unreadable.append) for store in stores)
         yield from conflicting_runs(
             record, (other for other in chain(records, temporary) if other.key != key),
             all_details=all_details,
@@ -138,7 +133,7 @@ class RunManager:
         yield from ((error, ()) for error in unreadable)
 
     def conflicts(self, record, *, all_details=False):
-        """Inspect observed reservations; a reservation transaction makes the atomic decision."""
+        """Inspect observed reservations in unspecified order, without making an atomic decision."""
         if isinstance(record, RunRecord):
             record.validate_file_namespace()
         stores = self._reservation_stores(record.store if isinstance(record, RunRecord) else None)

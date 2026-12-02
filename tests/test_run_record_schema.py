@@ -142,21 +142,22 @@ def test_empty_output_membership_round_trips_independently_of_publication():
 @pytest.mark.parametrize("field, name", [
     ("local_path", "relative"), ("local_path", "/local/../input"),
     ("remote_path", "~/input"), ("remote_path", "/remote/../input"),
-    ("input_path", "relative"), ("stdin_path", "/local/../input"),
+    ("input_path", "relative"), ("stdin_path", "/local/../input"), ("optional", True),
 ])
-def test_file_decoder_rejects_noncanonical_names(field, name):
+def test_file_decoder_rejects_invalid_names_and_roles(field, name):
     from dataclasses import asdict
 
     data = asdict(FileManifest(input_declarations=(FileEntry("/local/input", "/remote/input"),),
                                input_path="/local/input", stdin_path="/local/input"))
-    if field in ("local_path", "remote_path"):
+    if field in ("local_path", "remote_path", "optional"):
         data["input_declarations"][0][field] = name
     else:
         data[field] = name
         with pytest.raises(ValueError, match="literal input declaration"):
             FileManifest.from_dict(data)
         data["input_declarations"] = None
-    with pytest.raises(ValueError, match="canonical absolute pathname"):
+    error = "required literal input declaration" if field == "optional" else "canonical absolute pathname"
+    with pytest.raises(ValueError, match=error):
         FileManifest.from_dict(data)
 
 
@@ -245,8 +246,6 @@ _MISSING = object()
     (("execution", "submission_key"), "", "submission_key"),
     (("execution", "directory", "local"), "relative", "canonical absolute"),
     (("execution", "directory", "local"), "/work/../case", "canonical absolute"),
-    (("files", "input_path"), "relative", "canonical absolute"),
-    (("files", "stdin_path"), "/work/../input", "canonical absolute"),
     (("files", "input_sync"), "unsupported", "input_sync"),
     (("files", "outputs", "stdout_index"), 1, "Named stream indices"),
     (("files", "outputs", "caches"), {}, "arrays"),

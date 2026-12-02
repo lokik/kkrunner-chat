@@ -131,14 +131,14 @@ def test_scoped_operations_and_independent_reservations_do_not_wait_for_history_
     unrelated = RunRecord.new(store=scoped.store, directory=tmp_path,
         files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(tmp_path / "unrelated"),))))
     scanning, resume = Event(), Event()
-    runs = store.runs
+    records = store.active_records
 
     def slow_scan(*args, **kwargs):
         scanning.set()
         assert resume.wait(10)
-        return runs(*args, **kwargs)
+        return records(*args, **kwargs)
 
-    monkeypatch.setattr(store, "runs", slow_scan)
+    monkeypatch.setattr(store, "active_records", slow_scan)
     with ThreadPoolExecutor(max_workers=2) as pool:
         future = pool.submit(tracked.reserve if operation == "reserve" else tracked.conflicts, candidate)
         try:
@@ -203,7 +203,7 @@ def test_reservation_is_atomic_and_never_refreshes_history(tmp_path, monkeypatch
             def stop_scan(*args, **kwargs):
                 raise KeyboardInterrupt("reservation interrupted")
 
-            interrupted.setattr(store, "runs", stop_scan)
+            interrupted.setattr(store, "active_records", stop_scan)
             with pytest.raises(KeyboardInterrupt, match="reservation interrupted"):
                 manager.reserve(record)
         with pytest.raises(DuplicateSubmissionError) as error:

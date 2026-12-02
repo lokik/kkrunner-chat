@@ -520,9 +520,9 @@ class FileManifest:
             check_paths(fields, "input_path", "stdin_path")
         elif manifest.input_members:
             raise ValueError("Pending inputs require declarations and no materialized members")
-        elif any(path is not None and manifest._named_input(path) is None
+        elif any(path is not None and ((entry := manifest._named_input(path)) is None or entry.optional)
                  for path in (manifest.input_path, manifest.stdin_path)):
-            raise ValueError("Named input paths must select a literal input declaration")
+            raise ValueError("Named input paths must select a required literal input declaration")
         return manifest
 
     @property
