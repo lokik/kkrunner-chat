@@ -152,36 +152,10 @@ def test_stale_replies_cannot_reverse_producer_decision(tmp_path, error):
 
 
 @pytest.mark.parametrize("memory", [False, True])
-def test_restored_availability_timestamps_only_actual_changes(tmp_path, monkeypatch, memory):
+def test_store_preserves_captured_identity_and_timestamps_on_restore(tmp_path, monkeypatch, memory):
     from kkrunner.runs import records
     from kkrunner.runs.files import _update_file_availabilities
 
-    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
-    output = tmp_path / "out"
-    output.write_text("answer")
-    files = capture_output_fixture(FileManifest.from_declarations(directory=tmp_path, output_file=output))
-    record = store.save(RunRecord.new(store=store, directory=tmp_path, files=files))
-    completed = save_snapshot(record, state=RunState.FINISHED, return_code=0, file_state=RunFileState.DONE)
-    timestamp = "2099-01-01T00:00:00+00:00"
-    monkeypatch.setattr(records, "_now", lambda: timestamp)
-    assert _update_file_availabilities(completed, {str(output): ("available", None)}) == completed
-    updates = {str(output): ("failed", "unavailable")}
-    failed = _update_file_availabilities(completed, updates)
-    assert failed.updated_at == timestamp
-    assert failed.files.outputs.stdout.availability_state == "failed"
-    monkeypatch.setattr(records, "_now", lambda: "2099-01-02T00:00:00+00:00")
-    assert _update_file_availabilities(completed, updates) == failed
-    restored = _update_file_availabilities(failed, {str(output): ("available", None)})
-    for current in (failed, restored):
-        assert current.files.outputs.versions_by_path() == completed.files.outputs.versions_by_path()
-        assert (current.state, current.file_state, current.finished_at) == (
-            completed.state, completed.file_state, completed.finished_at)
-    assert restored.files.outputs.stdout.availability_state == "available"
-    assert store.get(record.id) == restored
-
-
-@pytest.mark.parametrize("storage", ["memory", "disk"])
-def test_store_preserves_refreshed_file_fingerprint(tmp_path, storage):
     path = tmp_path / "out"
     path.write_text("unchanged")
     version = FileVersion.capture(path)
@@ -191,7 +165,7 @@ def test_store_preserves_refreshed_file_fingerprint(tmp_path, storage):
     files = FileManifest(outputs=OutputFiles(declarations=(
         FileEntry(path, availability_state="available", version=version),
     ), stdout_index=0))
-    store = MemoryRunStore() if storage == "memory" else RunStore(tmp_path / "runs")
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     record = store.save(RunRecord.new(directory=tmp_path, files=files))
     requested = files.with_outputs(files.outputs.publish_results({str(path): {"version": updated}}))
     refreshed = record.update_files(files=requested)
@@ -201,6 +175,25 @@ def test_store_preserves_refreshed_file_fingerprint(tmp_path, storage):
     late = captured.update_files(files=files)
     assert late.updated_at == captured.updated_at
     assert late.files.outputs.stdout.version.fingerprint == updated.fingerprint
+    completed = save_snapshot(captured, state=RunState.FINISHED, return_code=0, file_state=RunFileState.DONE)
+    timestamp = "2099-01-01T00:00:00+00:00"
+    monkeypatch.setattr(records, "_now", lambda: timestamp)
+    available = {str(path): ("available", None)}
+    unavailable = {str(path): ("failed", "unavailable")}
+    assert _update_file_availabilities(completed, available) == completed
+    failed = _update_file_availabilities(completed, unavailable)
+    assert failed.updated_at == timestamp
+    assert failed.files.outputs.stdout.availability_state == "failed"
+    monkeypatch.setattr(records, "_now", lambda: "2099-01-02T00:00:00+00:00")
+    assert _update_file_availabilities(completed, unavailable) == failed
+    restored = _update_file_availabilities(failed, available)
+    for current in (failed, restored):
+        assert current.files.outputs.versions_by_path() == completed.files.outputs.versions_by_path()
+        assert current.files.outputs.stdout.version.fingerprint == updated.fingerprint
+        assert (current.state, current.file_state, current.finished_at) == (
+            completed.state, completed.file_state, completed.finished_at)
+    assert restored.files.outputs.stdout.availability_state == "available"
+    assert store.get(record.id) == restored
 
 
 @pytest.mark.parametrize("memory", [False, True])
