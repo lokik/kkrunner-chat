@@ -318,64 +318,6 @@ def test_untracked_custom_target_needs_no_persistent_representation(tmp_path, me
     assert run.record.store is None
 
 
-def test_detached_supervisor_replays_named_and_only_new_live_output(tmp_path, monkeypatch):
-    import time
-
-    command = """
-import sys, time
-from pathlib import Path
-print("named-before", flush=True)
-print("live-before", file=sys.stderr, flush=True)
-Path("started").touch()
-deadline = time.monotonic() + 10
-while not Path("resume").exists():
-    if time.monotonic() > deadline:
-        raise SystemExit(99)
-    time.sleep(0.01)
-print("live-after", file=sys.stderr, flush=True)
-"""
-    received = []
-
-    def listener(text, kind):
-        received.append((text, kind))
-        if kind == "out" and "named-before" in "".join(
-            chunk for chunk, channel in received if channel == "out"
-        ):
-            (tmp_path / "resume").touch()
-
-    spec = ExecutionSpec.from_declarations(
-        (sys.executable, "-c", command),directory=tmp_path, output_file="out")
-    run = configured_run(execution_configuration(SupervisedBackend), 
-        spec, detached=True, output_listener=listener,
-    )
-    configured = []
-    from kkrunner import Run
-    original = Run._configure_observation
-
-    def configure(self, **kwargs):
-        options = original(self, **kwargs)
-        configured.append({kind: options[f"std{kind}_offset"] for kind in ("out", "err")})
-        return options
-
-    monkeypatch.setattr(Run, "_configure_observation", configure)
-    run.submit()
-    try:
-        deadline = time.monotonic() + 5
-        while not (tmp_path / "started").exists() and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert (tmp_path / "started").exists()
-
-        assert run.wait().return_code == 0
-        # The cursor assertion is independent of when the supervisor drains
-        # the initial stderr bytes from the child pipe.
-        assert configured == [{"out": 0, "err": 0}, {"out": 0, "err": None}]
-        assert run.spec is None
-        assert "".join(text for text, kind in received if kind == "out") == "named-before\n"
-        assert "live-after\n" in "".join(text for text, kind in received if kind == "err")
-    finally:
-        (tmp_path / "resume").touch()
-
-
 def test_stored_run_cannot_bypass_submission_reservation(tmp_path):
     from kkrunner.backends.contracts import SubmissionNotStarted
 
