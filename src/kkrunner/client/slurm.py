@@ -12,11 +12,11 @@ from contextlib import contextmanager
 from subprocess import SubprocessError
 from time import monotonic
 
-from kkrunner.backends.contracts import decode_delivery, decode_status_batch
+from kkrunner.backends.contracts import decode_status_batch
 from kkrunner.backends.implementations.slurm.backend import SlurmBackend, decode_slurm_handle
 from kkrunner.backends.support.messages import status_query_error
 from kkrunner.execution import ExecutionStatus, RunState
-from kkrunner.support.growing_file_tail import observe_named_files
+from kkrunner.client.backend_execution import follow_output
 from kkrunner.targets.contracts import Operation
 
 
@@ -183,14 +183,8 @@ async def follow_slurm(target, identity, on_output, *, subscription=None, **opti
         delivery = {}
         try:
             if options.get("stdout_path") or options.get("stderr_path"):
-                try:
-                    _, delivery = await target.follow(
-                        Operation.standalone(observe_named_files), False, receive,
-                        subscription=subscription, completion=native, decode=decode_delivery, **options,
-                    )
-                except Exception as exc:
-                    # Output observation is optional; the scheduler still owns completion.
-                    delivery = {"output_error": str(exc) or type(exc).__name__}
+                delivery = await follow_output(target, False, receive, subscription=subscription,
+                                               completion=native, **options)
             status = await native
         except asyncio.CancelledError as exc:
             if native.cancelled() or not native.done() or native.exception() is not None:
@@ -198,5 +192,5 @@ async def follow_slurm(target, identity, on_output, *, subscription=None, **opti
             status = native.result()
             if not status.state.is_terminal:
                 raise
-            delivery = {"output_error": str(exc) or "Output observation interrupted"}
+            delivery.setdefault("output_error", str(exc) or "Output observation interrupted")
         return status, delivery

@@ -602,20 +602,12 @@ class Run:
             facts = execution.target.call(operation, request), None
         return (*confirm_submission(*facts), interrupted)
 
-    def _close_call(self, *, receipt_recorded=False):
-        """Close an owned invocation, preserving native error and caller interruption."""
-        call = self._call
-        if call is None:
-            return None, None
-        facts, error, interrupted = wait_on_client_loop(
-            call.close, cancel_on_interrupt=False,
-        )
+    def _close_call(self):
+        if self._call is None:
+            return None, None, None
+        result = wait_on_client_loop(self._call.close, cancel_on_interrupt=False)
         self._call = None
-        if facts is not None and (not receipt_recorded or facts[0].output_pending is None):
-            record = self.record
-            if record.execution.backend_id is not None and (record.native_observation_pending or record.return_code is None):
-                interrupted = self._record_received(self._record_native, facts[0], before=record, interrupted=interrupted)
-        return error, interrupted
+        return result
 
     def _cancel_native(self, record):
         """Return native status, native error and any deferred caller interruption.
@@ -680,75 +672,87 @@ class Run:
         if interrupted is not None:
             raise interrupted
 
-    def _monitor_native(self, *, follow_options):
-        """Observe pending native facts and deliver subscribed output."""
+    def _complete_native(self, *, follow_options, monitor):
+        """Select the receipt before publication; recover only after retirement."""
         before = self.record
         stop = self._observation_stopped if self._can_stop_observation() else None
 
         async def observe(operation, *args, **kwargs):
             self._observer = asyncio.current_task()
             try:
-                # A concurrent stop either prevents observation or interrupts
-                # the registered task, never the caller's publication.
                 if stop is None or not stop.is_set():
                     return await operation(*args, **kwargs)
             finally:
                 self._observer = None
 
-        known = self._call is None and not before.native_observation_pending
+        call = self._call
+        known = monitor and call is None and not before.native_observation_pending
         reply = (before, {}) if known else None
-        failure = interrupted = None
+        failure = interrupted = close_interrupt = delivery = None
+        queried = before
+        lost = False
         try:
-            if not known and (stop is None or not stop.is_set()):
-                reply, failure, interrupted = wait_on_client_loop(
-                    observe, backend_execution.follow_native, before.execution, self._output_observers.emit_bytes,
-                    subscription=self._output_observers, follow_options=follow_options, call=self._call,
-                )
-        except BaseException as exc:
-            failure = exc
-        if failure is not None:
-            reply = None
-            queried = self.record
-            if isinstance(failure, Exception) and self._call is None and queried.native_status_queryable:
+            if monitor and not known and (stop is None or not stop.is_set()):
                 try:
-                    status, recovered = backend_execution.recover_observation(queried.execution, failure)
-                except Exception:
-                    pass
-                else:
-                    if status.state.is_terminal or status.file_error is not None:
-                        reply = status, {} if recovered else None
-        if reply is not None:
-            status, delivery = reply
-            if not known:
-                publish = self._record_native if status.state.is_terminal or delivery is None else partial(
-                    self._commit_record, RunRecord.observation_lost)
-                interrupted = self._record_received(publish, status, before=queried if failure is not None else before,
-                                                    interrupted=interrupted)
-        if reply is None or delivery is None:
-            # The caller settles its owned invocation before declaring loss.
-            stopped = failure is None or (
-                isinstance(failure, asyncio.CancelledError) and self._observation_stopped.is_set()
-            )
-            return before, failure, interrupted, stopped
-        # The native receipt is already committed before optional delivery.
-        try:
-            backend_execution.complete_output(
-                before.execution.target, delivery, self._output_observers.emit_bytes,
-                state=status.state, failure_phase=status.failure_phase,
-                output_pending=False if known else status.output_pending,
-                subscription=self._output_observers, follow_options=follow_options,
-                lost=isinstance(failure, ObservationUnavailable), replay=interrupted is None,
-                wait=partial(run_on_client_loop_sync, observe),
-            )
-        except asyncio.CancelledError:
-            if stop is None or not stop.is_set():
-                raise
-        if delivery.get("output_error") is not None:
-            _logger.warning("Output delivery failed: %s", delivery["output_error"])
-        if interrupted is not None:
-            raise interrupted
+                    reply, failure, interrupted = wait_on_client_loop(
+                        observe, backend_execution.follow_native, before.execution, self._output_observers.emit_bytes,
+                        subscription=self._output_observers, follow_options=follow_options, call=call,
+                    )
+                except BaseException as exc:
+                    failure = exc
+            if reply is None or call is not None and reply[0].output_pending is None:
+                retired, close_interrupt = self._close_native()
+                queried = self.record
+                if retired is not None and queried.execution.backend_id is not None:
+                    reply = retired
+                    known = not queried.native_observation_pending and queried.return_code is not None
+                elif monitor and reply is None and isinstance(failure, Exception) and queried.native_status_queryable:
+                    try:
+                        reply = backend_execution.recover_observation(queried.execution, failure, observe_status=call is None)
+                    except Exception:
+                        pass
+                    lost = reply is not None and reply[1] is not None
+            if reply is not None:
+                status, delivery = reply
+                if not known:
+                    publish = self._record_native if status.state.is_terminal or delivery is None else partial(
+                        self._commit_record, RunRecord.observation_lost)
+                    interrupted = self._record_received(publish, status, before=queried, interrupted=interrupted)
+                if monitor and delivery is not None:
+                    try:
+                        backend_execution.complete_output(
+                            before.execution.target, delivery, self._output_observers.emit_bytes,
+                            state=status.state, failure_phase=status.failure_phase,
+                            output_pending=False if known else status.output_pending,
+                            subscription=self._output_observers, follow_options=follow_options, lost=lost,
+                            replay=interrupted is close_interrupt is None and (failure is None or isinstance(failure, Exception)),
+                            wait=partial(run_on_client_loop_sync, observe),
+                        )
+                    except asyncio.CancelledError:
+                        if stop is None or not stop.is_set():
+                            raise
+                if delivery and delivery.get("output_error") is not None:
+                    _logger.warning("Output delivery failed: %s", delivery["output_error"])
+            if monitor and delivery is None:
+                stopped = failure is None or isinstance(failure, asyncio.CancelledError) and self._observation_stopped.is_set()
+                if not self.state.is_terminal:
+                    self._commit_record(RunRecord.observation_lost, message="Observation detached" if stopped else str(failure),
+                                        before=before)
+                if isinstance(failure, ObservationUnavailable) and failure.output_error:
+                    _logger.warning("Output delivery failed: %s", failure.output_error)
+                elif self.state.is_terminal and isinstance(failure, Exception):
+                    _logger.warning("Output observation interrupted: %s", failure)
+            if monitor and interrupted is not None:
+                raise interrupted from failure
+            if monitor and failure is not None and not isinstance(failure, Exception) and not (
+                    isinstance(failure, asyncio.CancelledError) and self._observation_stopped.is_set()):
+                raise failure
+        finally:
+            if self._native_scope == "open":
+                _, close_interrupt = self._close_native()
+        return interrupted or close_interrupt
 
-    def _close_native(self, *, receipt_recorded):
+    def _close_native(self):
         with self._control_lock:
             self._native_scope = "closing"
             cancellation = self._cancel_future
@@ -763,10 +767,10 @@ class Run:
                 except KeyboardInterrupt as exc:
                     interrupted = interrupted or exc
         finally:
-            error, close_interrupt = self._close_call(receipt_recorded=receipt_recorded)
+            facts, error, close_interrupt = self._close_call()
             if error is not None:
                 _logger.warning("Backend observation cleanup failed: %s", error)
-        return interrupted or close_interrupt
+        return facts, interrupted or close_interrupt
 
     def _execute_native(self, *, request=None, on_submitted=None, submit_only=False):
         """Own the native lifecycle on the synchronous calling thread."""
@@ -783,30 +787,15 @@ class Run:
             # Register the native scope before its durable submission boundary.
             prelaunch = self._cancel_future if starting else None
             self._native_scope = "open"
-        receipt_recorded = False
         try:
+            monitor = False
             try:
                 if starting:
                     self._launch_native(request, prelaunch, follow_options=follow_options,
                                         submit_only=submit_only, on_submitted=on_submitted)
-                loss = None if submit_only else self._monitor_native(follow_options=follow_options)
-                receipt_recorded = not submit_only and loss is None
+                monitor = not submit_only
             finally:
-                # The scope owns pending cancellation from its registration,
-                # not just from the first invocation of the backend.
-                interrupted = self._close_native(receipt_recorded=receipt_recorded)
-            if loss is not None:
-                before, failure, observation_interrupt, stopped = loss
-                if not self.state.is_terminal:
-                    self._commit_record(RunRecord.observation_lost,
-                                        message="Observation detached" if stopped else str(failure), before=before)
-                elif isinstance(failure, Exception):
-                    _logger.warning("Output observation interrupted: %s", failure)
-                if observation_interrupt is not None:
-                    raise observation_interrupt from failure
-                if not stopped and not isinstance(failure, Exception):
-                    raise failure
-            # A cleanup interruption must not hide an earlier primary error.
+                interrupted = self._complete_native(follow_options=follow_options, monitor=monitor)
             if interrupted is not None:
                 raise interrupted
         finally:

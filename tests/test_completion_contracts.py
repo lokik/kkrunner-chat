@@ -430,9 +430,9 @@ def test_submission_failure_preserves_acceptance_uncertainty(
 
     submit = Mock(side_effect=failure)
 
-    def close_binding(*, receipt_recorded=False):
+    def close_binding():
         closed.append("binding")
-        return None, KeyboardInterrupt("binding cleanup interrupted") if cleanup == "binding" else None
+        return None, None, KeyboardInterrupt("binding cleanup interrupted") if cleanup == "binding" else None
 
     monkeypatch.setattr(run, "_submit_native", submit)
     monkeypatch.setattr(run, "_close_call", close_binding)

@@ -107,8 +107,8 @@ assert not any(name == "kkrunner" or name.startswith("kkrunner.") for name in sy
     subprocess.run([sys.executable, "-c", code], check=True, capture_output=True, text=True)
 
 
-@pytest.mark.parametrize("from_start", [False, True])
-def test_explicit_ssh_follow_delivers_named_output(monkeypatch, capsys, from_start):
+@pytest.mark.parametrize("from_start, error", [(False, None), (True, None), (True, "receiver failed"), (False, "lost")])
+def test_explicit_ssh_follow_delivers_named_output(monkeypatch, capsys, from_start, error):
     from kkrunner import RunState
     from kkrunner.execution import ExecutionStatus
     from kkrunner_cli.client import main
@@ -129,16 +129,28 @@ def test_explicit_ssh_follow_delivers_named_output(monkeypatch, capsys, from_sta
                 "stdout_offset": offset, "stderr_offset": None, "subscription": None,
             }
             receive(b"output\n", "out", offset=offset if offset is not None else 10)
-            return ExecutionStatus(RunState.FINISHED, return_code=0), {"output_drained": True}
+            if error == "lost":
+                from kkrunner.backends.contracts import ObservationUnavailable
+                failure = ObservationUnavailable("disconnected")
+                failure.output_error = "receiver failed"
+                raise failure
+            return ExecutionStatus(RunState.FINISHED, 0), {"output_error": error} if error else {"output_drained": True}
 
     monkeypatch.setattr(targets, "SshTarget", FakeTarget)
     args = ["--host", "example", "--ssh-option=-p", "--ssh-option=2222", "follow",
             "--remote-id", handle, "--stdout-path", "/work/out"]
     if from_start:
         args.append("--from-start")
+    if error == "lost":
+        with pytest.raises(SystemExit) as caught:
+            main(args)
+        assert caught.value.code == 1
+        assert "disconnected; output delivery failed: receiver failed" in capsys.readouterr().err
+        return
     result = main(args)
-    assert result["state"] == "finished" and result["output_drained"]
-    assert capsys.readouterr().out == "output\n"
+    assert (result["state"], result["return_code"]) == ("finished", 0)
+    captured = capsys.readouterr()
+    assert captured.out == "output\n" and captured.err == (f"Output delivery failed: {error}\n" if error else "")
 
 
 def test_explicit_handle_cancel_uses_native_result(monkeypatch, capsys):
