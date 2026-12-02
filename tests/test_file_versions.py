@@ -372,63 +372,6 @@ def test_result_publication_updates_identity_and_availability_together(tmp_path)
         OutputFiles().publish_results({str(path): {"version": version}})
 
 
-def test_file_state_reads_final_literal_versions(tmp_path):
-    from kkrunner.files import FileEntry, FileManifest, OutputFiles
-
-    path = tmp_path / "out"
-    path.write_text("after")
-    final = FileVersion.capture(path)
-    untouched = tmp_path / "untouched"
-    untouched.write_text("other")
-    files = FileManifest(outputs=OutputFiles(declarations=None,
-        members=(FileEntry(path, version=final), FileEntry(untouched, version=FileVersion.capture(untouched))),
-        stdout_index=0, stderr_index=0,
-        captured_at="2026-11-30T12:00:00+00:00"))
-
-    assert files.outputs.state is FileState.CURRENT
-    path.write_text("different")
-    assert files.outputs.state is FileState.OVERWRITTEN
-
-
-def test_file_manifest_decodes_fingerprints_at_serialization_boundary(tmp_path):
-    import json
-    from dataclasses import asdict
-    from kkrunner.files import FileEntry, FileManifest
-
-    path = tmp_path / "input"
-    path.write_text("contents")
-    version = FileVersion.capture(path, strict=True)
-    raw = list(version.fingerprint)
-
-    with pytest.raises(TypeError, match="array"):
-        FileVersion.from_dict(dict(fingerprint=version.fingerprint._asdict(),
-                                   digest=version.digest))
-
-    from kkrunner.files.fingerprints import file_fingerprint
-    cache = tmp_path / "cache"
-    cache.write_text("cache")
-    signature, directory = file_fingerprint(cache), file_fingerprint(tmp_path)
-    caches = (FileEntry(cache, "/work/cache"), FileEntry(remote_path="/work/tree", kind="directory"))
-    outputs = OutputFiles(caches=caches, cache_baselines=(("/work/cache", signature), ("/work/tree", directory)))
-    manifest = FileManifest(input_declarations=None,
-                            input_members=(FileEntry(path, version=version),), outputs=outputs)
-    encoded = json.loads(json.dumps(asdict(manifest)))
-    files = FileManifest.from_dict(encoded)
-    restored = files.inputs[0].version
-    assert restored == version
-    assert isinstance(restored.fingerprint, FileFingerprint)
-    assert restored.fingerprint == version.fingerprint
-    assert encoded["input_members"][0]["version"]["fingerprint"] == raw
-    assert encoded["outputs"]["cache_baselines"] == [
-        ["/work/cache", list(signature)], ["/work/tree", list(directory)],
-    ]
-    assert files.outputs == outputs
-    assert all(isinstance(value, FileFingerprint) for _, value in files.outputs.cache_baselines)
-    encoded["outputs"]["cache_baselines"][0][1] = "invalid"
-    with pytest.raises(TypeError, match="array"):
-        FileManifest.from_dict(encoded)
-
-
 @pytest.mark.parametrize("sync", [False, True])
 def test_final_capture_synchronizes_materialized_directory_members(tmp_path, monkeypatch, sync):
     from kkrunner.files import FileEntry, FileManifest

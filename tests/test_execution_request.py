@@ -467,11 +467,12 @@ def test_cleanup_freezes_inputs_but_protects_current_cache(tmp_path):
     )
     directory, session = mapped_file_session(execution_configuration(target=LocalTarget()), spec)
     request, captured = file_session_module.prepare_submission(
-        session.record, spec=spec, sync=False,
+        session.record, spec=spec, sync=False, digest_inputs=False,
     )
     member, = captured.inputs
     assert captured.input_declarations is None
     assert member.local_path == str(initial) and not member.is_pattern()
+    assert member.availability_state == "available"
     assert request["argv"] == list(spec.argv)
     assert request["protected_declarations"] == [[str(initial), "file"], [str(tmp_path / "cache-*.dat"), "pattern"]]
     late_input = tmp_path / "input-late.dat"

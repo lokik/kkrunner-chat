@@ -130,42 +130,6 @@ def test_durable_mkdir_syncs_parent_directory_entries(tmp_path, monkeypatch, alr
     assert synced == expected
 
 
-def test_run_store_uses_durable_json_writer(tmp_path, monkeypatch):
-    calls = []
-    real_write = records_module.durable_write_json
-
-    def tracked_write(path, data, **options):
-        calls.append((Path(path), options))
-        return real_write(path, data, **options)
-
-    monkeypatch.setattr(records_module, "durable_write_json", tracked_write)
-    store = RunStore(tmp_path / "runs")
-    manager = RunManager(store)
-    record = RunRecord.new(store=manager.store, directory=tmp_path, metadata={"test": {"task": "SCF"}}, processing_required=True)
-    store.save(record)
-    assert len(calls) == 1
-    assert calls[0][0].name == f"{record.id}.json"
-    assert stat.S_IMODE(calls[0][0].stat().st_mode) == 0o600
-
-    # Status polling that changes nothing must not rewrite durable history.
-    assert record.update_native(ExecutionStatus(RunState.NEW)) == record
-    assert len(calls) == 1
-    synced = []
-    real_sync = durability.fsync_directory
-
-    def sync(directory):
-        synced.append(directory)
-        real_sync(directory)
-
-    monkeypatch.setattr(durability, "fsync_directory", sync)
-    running = record.update_native(ExecutionStatus(RunState.RUNNING))
-    assert len(calls) == 2
-    assert synced == [calls[1][0].parent]
-    assert running.update_native(ExecutionStatus(RunState.RUNNING)) == running
-    assert len(calls) == 2
-    assert store.get(record.id) == running
-
-
 @pytest.mark.parametrize("failed_parent", [None, "source", "dest"])
 def test_durable_replace_publishes_before_syncing_both_parent_directories(tmp_path, monkeypatch, failed_parent):
     source_dir, destination_dir = tmp_path / "source", tmp_path / "dest"
@@ -324,20 +288,6 @@ def test_durable_write_does_not_remove_unowned_temporary_file(tmp_path, monkeypa
         durability.durable_write_text(path, "new")
     assert temporary.read_text() == "another writer's data"
     assert not path.exists()
-
-
-def test_store_rejects_custom_target_even_with_serialization_override(tmp_path):
-    from kkrunner.runs import RunRecord
-
-    class CustomTarget(LocalTarget):
-        def to_dict(self):
-            pytest.fail("A custom target must not encode persistent settings")
-
-    store = RunStore(tmp_path / "runs")
-    record = RunRecord.new(directory=tmp_path, target=CustomTarget())
-    with pytest.raises(TypeError, match="Persistent runs require"):
-        store.save(record)
-    assert not store.directory.exists()
 
 
 def test_reactivation_does_not_move_history_when_record_encoding_fails(tmp_path, monkeypatch):

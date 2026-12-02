@@ -68,6 +68,10 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     assert loaded == record
     assert data["schema_version"] == _RUN_RECORD_SCHEMA_VERSION
     assert loaded.to_dict()["schema_version"] == _RUN_RECORD_SCHEMA_VERSION
+    fingerprint = loaded.files.inputs[0].version.fingerprint
+    assert isinstance(fingerprint, FileFingerprint)
+    assert fingerprint == record.files.inputs[0].version.fingerprint
+    assert isinstance(loaded.files.outputs.cache_baselines[0][1], FileFingerprint)
     assert loaded.file_state is RunFileState.WAITING
     assert loaded.execution.backend_id == backend_id
     assert loaded.execution.backend.implementation is backend.implementation
@@ -210,6 +214,7 @@ _MISSING = object()
     (("files", "input_sync"), "unsupported", "input_sync"),
     (("files", "outputs", "stdout_index"), 1, "Named stream indices"),
     (("files", "outputs", "caches"), {}, "arrays"),
+    (("files", "outputs", "cache_baselines"), [["/work/cache", "invalid"]], "array"),
     (("execution", "backend"), _MISSING, "backend"),
     (("execution", "backend", "name"), _MISSING, "backend"),
     (("execution", "backend", "options"), _MISSING, "backend"),
