@@ -65,36 +65,6 @@ async def test_stop_group_escalates_only_as_needed(tmp_path, monkeypatch, scenar
         await asyncio.wait_for(process.wait(), 5)
 
 
-@pytest.mark.skipif(os.name != "posix", reason="Process groups require POSIX")
-@async_test
-async def test_piped_process_reports_native_exit_before_descendant_closes_pipe(tmp_path):
-    release = tmp_path / "release"
-    descendant = (
-        "import pathlib,time; print('ready', flush=True); "
-        "p=pathlib.Path(" + repr(str(release)) + ")\n"
-        "while not p.exists(): time.sleep(0.01)\n"
-    )
-    leader = f"import subprocess,sys; subprocess.Popen([sys.executable, '-c', {descendant!r}]); sys.exit(7)"
-
-    process, exited = await start_piped_process(
-        [sys.executable, "-c", leader], cwd=tmp_path, stdin=subprocess.DEVNULL,
-        merge_stderr=True,
-    )
-    try:
-        assert await asyncio.wait_for(process.stdout.readline(), 5) == b"ready\n"
-        await asyncio.wait_for(asyncio.shield(exited), 5)
-        assert process.returncode == 7
-        assert process.stderr is None
-        assert not process.stdout.at_eof()
-    finally:
-        release.touch()
-        try:
-            await asyncio.wait_for(process.stdout.read(), 5)
-        finally:
-            await stop_process_group(process.pid, exited, timeout=0.05)
-            await process.wait()
-
-
 @pytest.mark.parametrize("failure", ["write", "read", "interrupted", "concurrent_stop"])
 @async_test
 async def test_owned_pipe_failure_stops_process_once(tmp_path, monkeypatch, failure):

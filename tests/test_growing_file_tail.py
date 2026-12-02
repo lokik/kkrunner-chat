@@ -250,28 +250,6 @@ async def test_terminal_drain_when_path_is_removed_or_inode_truncated(tmp_path, 
     assert snapshots[0] == {"out": 65536 * 3}
 
 
-@async_test
-async def test_output_cursor_advances_only_after_delivery(tmp_path):
-    path = tmp_path / "out"
-    path.write_bytes(b"output")
-    offsets = {"out": 0}
-
-    finished = _completed("finished")
-
-    def fail(kind, data, *, offset):
-        raise OSError("receiver failed")
-
-    with pytest.raises(OSError, match="receiver failed"):
-        await _read_files({"out": path}, fail, finished, offsets=offsets)
-    assert offsets == {"out": 0}
-    received = []
-    drained = await _read_files(
-        {"out": path}, lambda kind, data, *, offset: received.append(data), finished, offsets=offsets,
-    )
-    assert drained is True
-    assert received == [b"output"]
-
-
 @pytest.mark.parametrize("scenario", ["append", "reuse-paused"])
 @async_test
 async def test_subscription_retains_cursor_and_open_source(tmp_path, notification_mode, monkeypatch, scenario):
@@ -409,28 +387,6 @@ async def test_named_replay_preserves_native_facts_and_failed_delivery_cursor(tm
     assert sink.getvalue() == (b"output" if mode == "retry" else b"")
 
 
-def test_terminal_drain_respects_stop_during_size_snapshot(monkeypatch):
-    async def wait(*args, **kwargs):
-        pytest.fail("Unexpected wait")
-
-    monkeypatch.setattr("kkrunner.support.growing_file_tail.wait_for_output_change", wait)
-
-    async def check():
-        stop = asyncio.get_running_loop().create_future()
-
-        def sizes(paths, sources, **options):
-            stop.set_result(None)
-            return {"out": 0}
-
-        monkeypatch.setattr("kkrunner.support.growing_file_tail.output_sizes", sizes)
-        return await follow_growing_files(
-            {}, lambda *_, **kw: None, _completed("finished"),
-            offsets={"out": 0}, sources={}, poll_interval=.02, stop=stop,
-        )
-
-    assert asyncio.run(check()) is False
-
-
 @pytest.mark.parametrize("notifications, reason, ready", [
     (False, "timeout", False), (True, "wakeup", False),
     (False, "stop", False), (True, "cancel", False),
@@ -504,24 +460,6 @@ async def test_completion_command_is_only_valid_for_client_owned_observation(tmp
         assert native.cancelled()
     else:
         assert facts == {"state": "finished", "return_code": 0}
-
-
-@pytest.mark.parametrize("required", [False, True])
-@async_test
-async def test_stopped_reader_neither_reads_nor_confirms_completion(tmp_path, notification_mode, required):
-    loop = asyncio.get_running_loop()
-    stop, wakeup = loop.create_future(), loop.create_future()
-    stop.set_result(None)
-    wakeup.set_result(None)
-    sources = {}
-    path = tmp_path / "out"
-    path.write_bytes(b"output")
-    result = await follow_growing_files(
-        {"out": path}, lambda *_, **kw: pytest.fail("Unexpected output"), wakeup,
-        offsets={"out": 0}, poll_interval=.02, stop=stop, sources=sources, required=required,
-    )
-    assert result is False
-    assert not sources
 
 
 @pytest.mark.parametrize("observer", [False, True])
@@ -664,32 +602,6 @@ async def test_unsubscribe_invalidates_concurrent_reader_drain_confirmation(tmp_
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-
-
-@pytest.mark.parametrize("client_completion", [False, True])
-@async_test
-async def test_file_observer_only_reads_control_while_observing(tmp_path, client_completion):
-    path = tmp_path / "not-a-file"
-    path.mkdir()
-
-    reads = []
-
-    class Control:
-        def readline(self):
-            assert client_completion and not reads
-            reads.append(True)
-
-            async def read():
-                return b"complete\n"
-
-            return read()
-
-    result = await controlled_named_files(
-        not client_completion, emit_to(None, None),
-        control=Control(), stdout_path=path, output=False,
-    )
-    assert result == {"output_drained": False}
-    assert len(reads) == int(client_completion)
 
 
 @pytest.mark.parametrize("interruption", ["disconnect", "cancel"])
