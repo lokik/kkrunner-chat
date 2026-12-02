@@ -89,6 +89,7 @@ class RunRecord:
             return
         mapping = self.files.mapping
         if (mapping is None or not os.path.isabs(mapping.local_root or "")
+                or os.path.normpath(mapping.local_root) != mapping.local_root
                 or not posixpath.isabs(mapping.remote_root or "")
                 or not posixpath.isabs(self.execution.directory.remote or "")
                 or posixpath.normpath(mapping.remote_root) != mapping.remote_root

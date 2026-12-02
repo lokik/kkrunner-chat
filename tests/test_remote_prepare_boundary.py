@@ -111,7 +111,7 @@ def test_rejected_remote_reservation_keeps_uncommitted_namespace_out_of_record(t
     target = SshTarget("cluster")
     owner = Run.create(spec, target=target, backend="kkrunner", tracked=manager)
     directory, files = file_session_module.map_submission(
-        target, owner.record.files, owner.record.execution.directory, spec.mapping.canonicalized(target),
+        target, owner.record.files, owner.record.execution.directory, spec.mapping, owner._submission_root,
     )
     reserved = manager.reserve(replace(
         owner.record, files=files, execution=replace(owner.record.execution, directory=directory),
@@ -173,8 +173,8 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
     reserved_directories = []
     original = file_session_module.map_submission
 
-    def mapped(target, manifest, directory, mapping):
-        result = original(target, manifest, directory, mapping)
+    def mapped(target, manifest, directory, mapping, local_root):
+        result = original(target, manifest, directory, mapping, local_root)
         calls.append(result)
         return result
 
@@ -231,13 +231,13 @@ def test_manifest_mapping_preserves_shared_role_and_observes_new_alias(tmp_path)
     from kkrunner.files.manifest import FileMapping
     mapping = FileMapping(tmp_path.resolve(), "/remote")
     directory = WorkingDirectory(str(tmp_path))
-    _, mapped = file_session_module.map_submission(SshTarget("cluster"), local, directory, mapping)
+    _, mapped = file_session_module.map_submission(SshTarget("cluster"), local, directory, mapping, tmp_path.resolve())
     assert mapped.input is mapped.stdin is mapped.inputs[0]
     assert mapped.input.remote_path == "/remote/first"
 
     alias.unlink()
     alias.symlink_to(second)
-    _, mapped = file_session_module.map_submission(SshTarget("cluster"), local, directory, mapping)
+    _, mapped = file_session_module.map_submission(SshTarget("cluster"), local, directory, mapping, tmp_path.resolve())
     assert mapped.input.remote_path == mapped.stdin.remote_path == "/remote/second"
 
 
@@ -405,6 +405,6 @@ def test_submission_cannot_remap_materialized_files(tmp_path, files, monkeypatch
     monkeypatch.setattr(FileMapping, "resolve", unexpected)
     with pytest.raises(ValueError, match="unmaterialized declarations"):
         file_session_module.map_submission(
-            SshTarget("cluster"), files, WorkingDirectory(tmp_path), FileMapping(tmp_path),
+            SshTarget("cluster"), files, WorkingDirectory(tmp_path), FileMapping(tmp_path), tmp_path.resolve(),
         )
 

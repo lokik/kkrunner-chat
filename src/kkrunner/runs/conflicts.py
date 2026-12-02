@@ -36,7 +36,7 @@ class FileReservation:
         root = local_root
         if root is not None:
             root = os.path.abspath(os.path.expanduser(root))
-        project = reference_projector(None, files, remote=False, local_root=root)
+        project = reference_projector(files, remote=False, local_root=root)
         streams = (entry for entry in (files.outputs.stdout, files.outputs.stderr) if entry is not None)
         writable = (entry for entry in chain(files.inputs, files.outputs.entries, files.outputs.caches, files.outputs.uncollected)
                     if entry.write)
@@ -104,8 +104,8 @@ def _accesses(files, directory, *, phase, include_target):
 
     local = (set(), set())
     target = (set(), set()) if include_target else None
-    project_local = reference_projector(directory, files, remote=False)
-    project_target = reference_projector(directory, files, remote=True) if include_target else None
+    project_local = reference_projector(files, remote=False)
+    project_target = reference_projector(files, remote=True) if include_target else None
 
     def add(sets, project, entry, read, write):
         if (read or write) and (ref := project(entry)) is not None:
@@ -154,8 +154,7 @@ def referenced_paths(record, *, remote=None):
     """All recorded namespace references, without expanding globs."""
     if remote is None:
         remote = record.execution.directory.remote is not None
-    references = file_references(record.files.namespace_entries(), record.execution.directory,
-                                        remote=remote, manifest=record.files)
+    references = file_references(record.files.namespace_entries(), remote=remote, manifest=record.files)
     if remote:
         return references
     return local_references(references, lru_cache(maxsize=None)(local_path_identities))

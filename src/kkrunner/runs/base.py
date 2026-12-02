@@ -10,6 +10,7 @@ from kkrunner.backends.contracts import SubmissionNotStarted as SubmissionNotSta
 from kkrunner.execution import FailurePhase, MpiSpec, RunState, validate_command
 from kkrunner.files.manifest import FileManifest, FileMapping, FileSyncPolicy
 from kkrunner.files.file_spec import sequence
+from kkrunner.files.paths import file_path, normalized_local_path
 
 
 @dataclass(frozen=True)
@@ -78,7 +79,7 @@ class ExecutionSpec:
                           input_sync=FileSyncPolicy.CHANGED, output_sync=FileSyncPolicy.CHANGED,
                           mpi_argv=None, mpi=None, mpi_uses_stdin=True):
         """Create one canonical declaration manifest; retain live resources separately."""
-        directory = os.path.abspath(directory)
+        directory = normalized_local_path(directory)
         input_files, output_files, cache_files = (tuple(sequence(values))
                                                    for values in (input_files, output_files, cache_files))
 
@@ -106,23 +107,21 @@ class ExecutionSpec:
         if (self.files.mapping is not None or self.files.input_declarations is None
                 or self.files.outputs.declarations is None):
             raise ValueError("ExecutionSpec requires unmapped file declarations")
-        object.__setattr__(self, "directory", os.path.abspath(self.directory))
+        object.__setattr__(self, "directory", normalized_local_path(self.directory))
         if self.mapping.local_root is not None:
             root = os.path.join(os.getcwd(), os.path.expanduser(self.mapping.local_root))
             if root != self.mapping.local_root:
                 object.__setattr__(self, "mapping", replace(self.mapping, local_root=root))
-        from kkrunner.files.paths import file_path, normalized_local_path
 
         for handle, entry in ((self.stdin, self.files.stdin),
                               (self.stdout, self.files.outputs.stdout),
                               (self.stderr, self.files.outputs.stderr)):
             if handle is not None:
-                path = file_path(handle, self.directory)
-                if (None if path is None else normalized_local_path(path)) != (None if entry is None else entry.local_path):
+                if file_path(handle, self.directory) != (None if entry is None else entry.local_path):
                     raise ValueError("Live stream does not match the declared file role")
         if self.flush_handles:
             named = {entry.local_path for entry in self.files.namespace_entries() if not entry.is_pattern()}
-            if any(normalized_local_path(file_path(handle, self.directory, required=True)) not in named
+            if any(file_path(handle, self.directory, required=True) not in named
                    for handle in self.flush_handles):
                 raise ValueError("Live file must belong to the declared file manifest")
         if self.mapping.shared_filesystem and (
@@ -152,12 +151,12 @@ class ExecutionSpec:
         The selection is the staging map keyed by concrete target pathname.
         Live client resources and original local declarations never cross it.
         """
-        from kkrunner.files.paths import file_path, quote_pattern_root, reference_projector
+        from kkrunner.files.paths import quote_pattern_root, reference_projector
 
         execution, files = record.execution, record.files
         directory = execution.directory
         remote = directory.remote is not None
-        project = reference_projector(directory, files, remote=remote)
+        project = reference_projector(files, remote=remote)
 
         def path(entry):
             ref = project(entry)

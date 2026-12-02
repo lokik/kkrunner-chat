@@ -687,7 +687,7 @@ def test_manifest_mapping_preserves_roles(tmp_path):
     from kkrunner.client.file_session import map_submission
     from kkrunner.targets import SshTarget
 
-    _, mapped = map_submission(SshTarget("cluster"), files, WorkingDirectory(str(local)), mapping)
+    _, mapped = map_submission(SshTarget("cluster"), files, WorkingDirectory(str(local)), mapping, local.resolve())
     assert tuple(item.remote_path for item in mapped.namespace_entries()) == tuple(
         item.remote_path if item.local_path is None else str(remote / item.local_path.rsplit("/", 1)[-1])
         for item in files.namespace_entries()

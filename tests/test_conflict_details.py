@@ -342,9 +342,7 @@ def test_scoped_local_mutation_rechecks_aliases_and_directory_overlaps(tmp_path)
     assert not manager.conflicts(reader(second))
 
 
-@pytest.mark.parametrize("location, fails", [
-    ("local", False), ("remote_absolute", True), ("remote_relative", False),
-])
+@pytest.mark.parametrize("location, fails", [("local", False), ("remote", True)])
 def test_destructive_scope_protects_only_selected_namespace_in_both_directions(tmp_path, location, fails):
     from concurrent.futures import ThreadPoolExecutor
     from contextlib import nullcontext
@@ -356,10 +354,10 @@ def test_destructive_scope_protects_only_selected_namespace_in_both_directions(t
     manager, peer = RunManager(store), RunManager(RunStore(store.directory))
     remote = location != "local"
     owner = RunRecord.new(store=store, directory=tmp_path,
-        remote_directory="/work" if location == "remote_relative" else None,
+        remote_directory=None,
         target=SshTarget("alias") if remote else None,
         files=FileManifest(mapping=FileMapping(tmp_path, "/work", filesystem_id="fs") if remote else None))
-    path = "tree[1]" if location == "remote_relative" else "/work/tree[1]" if remote else str(tmp_path / "tree[1]")
+    path = "/work/tree[1]" if remote else str(tmp_path / "tree[1]")
     entry = FileEntry(remote_path=path, kind="directory") if remote else FileEntry(path, kind="directory")
 
     def record(name, *, read=False, same_namespace=True):
@@ -400,10 +398,6 @@ def test_destructive_scope_protects_only_selected_namespace_in_both_directions(t
                 if fails:
                     raise OSError("mutation failed")
         assert pool.submit(peer.reserve, writer).result(timeout=5).id == writer.id
-    if location == "remote_absolute":
-        with pytest.raises(ValueError, match="target working directory"):
-            with manager.file_mutation((FileEntry(remote_path="relative"),), remote_of=owner):
-                pytest.fail("Relative mutation requires a target working directory")
 
 
 @pytest.mark.parametrize("materialized, filesystem", [

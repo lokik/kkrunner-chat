@@ -12,30 +12,24 @@ from kkrunner.support.decorators import portable
 
 
 
-def normalized_local_path(path):
-    """Absolute lexical file identity, without resolving filesystem aliases."""
-    return os.path.abspath(os.path.expanduser(os.fsdecode(path)))
+def normalized_local_path(path, directory=None):
+    """Resolve a declared local name lexically, without following aliases."""
+    return os.path.abspath(os.path.join(directory or "", os.path.expanduser(os.fsdecode(path))))
 
 
 def file_path(value, directory=None, *, required=False):
-    """Resolve a named file or path without performing any file I/O."""
+    """Resolve a named file or declaration without file I/O."""
     if value is None:
         return None
-    if not isinstance(value, (str, bytes, os.PathLike)):
-        value = getattr(value, "name", value)
-    if isinstance(value, int):
-        if required:
-            raise ValueError("A named file or path is required")
-        return None
     try:
-        path = os.fspath(value)
-    except TypeError as exc:
+        if isinstance(value, (str, bytes, os.PathLike)):
+            return normalized_local_path(value, directory)
+        # Borrowed handles name literal files, not shell declarations.
+        return os.path.abspath(os.path.join(directory or "", os.fsdecode(value.name)))
+    except (AttributeError, TypeError) as exc:
         if required:
             raise ValueError("A named file or path is required") from exc
         return None
-    if directory is not None and not os.path.isabs(path):
-        path = os.path.join(directory, path)
-    return os.path.abspath(path)
 
 
 @portable
@@ -257,7 +251,7 @@ class FileReference:
         )
 
 
-def reference_projector(directory, manifest, *, remote, local_root=None):
+def reference_projector(manifest, *, remote, local_root=None):
     mapping = manifest.mapping if manifest is not None else None
     root = local_root if mapping is None else mapping.remote_root if remote else mapping.local_root
 
@@ -265,9 +259,6 @@ def reference_projector(directory, manifest, *, remote, local_root=None):
         path = entry.remote_path if remote else entry.local_path
         if path is None:
             return None
-        if remote:
-            path = os.path.normpath(os.path.join(directory.remote, path)
-                                   if not os.path.isabs(path) and directory is not None else path)
         pattern = entry.is_pattern()
         return FileReference(path, pattern, entry.kind in ("directory", "tree"),
                              root if pattern else None)
@@ -275,9 +266,9 @@ def reference_projector(directory, manifest, *, remote, local_root=None):
     return project
 
 
-def file_references(entries, directory=None, *, remote=False, manifest=None):
+def file_references(entries, *, remote=False, manifest=None):
     """Project all names on one filesystem without expanding declarations."""
-    project = reference_projector(directory, manifest, remote=remote)
+    project = reference_projector(manifest, remote=remote)
     return frozenset(ref for entry in entries if (ref := project(entry)) is not None)
 
 

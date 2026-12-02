@@ -124,8 +124,11 @@ def retrieve_result_files(record, *, reserve):
     # requested aliases. Reserve all mapped requests before attempting I/O
     # on their remote sources, including sources that may have disappeared.
     try:
-        transfers, errors = plan_result_downloads(record.files.mapping, missing, versions.get,
-                                                  existing=existing)
+        mapping = record.files.mapping
+        if mapping is None:
+            raise ValueError("Remote file access requires a committed file mapping")
+        mapping.check_local_root()
+        transfers, errors = plan_result_downloads(mapping, missing, versions.get, existing=existing)
     except (OSError, SubprocessError) as exc:
         if directories:
             raise
