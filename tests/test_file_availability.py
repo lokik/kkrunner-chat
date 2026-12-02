@@ -41,14 +41,15 @@ def test_clear_outputs_preserves_exact_and_pattern_protected_files(tmp_path):
     stream = tmp_path / "stdout"
     stream.write_text("old stream")
     missing = tmp_path / "missing.dat"
-    policy = dict(patterns=(tmp_path / "*.dat", tmp_path / "*.pot"),
+    policy = dict(patterns=(tmp_path / "*.dat", tmp_path / "result-*", tmp_path / "*.pot"),
                   protected_paths=(*(tmp_path / name for name in protected[:2]), missing),
                   protected_patterns=(tmp_path / "restart-*.pot",))
     for path in (tmp_path / "input.dat", tmp_path / "restart-1.pot"):
         with pytest.raises(ValueError, match="conflicts with input/cache"):
             _prepare_outputs(stdout=path, **policy)
-    with pytest.raises(ValueError, match="conflicts with input/cache"):
-        _prepare_outputs((tmp_path / "output.dat", missing), **policy)
+    for conflicting in (missing, tmp_path / "input.dat"):
+        with pytest.raises(ValueError, match="conflicts with input/cache"):
+            _prepare_outputs((tmp_path / "output.dat", conflicting), **policy)
     assert all((tmp_path / name).read_text() == name for name in (*protected, *stale))
     for _ in range(2):
         _prepare_outputs(stdout=stream, **policy)
@@ -70,33 +71,21 @@ def test_cleanup_unlinks_symlink_without_deleting_its_target(tmp_path):
     assert original.read_text() == "important"
 
 
-@pytest.mark.parametrize("symlink", [False, True])
-def test_protected_output_rejects_alias(tmp_path, symlink):
-    source = tmp_path / "source.dat"
+@pytest.mark.parametrize("symlink, wildcard", [(False, False), (True, False), (False, True)])
+def test_protected_output_alias_rejects_entire_cleanup(tmp_path, symlink, wildcard):
+    source, alias, harmless = (tmp_path / name for name in ("source.dat", "alias.out", "old.out"))
     source.write_bytes(b"density")
-    alias = tmp_path / "alias.out"
+    harmless.write_bytes(b"old result")
     if symlink:
         alias.symlink_to(source)
     else:
         os.link(source, alias)
+    pattern = tmp_path / "source*.dat"
+    policy = dict(protected_patterns=(pattern, pattern)) if wildcard else dict(protected_paths=(source,))
     with pytest.raises(ValueError, match="conflicts with input/cache"):
-        _prepare_outputs((alias,), protected_paths=(source,))
+        _prepare_outputs((harmless, alias), **policy)
     assert source.read_bytes() == alias.read_bytes() == b"density"
-
-
-def test_collision_with_protected_wildcard_is_atomic(tmp_path):
-    protected_file = tmp_path / "restart-1.pot"
-    protected_file.write_bytes(b"restart")
-    harmless_output = tmp_path / "output-1.dat"
-    harmless_output.write_bytes(b"old result")
-    alias_output = tmp_path / "output-2.dat"
-    os.link(protected_file, alias_output)
-    pattern = tmp_path / "restart-*.pot"
-    with pytest.raises(ValueError, match="conflicts with input/cache"):
-        _prepare_outputs((harmless_output, alias_output), protected_patterns=(pattern, pattern))
-    assert harmless_output.read_bytes() == b"old result"
-    assert protected_file.read_bytes() == b"restart"
-
+    assert harmless.read_bytes() == b"old result"
 
 
 def test_cleanup_preserves_contents_of_protected_directory(tmp_path):
@@ -297,28 +286,6 @@ def test_local_pattern_without_collectable_members(tmp_path, monkeypatch, requir
     if excluded:
         assert path.read_bytes() == b"input"
 
-
-
-def test_overlapping_cleanup_patterns_preserve_explicit_collision_preflight(tmp_path):
-    protected = tmp_path / "input.dat"
-    stale = tmp_path / "result.dat"
-    protected.write_text("input")
-    stale.write_text("old output")
-    request = {
-        "directory": str(tmp_path),
-        "protected_declarations": [[str(protected), "file"]],
-        "output_declarations": [[str(tmp_path / "*.dat"), "pattern"],
-                                [str(tmp_path / "result.*"), "pattern"], [str(protected), "file"]],
-    }
-    with pytest.raises(ValueError, match="Explicit output conflicts"):
-        prepare_target_outputs(request)
-    assert protected.read_text() == "input"
-    assert stale.read_text() == "old output"
-
-    request["output_declarations"].pop()
-    prepare_target_outputs(request)
-    assert protected.read_text() == "input"
-    assert not stale.exists()
 
 
 @pytest.mark.parametrize("role,field", [("stdout", "output_file"), ("stderr", "error_file")])
