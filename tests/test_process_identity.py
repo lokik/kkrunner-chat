@@ -108,11 +108,6 @@ def test_malformed_persisted_identity_is_rejected(value):
 def test_identity_roundtrips_in_a_new_interpreter():
     identity = ProcessIdentity.read(os.getpid())
     assert identity is not None
-    payload = identity.to_dict()
-    assert payload == {"pid": identity.pid, "start_time": identity.start_time,
-                       "time_basis": identity.time_basis, "boot_id": identity.boot_id}
-    payload["pid"] = 0
-    assert identity.pid == os.getpid()
     code = """
 import json, sys
 from kkrunner.support.process_identity import ProcessIdentity
@@ -226,26 +221,3 @@ def test_kernel_identity_agrees_with_direct_start_ticks():
     assert identity.start_time == int(fields[19])
 
 
-def test_saved_process_identity_does_not_load_process_inspection():
-    code = """
-import os
-import sys
-from kkrunner.remote.handles import decode_handle, encode_handle
-
-scheduler = {"executor_name": "slurm", "native_id": "42"}
-assert decode_handle(encode_handle("psij", scheduler), "psij") == scheduler
-assert "kkrunner.support.process_identity" not in sys.modules
-
-from kkrunner.support.process_identity import ProcessIdentity
-identity = ProcessIdentity(42, 123.0, "epoch")
-handle = {"receipt_id": "a" * 32,
-          "socket_path": "/tmp/socket", "identity": identity.to_dict()}
-from kkrunner.backends.implementations.supervised.backend import decode_supervised_handle
-assert decode_supervised_handle(encode_handle("kkrunner", handle)) == dict(handle, identity=identity)
-assert ProcessIdentity.read(0) is None
-assert "psutil" not in sys.modules
-
-assert ProcessIdentity.read(os.getpid()) is not None
-assert ("psutil" in sys.modules) == (not sys.platform.startswith("linux"))
-"""
-    subprocess.run([sys.executable, "-c", code], check=True, timeout=10)

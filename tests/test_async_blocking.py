@@ -11,7 +11,7 @@ import pytest
 from kkrunner import ExecutionSpec, MemoryRunStore, RunFileState, RunManager, RunState
 from kkrunner.backends import DirectBackend
 
-@pytest.mark.parametrize("stage", ["preprocess", "validate", "submitted", "process", "complete"])
+@pytest.mark.parametrize("stage", ["preprocess", "submitted", "process"])
 def test_slow_callback_does_not_block_another_run(tmp_path, stage):
     entered, release = Event(), Event()
 

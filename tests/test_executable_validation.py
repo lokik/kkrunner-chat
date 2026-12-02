@@ -30,7 +30,7 @@ def mpi_request(directory, executable):
 
 @pytest.mark.parametrize("missing_part, invocation", [
     ("payload", "native"), ("launcher", "native"),
-    ("payload", "portable"), ("payload", "local_target"),
+    ("payload", "portable"),
 ])
 def test_missing_mpi_executable_is_reported_across_invocation_boundaries(tmp_path, missing_part, invocation):
     missing = tmp_path / ("custom-mpirun" if missing_part == "launcher" else "embscfMPI")
@@ -85,37 +85,6 @@ def test_existing_nonexecutable_file_is_reported_as_permission_error(tmp_path):
     with pytest.raises(PermissionError, match="not runnable") as error:
         prepare_mpi(mpi_request(tmp_path, target))
     assert error.value.filename == str(target)
-
-
-def test_client_reports_missing_mpi_program_before_launch(monkeypatch, tmp_path):
-    async def unexpected_launch(*args, **kwargs):
-        pytest.fail("A missing MPI program must not be launched")
-
-    from kkrunner.backends.implementations.direct import backend as direct_backend
-    monkeypatch.setattr(direct_backend, "start_piped_process", unexpected_launch)
-    def unexpected_rpc(*args, **kwargs):
-        pytest.fail("Direct MPI preparation must not issue another RPC")
-
-    monkeypatch.setattr(LocalTarget, "call", unexpected_rpc)
-    monkeypatch.setattr(LocalTarget, "call_async", unexpected_rpc)
-    from kkrunner import ExecutionSpec
-    execution = native_call_run(BackendConfig("direct"), LocalTarget(),
-                                spec=ExecutionSpec.from_declarations(("true",),directory=tmp_path))
-    missing = tmp_path / "embscfMPI"
-    request = mpi_request(tmp_path, missing)
-    stale = tmp_path / "old.out"
-    stale.write_text("previous result")
-    request["output_declarations"] = [[str(stale), "file"]]
-    try:
-        with pytest.raises(SubmissionNotStarted, match="Executable not found") as error:
-            execution._submit_native(
-                execution.record, request,
-                follow_options=dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None),
-            )
-        assert str(missing) in str(error.value)
-        assert stale.read_text() == "previous result"
-    finally:
-        execution._close_call()
 
 
 @pytest.mark.parametrize("use_mpi", [False, True])

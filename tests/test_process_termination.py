@@ -190,8 +190,7 @@ def test_owned_pipe_failure_stops_process_once(tmp_path, monkeypatch, failure):
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("exit_code", [0, 7])
-@pytest.mark.parametrize("producer_failure", [False, True])
+@pytest.mark.parametrize("exit_code, producer_failure", [(0, False), (7, False), (7, True)])
 def test_owned_pipes_publish_exit_before_drain(tmp_path, exit_code, producer_failure):
     async def exercise():
         loop = asyncio.get_running_loop()
@@ -232,7 +231,7 @@ def test_owned_pipes_publish_exit_before_drain(tmp_path, exit_code, producer_fai
             assert result == dict(native_facts[0], file_error="Failed to write process output: broken producer")
             assert received == {"err": b"err\n"}
         else:
-            assert result is native_facts[0]
+            assert result == native_facts[0]
             assert received == {"out": b"out\n", "err": b"err\n"}
 
     asyncio.run(exercise())

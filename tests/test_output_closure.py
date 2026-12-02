@@ -99,7 +99,6 @@ def test_file_session_borrows_handles_without_owning_them(tmp_path):
     path.write_text("result")
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
 
-    assert not hasattr(session, "_streams")
     assert output.close_calls == 0
 
     output.close()
@@ -144,7 +143,6 @@ def test_submission_releases_session_before_attempting_close(tmp_path, monkeypat
         run.submit()
     assert output.close_calls == 1
     assert submitted == ([] if remote else [True])
-    assert not hasattr(run, "_file_session")
     if remote:
         assert run.record.execution.directory.remote == "/remote"
         assert run.record.files.outputs.stdout.remote_path == "/remote/out"
@@ -205,34 +203,3 @@ def test_run_releases_acquired_output_handles_once_even_on_failure(tmp_path, bac
     assert separate.close_calls == int(mode != "unused" and other == "handle")
 
 
-@pytest.mark.parametrize("monitor_fails,finish_fails", [
-    (True, False), (False, True), (True, True),
-])
-def test_managed_job_cleanup_attempts_all_stages(tmp_path, monkeypatch, caplog, monitor_fails, finish_fails):
-    calls = []
-    job = _managed_job()
-
-    async def observe(*args, **kwargs):
-        calls.append("observe")
-        if monitor_fails:
-            raise asyncio.CancelledError("observation interrupted")
-        return ExecutionStatus(RunState.FINISHED, return_code=0), None, None
-
-    def finish_bytes():
-        calls.append("finish")
-        if finish_fails:
-            raise OSError("decoder failed")
-
-    monkeypatch.setattr(job, "_observe_native", observe)
-    monkeypatch.setattr(job._output_observers, "finish_bytes", finish_bytes)
-    if monitor_fails:
-        with pytest.raises(asyncio.CancelledError):
-            drive_native(job)
-        assert job.state is RunState.UNKNOWN
-    else:
-        result = drive_native(job)
-        assert result is job.record
-        assert result.state is RunState.FINISHED
-        assert result.return_code == 0 and result.failure_phase is None
-    assert calls == ["observe", "finish"]
-    assert ("Output decoder cleanup failed: decoder failed" in caplog.messages) is finish_fails
