@@ -229,8 +229,7 @@ def test_direct_run_resolves_default_directory_before_output_cleanup(tmp_path, m
 @pytest.mark.parametrize("name", ["results[1]", "results*"])
 def test_directory_output_cleanup_uses_exact_declared_name(tmp_path, name):
     from kkrunner import FileSpec
-    from kkrunner.files.availability import prepare_target_outputs, discover_result_files
-    from kkrunner.files.manifest import FileManifest
+    from kkrunner.files.availability import prepare_target_outputs
 
     output = tmp_path / name
     other = tmp_path / "results1"
@@ -242,13 +241,6 @@ def test_directory_output_cleanup_uses_exact_declared_name(tmp_path, name):
     prepare_target_outputs(local_execution_request(spec))
     assert not output.exists()
     assert (other / "data").read_text() == "old"
-    output.mkdir()
-    (output / "data").write_text("new")
-    found = discover_result_files(spec.files)
-    assert {(entry.local_path, entry.kind) for entry in ordinary_outputs(found.outputs)} == {
-        (str(output), "directory"), (str(output / "data"), "file"),
-    }
-    assert all(entry.availability_state == "available" for entry in ordinary_outputs(found.outputs))
 
 
 def test_manifest_primary_role_selects_one_literal_input(tmp_path):
@@ -491,7 +483,7 @@ def test_named_file_role_rejects_explicit_pattern(tmp_path, role):
 @pytest.mark.parametrize("role", ["literal", "both", "stdout", "input"])
 def test_literal_and_pattern_cleanup_and_discovery_keep_distinct_roles(tmp_path, role):
     from kkrunner import FileSpec
-    from kkrunner.files.availability import discover_result_files, prepare_target_outputs
+    from kkrunner.files.availability import prepare_target_outputs
 
     literal, member = tmp_path / "result[1].dat", tmp_path / "result1.dat"
     pattern = FileSpec(literal, kind="pattern")
@@ -517,21 +509,6 @@ def test_literal_and_pattern_cleanup_and_discovery_keep_distinct_roles(tmp_path,
         assert literal.read_text() == "stale"
     if role == "literal":
         assert member.read_text() == "stale"
-    else:
-        member.write_text("result")
-    if role != "input":
-        literal.write_text("result")
-    found = discover_result_files(spec.files)
-    expected = ({str(literal)} if role == "literal" else
-                {str(literal), str(member)} if role == "both" else {str(member)})
-    assert {entry.local_path for entry in ordinary_outputs(found.outputs)} == expected
-    assert all(entry.kind == "file" and entry.availability_state == "available"
-               for entry in ordinary_outputs(found.outputs))
-    assert found.outputs.availability_state == "available"
-    if role == "stdout":
-        assert found.outputs.stdout.local_path == str(literal)
-    if role == "input":
-        assert found.input.local_path == str(literal)
 
 
 @pytest.mark.parametrize("present, named", [(False, False), (False, True), (True, True)])

@@ -345,17 +345,32 @@ def test_output_glob_excludes_cache_symlink_by_its_declared_name(tmp_path):
 
 @pytest.mark.parametrize("require_outputs", [False, True])
 @pytest.mark.parametrize("exists", [False, True])
-def test_merged_stream_discovery_keeps_literal_name_and_availability(tmp_path, require_outputs, exists):
+def test_merged_stream_discovery_keeps_literal_name_and_availability(tmp_path, monkeypatch, require_outputs, exists):
+    from kkrunner.files import availability
     path, unrelated = tmp_path / "stdout[1].log", tmp_path / "stdout1.log"
     unrelated.write_text("unrelated")
     if exists:
         path.write_text("combined output")
     entry = FileEntry(path, availability_state="pending")
-    manifest = FileManifest(outputs=named_outputs(stdout=entry, stderr=entry))
+    other = tmp_path / "result.dat"
+    other.write_text("result")
+    manifest = FileManifest(outputs=named_outputs((FileEntry(other),), stdout=entry, stderr=entry))
+    calls = []
+    discover = availability.discover_members
+
+    def observe(declarations, **kwargs):
+        declarations = list(declarations)
+        calls.append(declarations)
+        return discover(declarations, **kwargs)
+
+    monkeypatch.setattr(availability, "discover_members", observe)
     result = discover_result_files(manifest, require_outputs=require_outputs)
     assert result.outputs.stdout == result.outputs.stderr
     assert result.outputs.stdout.availability_state == ("available" if exists else "failed" if require_outputs else "skipped")
-    assert result.outputs.declarations is None and not ordinary_outputs(result.outputs)
+    assert result.outputs.declarations is None
+    assert [member.local_path for member in ordinary_outputs(result.outputs)] == [str(other)]
+    assert discover_result_files(result) is result
+    assert calls == [[(str(path), "file"), (str(other), "file")]]
     assert unrelated.read_text() == "unrelated"
 
 
@@ -675,34 +690,6 @@ def test_failed_expansion_is_not_a_concrete_member_or_retry_candidate(tmp_path, 
         pytest.fail("A failed expansion is not a new discovery request")
     monkeypatch.setattr(availability, "discover_members", unexpected)
     assert discover_result_files(failed) is failed
-
-
-def test_published_local_streams_share_result_discovery(tmp_path, monkeypatch):
-    from kkrunner.files import availability
-
-    stream = tmp_path / "combined.log"
-    other = tmp_path / "result.dat"
-    stream.write_text("stream")
-    other.write_text("result")
-    entry = FileEntry(stream, availability_state="pending")
-    files = FileManifest(outputs=named_outputs(
-        (FileEntry(other, availability_state="pending"),), stdout=entry, stderr=entry))
-    requests = []
-    discover = availability.discover_members
-
-    def observe(declarations, **kwargs):
-        declarations = list(declarations)
-        requests.append(declarations)
-        return discover(declarations, **kwargs)
-
-    monkeypatch.setattr(availability, "discover_members", observe)
-    result = availability.discover_result_files(files)
-    assert requests == [[(str(stream), "file"), (str(other), "file")]]
-    assert result.outputs.stdout == result.outputs.stderr
-    assert result.outputs.stdout.availability_state == "available"
-    assert ordinary_outputs(result.outputs)[0].availability_state == "available"
-    assert availability.discover_result_files(result) is result
-    assert len(requests) == 1
 
 
 @pytest.mark.parametrize("outcome,phase,code,expected", [
