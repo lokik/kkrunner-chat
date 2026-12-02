@@ -63,7 +63,7 @@ class Project:
 
     def __post_init__(self) -> None:
         project_id = _project_id(self.id)
-        if not isinstance(self.generation, int) or self.generation < 1:
+        if type(self.generation) is not int or self.generation < 1:
             raise ValueError("Project generation must be a positive integer")
         name = _project_name(self.name)
         parent_id = None if self.parent_id is None else _project_id(self.parent_id)
@@ -362,7 +362,7 @@ class ProjectRepository:
         if not isinstance(data, dict):
             raise ProjectRepositoryError(f"Project file {path} must contain a JSON object")
         schema_version = data.pop("schema_version", None)
-        if schema_version != _PROJECT_SCHEMA_VERSION:
+        if type(schema_version) is not int or schema_version != _PROJECT_SCHEMA_VERSION:
             raise ProjectRepositoryError(f"Unsupported project schema version {schema_version!r} in {path}")
         try:
             project = Project(**data)

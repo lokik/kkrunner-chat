@@ -345,3 +345,17 @@ def test_project_serialization_uses_declared_schema_for_subclasses(tmp_path):
         "schema_version": 2, "id": expected.id, "generation": expected.generation,
         "name": expected.name, "parent_id": None, "directory": None,
     }
+
+
+@pytest.mark.parametrize("fields", [
+    {"schema_version": 2.0}, {"schema_version": "2"},
+    {"generation": True}, {"generation": 1.0},
+])
+def test_invalid_project_version_and_generation(tmp_path, fields):
+    repository = ProjectRepository(tmp_path / "projects")
+    _write_project(repository.directory, ROOT_A, **fields)
+    path = repository.directory / f"{ROOT_A}.json"
+    original = path.read_bytes()
+    with pytest.raises(ProjectRepositoryError):
+        repository.project(ROOT_A)
+    assert path.read_bytes() == original
