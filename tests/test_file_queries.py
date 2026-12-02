@@ -223,7 +223,7 @@ def test_literal_query_preserves_error_and_deduplicates_paths(tmp_path, monkeypa
     assert results[str(second)]["digest"] == queries.file_digest(second)
 
 
-@pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
+@pytest.mark.parametrize("factory", [LocalTarget, lambda: _LoopbackSshTransport(isolated=True)])
 def test_query_batch_and_discovery_unusual_names(tmp_path, factory):
     names = ["a b.dat", "tab\tline\nquote'\".dat", "-option.dat", "žluťoučký.dat", "[literal]*.dat"]
     paths = [tmp_path / name for name in names]
@@ -420,7 +420,7 @@ def test_directory_cleanup_reuses_nonfollowing_member_kinds_over_ssh(tmp_path):
             for item in observed[0]["contents"]} == expected
 
 
-@pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
+@pytest.mark.parametrize("factory", [LocalTarget, lambda: _LoopbackSshTransport(isolated=True)])
 def test_query_hashes_only_matching_sizes_and_unconditional_paths(tmp_path, factory):
     names = ("equal", "different", "remote-only", "metadata-only", "missing")
     paths = [str(tmp_path / name) for name in names]
@@ -436,12 +436,14 @@ def test_query_hashes_only_matching_sizes_and_unconditional_paths(tmp_path, fact
     assert result[paths[0]]["digest"] == result[paths[2]]["digest"] == hashlib.sha256(b"data").hexdigest()
 
 
-@pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
+@pytest.mark.parametrize("factory", [LocalTarget, lambda: _LoopbackSshTransport(isolated=True)])
 def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
     root = tmp_path / "work[1]"
     tree = root / "TAU[1]"
     (tree / "empty").mkdir(parents=True)
     (tree / ".hidden.dat").write_text("hidden")
+    (root / ".hidden").mkdir()
+    (root / ".hidden" / "other.dat").write_text("hidden")
     (tree / "a.dat").write_text("data")
     (root / "literal[1].dat").write_text("literal")
     (root / "literal1.dat").write_text("other")
@@ -480,6 +482,8 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
     assert _matching_paths(target, str(root / "*.dat"), root) == tuple(sorted(
         str(root / name) for name in ("literal[1].dat", "literal1.dat")))
     assert _matching_paths(target, str(root / glob.escape("literal[1].dat")), root) == (str(root / "literal[1].dat"),)
+    assert _matching_paths(target, "**/.*.dat", root) == (str(tree / ".hidden.dat"),)
+    assert _matching_paths(target, "**/.hidden/*.dat", root) == (str(root / ".hidden" / "other.dat"),)
     assert _matching_paths(target, "outside.dat", root) == ()
     (root / "alias").symlink_to(outside)
     for pattern in ("../work1/outside.dat", str(outside), "a/../../work1/outside.dat", "alias", "ali*", str(root / "ali*")):

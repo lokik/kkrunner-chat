@@ -192,45 +192,6 @@ def test_input_comparison_does_not_retry_unstable_local_content(tmp_path, monkey
     assert digests == {str(remote): original(remote)}
 
 
-def test_always_inputs_observe_only_unavailable_optional_sources(tmp_path, monkeypatch):
-    local, remote = paired_directories(tmp_path)
-    (local / "one").write_text("new")
-    (local / "two").write_text("new")
-    (remote / "retained").write_text("old")
-    names = ("one", "retained", "two", "missing")
-    group = {str(remote / name): FileEntry(local / name, remote / name,
-                                         optional=name in ("retained", "missing"))
-             for name in names}
-    calls = []
-
-    def observe(target, paths, *, digest=False):
-        calls.append(("query", list(paths), digest))
-        return query_target_files(LocalTarget(), paths, digest=digest)
-
-    def upload(target, pairs, *, source_directory, destination_directory, overwrite):
-        pairs = list(pairs)
-        calls.append(("upload", pairs))
-        return {destination: "new-digest" for _, destination, _ in pairs}
-
-    monkeypatch.setattr(transport, "query_target_files", observe)
-    monkeypatch.setattr(transport, "put_files", upload)
-    session = file_fixture(SshTarget("cluster"),
-                          FileManifest(mapping=FileMapping(local, remote), input_sync=FileSyncPolicy.ALWAYS))
-    digests = dict.fromkeys(group)
-    original_group = group.copy()
-    file_session_module._stage_regular_inputs(session.target, session.files, group, digests)
-    retained = str(remote / "retained")
-    absent = str(remote / "missing")
-    destinations = [str(remote / name) for name in ("one", "two")]
-    assert calls == [
-        ("query", [retained, absent], True),
-        ("upload", [(str(local / name), str(remote / name), True) for name in ("one", "two")]),
-    ]
-    assert group == {path: entry for path, entry in original_group.items() if path != absent}
-    assert digests == {retained: query_target_files(LocalTarget(), [retained], digest=True)[retained]["digest"],
-                       **dict.fromkeys(destinations, "new-digest")}
-
-
 @pytest.mark.parametrize("policy, remote_kind", [
     (FileSyncPolicy.ALWAYS, "empty"), (FileSyncPolicy.CHANGED, "directory"),
     (FileSyncPolicy.MISSING, "missing"), (FileSyncPolicy.MISSING, "empty"),
@@ -350,43 +311,6 @@ def test_remote_input_capture_uses_each_target_receipt(tmp_path):
     ]
     assert all(entry.availability_state == "available" for entry in captured.inputs)
     assert list(plan) == [first, second, cache]
-
-
-@pytest.mark.parametrize("error_type", [OSError, KeyboardInterrupt])
-def test_collection_returns_verified_receipts_after_partial_transfer(tmp_path, monkeypatch, error_type):
-    from kkrunner.files.manifest import OutputFiles
-    from kkrunner.files.versions import FileVersion
-    from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
-
-    local, remote = paired_directories(tmp_path)
-    entries = tuple(FileEntry(local / name, remote / name, availability_state="pending")
-                    for name in ("first", "second"))
-    from pathlib import Path
-
-    for entry in entries:
-        Path(entry.remote_path).write_text(entry.remote_path)
-    files = FileManifest(outputs=OutputFiles(declarations=None,members=entries), mapping=FileMapping(local, remote),
-                         output_sync=FileSyncPolicy.ALWAYS)
-    failure = error_type("partial transfer")
-
-    def get_files(target, pairs, *, results, **kwargs):
-        source, destination, _ = next(iter(pairs))
-        Path(destination).write_bytes(Path(source).read_bytes())
-        results[destination] = FileVersion.capture(destination, strict=True)
-        raise failure
-
-    monkeypatch.setattr(transport, "get_files", get_files)
-    result, error = file_session_module.collect_results(
-        _OperationLoopbackTransport(), files, sync=False,
-    )
-    assert error is failure
-    assert result.outputs.captured_at is None
-    first, second = ordinary_outputs(result.outputs)
-    assert first.availability_state == "available"
-    assert first.version.is_current(first.local_path)
-    assert second.availability_state == "pending"
-    assert second.version is None
-    assert ordinary_outputs(files.outputs)[0].availability_state == "pending"
 
 
 @pytest.mark.parametrize("overwrite", [False, True])

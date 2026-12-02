@@ -236,26 +236,6 @@ def test_directory_output_cleanup_uses_exact_declared_name(tmp_path, name):
     assert (other / "data").read_text() == "old"
 
 
-def test_manifest_primary_role_selects_one_literal_input(tmp_path):
-    auxiliary = ExecutionSpec.from_declarations(("true",),directory=tmp_path, input_files=("*.dat",))
-    files = auxiliary.files
-    assert files.input is None
-    assert files.input_path is None
-    assert files.inputs[0].is_pattern()
-    spec = ExecutionSpec.from_declarations(auxiliary.argv, directory=tmp_path,
-        input_file=FileSpec("input[1]", write=True),
-        input_files=("*.dat", FileSpec("input[1]")),
-    )
-    files = spec.files
-    primary = str(tmp_path / "input[1]")
-    assert files.input_path == primary
-    assert files.input.write
-    assert len(files.inputs) == 2
-    assert files.input is files.inputs[0]
-    assert not files.input.is_pattern()
-    assert files.inputs[1].is_pattern()
-
-
 def test_protection_request_accepts_named_auxiliary_file_handle(tmp_path):
     path = tmp_path / "input.dat"
     with path.open("w") as stream:
@@ -434,11 +414,11 @@ def test_shared_named_input_roles_survive_materialization(tmp_path, present, nam
     from kkrunner.files import FileManifest
 
 
-    source = tmp_path / "shared.dat"
+    source = tmp_path / "shared[1].dat"
     if present:
         source.write_text("input")
     spec = ExecutionSpec.from_declarations(("unused",),
-        directory=tmp_path, input_file=source if named else None, stdin=source if named else None,
+        directory=tmp_path, input_file=FileSpec(source, write=True) if named else None, stdin=source if named else None,
         input_files=(source if named else FileSpec(source, optional=True),),
     )
     _, session = mapped_file_session(execution_configuration(target=LocalTarget()), spec)
@@ -449,6 +429,7 @@ def test_shared_named_input_roles_survive_materialization(tmp_path, present, nam
     if present:
         member, = files.inputs
         assert files.input is files.stdin is member
+        assert member.write and not member.is_pattern()
         assert files.input.version is not None
     else:
         assert not files.inputs

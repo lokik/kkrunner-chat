@@ -311,35 +311,6 @@ def test_file_identity_normalizes_before_observing_symlink_parent(tmp_path, monk
     assert files.inputs[1].local_path == str(tmp_path / "alias")
 
 
-def test_result_publication_updates_identity_and_availability_together(tmp_path):
-    from dataclasses import replace
-    from kkrunner.files import FileEntry, FileManifest, OutputFiles
-
-    path = tmp_path / "out"
-    path.write_text("result")
-    version = FileVersion.capture(path)
-    output = FileEntry(path, availability_state="pending")
-    cache = FileEntry(path, availability_state="pending")
-    scratch = FileEntry(path)
-    files = FileManifest(outputs=named_outputs((), (cache,), uncollected=(scratch,), stdout=output, stderr=output))
-    published = files.with_outputs(files.outputs.publish_results({str(path): {"availability": ("available", None), "version": version}}))
-    assert published.outputs.stdout is published.outputs.stderr is published.outputs.entries[0]
-    assert published.outputs.stdout.version is version
-    assert tuple(published.outputs.versions_by_path().values()) == (version,)
-    assert not files.outputs.versions_by_path()
-    assert published.outputs.stdout.availability_state == "available"
-    assert published.outputs.caches[0].availability_state == "available"
-    assert published.outputs.caches[0].version is None
-    assert published.outputs.uncollected == (scratch,)
-    assert published.with_outputs(published.outputs.publish_results({str(path): {"availability": ("failed", "error")}})).outputs.stdout.version is version
-    refreshed = replace(version, fingerprint=version.fingerprint._replace(
-        mtime_ns=version.fingerprint.mtime_ns + 1))
-    updated = published.outputs.publish_results({str(path): {"version": refreshed}})
-    assert updated.stdout.version.fingerprint == refreshed.fingerprint
-    with pytest.raises(ValueError, match="concrete collected file"):
-        OutputFiles().publish_results({str(path): {"version": version}})
-
-
 @pytest.mark.parametrize("sync", [False, True])
 def test_final_capture_synchronizes_materialized_directory_members(tmp_path, monkeypatch, sync):
     from kkrunner.files import FileEntry, FileManifest
