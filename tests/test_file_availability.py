@@ -280,8 +280,8 @@ def test_output_exclusions_use_literal_directory_identity(tmp_path, remote):
         return FileEntry(local_path=tmp_path / name, remote_path=str(root / name), **kwargs)
 
     files = FileManifest(
-        input_path=tmp_path / "input.dat",
-        stdin_path=tmp_path / "stdin.dat",
+        input_path=str(tmp_path / "input.dat"),
+        stdin_path=str(tmp_path / "stdin.dat"),
         input_declarations=(entry("input.dat"), entry("additional.dat"), entry("stdin.dat")),
         outputs=OutputFiles(declarations=(entry("*.dat", kind="pattern"),), uncollected=(entry("scratch*.dat", kind="pattern"),), caches=(entry("cache[1]", kind="tree"),)))
     excluded = output_exclusion(files, remote=remote)
@@ -568,7 +568,7 @@ def test_manifest_mapping_preserves_roles(tmp_path):
     local.mkdir()
     remote.mkdir()
     entry = lambda name, **kwargs: FileEntry(local / name, **kwargs)
-    files = FileManifest(input_path=local / "main", input_declarations=(entry("main"), entry("input"), entry("stdin")), stdin_path=local / "stdin",
+    files = FileManifest(input_path=str(local / "main"), input_declarations=(entry("main"), entry("input"), entry("stdin")), stdin_path=str(local / "stdin"),
                          outputs=named_outputs((entry("output"),), uncollected=(entry("scratch"),), caches=(entry("cache", remote_path=remote / "cache"),
                                  FileEntry(remote_path=remote / "remote-only")), stdout=entry("stdout"), stderr=entry("stderr"),
                                  cache_baselines=((str(remote / "cache"), FileFingerprint(10, 20, 0o100644, 0, 0, 0)), (str(remote / "remote-only"), FileFingerprint(30, 40, 0o100644, 0, 0, 0)))))

@@ -5,6 +5,7 @@ import pytest
 
 from kkrunner import RunFileState, RunState
 from kkrunner.files import FileEntry, FileManifest, FileMapping, OutputFiles
+from kkrunner.files.manifest import FileSyncPolicy
 from kkrunner.runs.conflicts import FileConflict, conflicting_files, submission_conflicts
 from kkrunner.runs.records import RunRecord
 from kkrunner.targets import SshTarget
@@ -40,7 +41,7 @@ def test_reservations_follow_phase_role_and_filesystem(tmp_path, filesystem, pol
                             stdout_index=0, stderr_index=1,
                             caches=(entry("cache", write=explicit), *((entry("remote-cache"),) if remote else ()))),
         mapping=FileMapping(tmp_path, "/work", shared_filesystem=filesystem == "shared") if remote else None,
-        input_sync=policy, output_sync=policy)
+        input_sync=FileSyncPolicy(policy), output_sync=FileSyncPolicy(policy))
     record = RunRecord.new(directory=tmp_path, remote_directory="/work" if remote else None,
                            target=SshTarget("cluster") if remote else None, files=files)
     if phase != RunFileState.NEW:
@@ -70,7 +71,7 @@ def test_reservations_follow_phase_role_and_filesystem(tmp_path, filesystem, pol
         return RunRecord.new(directory=tmp_path, **options, files=FileManifest(
             input_declarations=() if write else entries, outputs=OutputFiles(declarations=entries if write else ()),
             mapping=FileMapping(tmp_path, "/work") if namespace == "target" else None,
-            input_sync="never", output_sync="never"))
+            input_sync=FileSyncPolicy.NEVER, output_sync=FileSyncPolicy.NEVER))
 
     for namespace, reads, writes in (("local", local_read, local_write),
                                       *((("target", target_read, target_write),) if remote else ())):
@@ -91,7 +92,7 @@ def test_open_named_stream_is_reserved_as_local_write_even_without_transfer(tmp_
         manifest = FileManifest.from_declarations(directory=tmp_path, output_file=stream)
         manifest = replace(manifest,
             outputs=replace(manifest.outputs, declarations=(replace(manifest.outputs.stdout, remote_path="/work/out"),)),
-            mapping=FileMapping(tmp_path, "/work"), output_sync="never")
+            mapping=FileMapping(tmp_path, "/work"), output_sync=FileSyncPolicy.NEVER)
         remote = RunRecord.new(directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"), files=manifest)
         local = RunRecord.new(directory=tmp_path, files=FileManifest(input_declarations=(FileEntry(path),)))
         assert submission_conflicts(remote, local)

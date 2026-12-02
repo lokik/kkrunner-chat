@@ -109,7 +109,7 @@ def test_submission_maps_all_roles_without_execution_spec(tmp_path):
                       FileSpec("scratch", collect=False)),
         cache_files="cache", input_sync="missing", output_sync="always",
     )
-    directory, files = map_submission(target, declared, WorkingDirectory(work), mapping, tmp_path.resolve())
+    directory, files = map_submission(target, declared, WorkingDirectory(str(work)), mapping, tmp_path.resolve())
     assert directory.target == "/remote/work"
     assert files.mapping == mapping
     assert (files.input_sync, files.output_sync) == ("missing", "always")
@@ -205,7 +205,7 @@ def test_shared_mapping_does_not_own_run_transfer_policies(tmp_path):
     for input_sync, output_sync in (("missing", "never"), ("always", "changed")):
         spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path,
                     mapping=mapping, input_sync=input_sync, output_sync=output_sync)
-        directory, files = map_submission(target, spec.files, WorkingDirectory(tmp_path), mapping, tmp_path.resolve())
+        directory, files = map_submission(target, spec.files, WorkingDirectory(str(tmp_path)), mapping, tmp_path.resolve())
         assert files.mapping == mapping
         assert (files.input_sync, files.output_sync) == (input_sync, output_sync)
         assert FileManifest.from_dict(asdict(files)) == files

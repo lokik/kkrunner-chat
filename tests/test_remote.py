@@ -888,7 +888,7 @@ def test_directory_transfer_rejects_non_directory_local_path(tmp_path, role, kin
     entry = FileEntry(local, remote, kind="tree")
     files = FileManifest(input_declarations=(entry,) if role == "input" else (),
                          outputs=OutputFiles(declarations=(entry,) if role == "output" else ()), mapping=mapping,
-                         input_sync="always", output_sync="always")
+                         input_sync=FileSyncPolicy.ALWAYS, output_sync=FileSyncPolicy.ALWAYS)
     session = file_fixture(LoopbackFileTransfer(), files)
     with pytest.raises(ValueError, match="directory"):
         if role == "input":
@@ -961,7 +961,7 @@ def test_mapped_result_download_respects_source_root(tmp_path, inside, tree):
     source.write_bytes(b"payload")
     files = FileManifest(
         outputs=OutputFiles(declarations=(FileEntry(destination, mapped, kind="tree" if tree else "file"),)),
-        mapping=FileMapping(local, remote), output_sync="always")
+        mapping=FileMapping(local, remote), output_sync=FileSyncPolicy.ALWAYS)
     session = file_fixture(_OperationLoopbackTransport(), files)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     if inside:
@@ -998,7 +998,7 @@ def test_cache_directory_creates_local_tree_only_for_selected_members(tmp_path, 
     if changed:
         member.write_bytes(b"changed cache")
     files = FileManifest(outputs=OutputFiles(caches=(FileEntry(local, remote, kind="tree"),),
-        cache_baselines=baselines), mapping=FileMapping(tmp_path, tmp_path), output_sync=policy)
+        cache_baselines=baselines), mapping=FileMapping(tmp_path, tmp_path), output_sync=FileSyncPolicy(policy))
     session = file_fixture(_OperationLoopbackTransport(), files)
     discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0), sync=False)
     if policy == "never" or baseline_exists and not changed:

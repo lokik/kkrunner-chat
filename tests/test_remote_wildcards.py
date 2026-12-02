@@ -125,7 +125,7 @@ def test_concrete_results_share_observation_across_declarations(tmp_path, transf
             FileEntry(local / "part-*.dat", remote / "part-*.dat", kind="pattern"),
             FileEntry(local / "tree", remote / "tree", kind="tree"),
         )),
-        mapping=FileMapping(local, remote), output_sync="always")
+        mapping=FileMapping(local, remote), output_sync=FileSyncPolicy.ALWAYS)
     session = file_fixture(Target(), files)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     discover_fixture(session, status)

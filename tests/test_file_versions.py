@@ -372,7 +372,7 @@ def test_file_identity_normalizes_before_observing_symlink_parent(tmp_path, monk
     spelling = "alias/../value"
     version = FileVersion.capture(spelling, require_digest=True)
     entry = FileEntry(spelling, version=version)
-    files = FileManifest(input_declarations=None, input_members=(entry,), input_path=spelling, stdin_path=spelling)
+    files = FileManifest(input_declarations=None, input_members=(entry,), input_path=entry.local_path, stdin_path=entry.local_path)
     assert version.digest == FileVersion.capture(path, require_digest=True).digest
     assert entry.local_path == str(path)
     assert files.input is files.stdin is entry

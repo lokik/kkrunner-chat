@@ -145,7 +145,7 @@ def test_processing_preserves_the_original_input_snapshot(tmp_path, input_change
     output.write_bytes(b"captured result")
     source.write_bytes(b"original input")
     files = FileManifest(input_declarations=None,
-        input_path=source,
+        input_path=str(source),
         input_members=(FileEntry(source, version=FileVersion.capture(source)),),
         outputs=named_outputs(stdout=FileEntry(output)))
     record = manager.store.save(RunRecord.new(store=manager.store,
@@ -381,7 +381,7 @@ def test_inspect_captured_primary_without_publishing(tmp_path, change):
     for path in (source, output, auxiliary, stderr):
         path.write_text("original")
     files = FileManifest(input_declarations=None,
-        input_path=source,
+        input_path=str(source),
         input_members=(FileEntry(source, version=FileVersion.capture(source)),),
         outputs=named_outputs((FileEntry(auxiliary),), stdout=FileEntry(output), stderr=FileEntry(stderr)))
     record = manager.store.save(manager.new_record(directory=tmp_path, files=files))

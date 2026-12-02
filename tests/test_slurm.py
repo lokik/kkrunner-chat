@@ -362,7 +362,7 @@ def test_slurm_observation_rejects_invalid_handle_before_target_io(monkeypatch):
     monkeypatch.setattr(LocalTarget, "follow", unexpected)
     with pytest.raises(ValueError, match="Invalid remote execution id"):
         run_on_client_loop_sync(follow_native,
-            ExecutionMetadata(LocalTarget(), WorkingDirectory("."), "invalid", backend=BackendConfig("slurm")),
+            ExecutionMetadata(LocalTarget(), WorkingDirectory.from_path("."), "invalid", backend=BackendConfig("slurm")),
             lambda *_: None, subscription=None, follow_options=dict(
                 stdout_path="out", stderr_path=None,
                 stdout_offset=0, stderr_offset=None,

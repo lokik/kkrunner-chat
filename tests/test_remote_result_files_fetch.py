@@ -17,7 +17,7 @@ from ._helpers import save_snapshot
 from kkrunner import RunFileState
 from kkrunner import RunState
 from kkrunner.files import FileEntry, FileManifest, FileState, FileVersion
-from kkrunner.files.manifest import FileMapping
+from kkrunner.files.manifest import FileMapping, FileSyncPolicy
 from kkrunner.targets import SshTarget, LocalTarget
 from kkrunner.runs.processing import finish_files
 from kkrunner.client.file_access import plan_result_downloads
@@ -232,7 +232,7 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
             files = FileManifest(
                 outputs=OutputFiles(declarations=(entry,) if concurrent == "remote_writer" else ()),
                 input_declarations=(entry,) if concurrent == "remote_reader" else (),
-                mapping=FileMapping(str(unrelated.parent), str(remote), filesystem_id="cluster-fs"), input_sync="never")
+                mapping=FileMapping(str(unrelated.parent), str(remote), filesystem_id="cluster-fs"), input_sync=FileSyncPolicy.NEVER)
             proposed = RunRecord.new(store=other.store, directory=unrelated.parent, remote_directory=remote,
                                         target=client.target, files=files)
             if concurrent == "remote_writer":
@@ -681,7 +681,7 @@ def test_ended_collection_retry_keeps_published_members(
                                    availability_state="pending") for name in names)
     files = FileManifest(
         outputs=OutputFiles(declarations=declarations if kind == "output" else (), caches=declarations if kind == "cache" else ()),
-        mapping=FileMapping(local, remote), output_sync=policy)
+        mapping=FileMapping(local, remote), output_sync=FileSyncPolicy(policy))
     record = RunRecord.new(store=None,
         directory=local, remote_directory=remote, target=target, files=files,
     )
@@ -873,7 +873,7 @@ def test_manager_persists_frozen_members_before_transfer_and_retries_after_reloa
         FileEntry(local / skipped_name, remote / skipped_name, optional=True, availability_state="pending"),
         *declarations,
     ), stdout=FileEntry(local / "stdout", remote / "stdout", availability_state="pending")),
-        mapping=FileMapping(local, remote), output_sync="always")
+        mapping=FileMapping(local, remote), output_sync=FileSyncPolicy.ALWAYS)
     record = manager.store.save(RunRecord.new(store=manager.store, directory=local,
         remote_directory=remote, target=target, backend=client.backend, files=files))
     record = save_snapshot(record, state=RunState.RUNNING,
@@ -1219,7 +1219,7 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
     files = FileManifest(
         outputs=OutputFiles(declarations=(FileEntry(pattern, remote / pattern.name, kind="pattern", optional=optional,
                            availability_state="pending"),)),
-        mapping=FileMapping(local, remote), output_sync="always")
+        mapping=FileMapping(local, remote), output_sync=FileSyncPolicy.ALWAYS)
     session = file_fixture(_OperationLoopbackTransport(), files)
     frozen = discover_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     versions = {}
@@ -1269,7 +1269,7 @@ def test_remote_collection_does_not_publish_uncollected_declaration_by_literal_n
     record = RunRecord.new(
         directory=local, remote_directory=remote, target=target,
         files=FileManifest( outputs=OutputFiles(declarations=None,members=(stream,), stdout_index=0, uncollected=(declaration,)),
-                           mapping=FileMapping(local, remote), output_sync="always"),
+                           mapping=FileMapping(local, remote), output_sync=FileSyncPolicy.ALWAYS),
     )
     record = replace(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)),
                      file_state=RunFileState.COLLECTING)
@@ -1307,7 +1307,7 @@ def test_collection_preserves_previous_identity(tmp_path, case):
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=FileManifest(
             outputs=named_outputs(stdout=stdout, stderr=stderr, concrete=True),
-            mapping=FileMapping(local, remote), output_sync="changed" if case == "retained" else "always"),
+            mapping=FileMapping(local, remote), output_sync=FileSyncPolicy.CHANGED if case == "retained" else FileSyncPolicy.ALWAYS),
     )
     record = replace(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)),
                      file_state=RunFileState.COLLECTING)

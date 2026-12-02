@@ -92,7 +92,7 @@ def _validate_mapping(mapping):
 
 def _sync_policy(name, value):
     try:
-        return FileSyncPolicy(value).value
+        return FileSyncPolicy(value)
     except ValueError as exc:
         raise ValueError(f"Invalid {name} file synchronization policy") from exc
 
@@ -335,8 +335,8 @@ class FileManifest:
     input_members: tuple[FileEntry, ...] = ()
     outputs: OutputFiles = OutputFiles()
     mapping: Optional[FileMapping] = None
-    input_sync: str = FileSyncPolicy.CHANGED.value
-    output_sync: str = FileSyncPolicy.CHANGED.value
+    input_sync: FileSyncPolicy = FileSyncPolicy.CHANGED
+    output_sync: FileSyncPolicy = FileSyncPolicy.CHANGED
     # Named roles select local paths; their metadata belongs to the collection.
     # A role may retain its requested path even when staging finds no member.
     input_path: Optional[str] = None
@@ -516,6 +516,10 @@ class FileManifest:
             fields["outputs"] = result
         if fields.get("mapping") is not None:
             fields["mapping"] = FileMapping(**fields["mapping"])
+        for name in ("input_path", "stdin_path"):
+            path = fields.get(name)
+            if path is not None and (not isinstance(path, str) or not os.path.isabs(path) or os.path.normpath(path) != path):
+                raise ValueError(f"{name} must be a canonical absolute pathname")
         manifest = cls(**fields)
         if manifest.input_declarations is None:
             if any(entry.kind not in ("file", "directory") for entry in manifest.input_members):
@@ -528,15 +532,6 @@ class FileManifest:
                 if path is not None and manifest._named_input(path) is None:
                     raise ValueError(f"{name} must select a literal input declaration")
         return manifest
-
-    def __post_init__(self):
-        for name in ("input_path", "stdin_path"):
-            path = getattr(self, name)
-            if path is not None:
-                object.__setattr__(self, name, normalized_local_path(path))
-        if self.shared_filesystem:
-            object.__setattr__(self, "input_sync", FileSyncPolicy.NEVER.value)
-            object.__setattr__(self, "output_sync", FileSyncPolicy.NEVER.value)
 
     @property
     def inputs(self):

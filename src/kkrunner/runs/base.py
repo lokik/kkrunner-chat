@@ -124,9 +124,6 @@ class ExecutionSpec:
             if any(file_path(handle, self.directory, required=True) not in named
                    for handle in self.flush_handles):
                 raise ValueError("Live file must belong to the declared file manifest")
-        if self.mapping.shared_filesystem and (
-                self.files.input_sync != "never" or self.files.output_sync != "never"):
-            object.__setattr__(self, "files", replace(self.files, input_sync="never", output_sync="never"))
         if type(self.mpi_uses_stdin) is not bool:
             raise TypeError("mpi_uses_stdin must be bool")
         if self.argv is None:

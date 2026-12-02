@@ -179,7 +179,7 @@ class RunRecord:
             if remote_directory is not None:
                 raise ValueError("Remote directory is already supplied by WorkingDirectory")
         else:
-            directory = WorkingDirectory(directory, remote_directory)
+            directory = WorkingDirectory.from_path(directory, remote_directory)
         return cls(
             id=run_id if run_id is not None else f"{now[:10].replace('-', '')}-{uuid4().hex}",
             state=RunState.NEW,

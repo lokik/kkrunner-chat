@@ -73,7 +73,7 @@ class _Transport(LoopbackFileTransfer):
 
 def _session(tmp_path, transport, spec, *, files=None):
     client = execution_configuration(SupervisedBackend, target=transport)
-    return client, (WorkingDirectory(spec.directory, tmp_path),
+    return client, (WorkingDirectory(spec.directory, str(tmp_path)),
                     file_fixture(client.target, files))
 
 

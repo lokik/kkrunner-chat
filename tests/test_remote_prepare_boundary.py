@@ -37,7 +37,7 @@ def test_rejected_preflight_preserves_error_without_observation(tmp_path, monkey
         client, spec, tracked=False,
         process_result=lambda outcome: pytest.fail("No execution to process"),
     )
-    expected_directory = WorkingDirectory(tmp_path, "/remote" if remote else None)
+    expected_directory = WorkingDirectory(str(tmp_path), "/remote" if remote else None)
 
     def rejected(record, **kwargs):
         assert record is run.record
@@ -405,6 +405,6 @@ def test_submission_cannot_remap_materialized_files(tmp_path, files, monkeypatch
     monkeypatch.setattr(FileMapping, "resolve", unexpected)
     with pytest.raises(ValueError, match="unmaterialized declarations"):
         file_session_module.map_submission(
-            SshTarget("cluster"), files, WorkingDirectory(tmp_path), FileMapping(tmp_path), tmp_path.resolve(),
+            SshTarget("cluster"), files, WorkingDirectory(str(tmp_path)), FileMapping(tmp_path), tmp_path.resolve(),
         )
 

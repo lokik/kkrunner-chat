@@ -3,6 +3,7 @@ from tests._helpers import selected_outputs
 from kkrunner.runs import observation as run_observation
 from tests._helpers import named_outputs
 from kkrunner.files import FileEntry, FileManifest, FileMapping
+from kkrunner.files.manifest import FileSyncPolicy
 from kkrunner.runs.records import RunRecord
 from tests._helpers import reserve_submitting
 from kkrunner.files import OutputFiles
@@ -126,7 +127,7 @@ def test_owned_collection_preserves_materialized_inputs_and_native_facts(
     output = tmp_path / "out"
     output.write_text("result")
     manifest = FileManifest(input_declarations=None,
-        input_path=source, input_members=(FileEntry(source, version=baseline),),
+        input_path=str(source), input_members=(FileEntry(source, version=baseline),),
         outputs=OutputFiles(declarations=(FileEntry(output),)))
     record = store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=manifest,
                                       processing_required=processing_required))
@@ -477,8 +478,8 @@ def test_reserved_namespace_cannot_be_changed_by_file_update(tmp_path, memory):
     for files in (
         replace(record.files, mapping=replace(record.files.mapping, filesystem_id="other")),
         replace(record.files, mapping=replace(record.files.mapping, remote_root="/other")),
-        replace(record.files, input_sync="never"),
-        replace(record.files, output_sync="never"),
+        replace(record.files, input_sync=FileSyncPolicy.NEVER),
+        replace(record.files, output_sync=FileSyncPolicy.NEVER),
     ):
         with pytest.raises(ValueError, match="Reserved filesystem namespace"):
             record.update_files(files=files)

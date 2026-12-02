@@ -911,7 +911,7 @@ def test_captured_outcome_input_uses_only_applicable_evidence(tmp_path, evidence
     elif evidence == "uncaptured_missing":
         source.unlink()
     inputs = (FileEntry(source),) if captured is None else entries
-    files = FileManifest(input_path=source, input_declarations=inputs,
+    files = FileManifest(input_path=str(source), input_declarations=inputs,
                          outputs=OutputFiles(declarations=None,captured_at=captured) if captured is not None else OutputFiles())
     outcome = captured_outcome(RunRecord.new(directory=tmp_path, files=files).update_native(
         ExecutionStatus(RunState.FINISHED, return_code=0),
@@ -932,7 +932,7 @@ def test_captured_directory_input_requires_current_members(tmp_path, change):
     unrelated = tmp_path / "input-sibling"
     unrelated.mkdir()
     files = FileManifest(input_declarations=None,
-        input_path=root, input_members=(
+        input_path=str(root), input_members=(
             FileEntry(root, kind="directory", availability_state="available"),
             FileEntry(child, kind="directory", availability_state="available"),
             FileEntry(source, version=FileVersion.capture(source)),

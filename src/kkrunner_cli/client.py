@@ -48,7 +48,7 @@ def _direct(args):
 
     backend = backend_for_handle(args.remote_id)
     target = SshTarget(args.host, options=args.ssh_option) if args.host else LocalTarget()
-    execution = ExecutionMetadata(target, WorkingDirectory("."), args.remote_id,
+    execution = ExecutionMetadata(target, WorkingDirectory.from_path("."), args.remote_id,
                                   backend=BackendConfig(backend.name))
     if args.action == "follow":
         return follow_saved_execution(

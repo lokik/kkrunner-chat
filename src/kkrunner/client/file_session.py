@@ -102,7 +102,8 @@ def map_submission(target, files, directory, mapping, local_root):
         path = mapped_path(entry.local_path)
         return entry if path == entry.remote_path else replace(entry, remote_path=path)
 
-    policy = {} if target.supports_file_transfer else dict(input_sync="never", output_sync="never")
+    policy = ({} if file_transport.requires_file_transfer(target, shared_filesystem=mapping.shared_filesystem)
+              else dict(input_sync=FileSyncPolicy.NEVER, output_sync=FileSyncPolicy.NEVER))
     outputs = files.outputs
     files = replace(files, mapping=mapping, input_declarations=tuple(map(mapped, files.input_declarations)),
                     outputs=replace(outputs, declarations=tuple(map(mapped, outputs.declarations)),
@@ -114,7 +115,7 @@ def map_submission(target, files, directory, mapping, local_root):
 
 def _stage_regular_inputs(endpoint, manifest, plan, digests):
     """Stage resolved regular files and remove absent optional members from the plan."""
-    policy = FileSyncPolicy(manifest.input_sync)
+    policy = manifest.input_sync
     uploads = []
     candidates = {}
     for target, entry in plan.items():
@@ -483,7 +484,7 @@ def collect_results(target, files, *, sync=True, digest_regular_files=True):
     try:
         if not local:
             files, error = _collect_remote_results(
-                target, files, policy=FileSyncPolicy(files.output_sync),
+                target, files, policy=files.output_sync,
                 digest_regular_files=digest_regular_files,
             )
             if error is not None:
