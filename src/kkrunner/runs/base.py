@@ -163,14 +163,10 @@ class ExecutionSpec:
 
         def path(entry):
             ref = project(entry)
-            if ref is None or not isinstance(ref.path, str) or not ref.path:
+            if ref is None:
                 raise ValueError("Target file paths must be nonempty strings")
             return quote_pattern_root(ref.path, ref.pattern_root) if ref.pattern else ref.path
 
-        if not isinstance(directory.target, str) or not directory.target:
-            raise ValueError("Execution directory must be a nonempty string")
-        if any(not isinstance(target, str) or not target for target in selected):
-            raise ValueError("Selected target paths must be nonempty strings")
         mapped = {entry.local_path: target for target, entry in selected.items()} if remote else {}
         protected = {(target, False): entry.kind for target, entry in selected.items()}
         for entry in (*(entry for entry in files.inputs if not entry.is_pattern()), *files.outputs.caches):

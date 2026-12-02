@@ -19,7 +19,7 @@ from kkrunner.backends.support.messages import (
 )
 from kkrunner.remote.handles import decode_handle, encode_handle
 
-from kkrunner.backends.support.process import mpi_launcher_arguments
+from kkrunner.backends.support.process import mpi_command
 from kkrunner.backends.support.scheduler import prepare_outputs, scheduler_payload, scheduler_status
 from kkrunner.execution import RunState
 from kkrunner.support.growing_file_tail import controlled_named_files
@@ -104,7 +104,7 @@ class PsijBackend(Backend):
     @staticmethod
     def submit(request: ExecutionRequest) -> SubmissionReply:
         try:
-            options = PsijBackend.validate_options(**dict(request.get("backend_options") or {}))
+            options = PsijBackend.validate_options(**(request.get("backend_options") or {}))
             validate_request(request)
             psij, executor = _create_executor(options)
             argv, stdin, mpi = scheduler_payload(request)
@@ -113,7 +113,7 @@ class PsijBackend(Backend):
                 if mpi.get("launcher"):
                     # This builds a future compute-node command. The submission host's
                     # PATH/filesystem cannot establish whether that payload exists.
-                    argv = [*mpi_launcher_arguments(mpi.get("launcher"), mpi.get("process_count")), *argv]
+                    argv = mpi_command(mpi["launcher"], mpi.get("process_count"), argv)
                 else:
                     if mpi.get("process_count") is not None:
                         resources = psij.ResourceSpecV1(process_count=mpi.get("process_count"))

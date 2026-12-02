@@ -203,7 +203,7 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
     # filesystem setup proves that submission never started, unlike a lost
     # reply after Popen.
     try:
-        SupervisedBackend.validate_options(**dict(request.get("backend_options") or {}))
+        SupervisedBackend.validate_options(**(request.get("backend_options") or {}))
         validate_request(request)
         if not request["detached"] and initial_follower is None:
             raise ValueError("Attached supervisor requires an initial observer")

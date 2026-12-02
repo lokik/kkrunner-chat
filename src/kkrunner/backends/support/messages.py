@@ -12,11 +12,6 @@ from kkrunner.execution import RunState, validate_command, validate_mpi_options
 from kkrunner.support.decorators import depends_on, portable
 
 
-class BackendOptions(TypedDict, total=False):
-    executor_name: str
-    url: Optional[str]
-
-
 class MpiOptions(TypedDict, total=False):
     required: bool
     autodetect: bool
@@ -32,7 +27,7 @@ class _CommandRequest(TypedDict):
 
 
 class ExecutionRequest(_CommandRequest, total=False):
-    backend_options: BackendOptions
+    backend_options: dict[str, object]
     submission_key: Optional[str]
     mpi_argv: Optional[List[str]]
     mpi_uses_stdin: bool
@@ -88,9 +83,6 @@ RecoveryReply = Optional[RecoveryReceipt]
 def validate_request(request):
     """Check prepared target values without changing their meaning or copying them."""
     import os
-
-    if "launch" in request or "staging" in request:
-        raise ValueError("Target requests accept MPI options, not client staging configuration")
 
     def path(value):
         if not isinstance(value, str) or not value:

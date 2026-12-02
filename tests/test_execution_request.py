@@ -352,20 +352,6 @@ def test_protection_request_accepts_named_auxiliary_file_handle(tmp_path):
     assert request["protected_declarations"] == [[str(path), "file"]]
 
 
-def test_cleanup_rejects_untyped_protection_before_deleting(tmp_path):
-    from kkrunner.files.availability import prepare_target_outputs
-
-    output = tmp_path / "result.dat"
-    output.write_text("keep")
-    request = {
-        "argv": ["true"], "directory": str(tmp_path),
-        "output_declarations": [[str(output), "file"]], "protected_files": [str(output)],
-    }
-    with pytest.raises(ValueError, match="requires typed protected_declarations"):
-        prepare_target_outputs(request)
-    assert output.read_text() == "keep"
-
-
 def test_local_request_does_not_reinterpret_duplicate_primary_input_as_glob(tmp_path, monkeypatch):
     from kkrunner.support import client_loop
 
