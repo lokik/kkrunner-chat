@@ -899,7 +899,8 @@ def test_get_files_batches_independent_failures_and_required_digests(tmp_path, m
 
     if best_effort:
         second_verified = destination / "verified-copy"
-        assert transfer([valid_member, verified_member, ("verified", second_verified, expected),
+        (source / "verified-copy").write_bytes(b"payload")
+        assert transfer([valid_member, verified_member, ("verified-copy", second_verified, expected),
                          ("missing", "missing", False), ("collision", "collision", expected)]) is results
         assert list(results) == list(map(str, (valid, verified, second_verified, missing, collision)))
         assert results[str(second_verified)].digest == expected
