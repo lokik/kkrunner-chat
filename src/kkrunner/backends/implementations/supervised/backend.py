@@ -61,10 +61,6 @@ class SupervisedBackend(Backend):
     flexible_detachment = True
 
     @staticmethod
-    def acknowledge_submission(run_id: str) -> bool:
-        return mailbox.acknowledge_submission(run_id)
-
-    @staticmethod
     def submit(request: ExecutionRequest) -> SubmissionReply:
         """Launch a detached calculation without an initial observer."""
         return _submit(request)
@@ -103,7 +99,7 @@ class SupervisedBackend(Backend):
     @staticmethod
     def cancel(remote_id: str, timeout: float = 1.0) -> StatusReply:
         handle = decode_supervised_handle(remote_id)
-        status = _status(handle)
+        status = _status(handle, remote_id)
         if RunState(status["state"]).is_terminal:
             # Native termination precedes output publication. There is
             # nothing left to cancel even if the receipt is not yet ready.
@@ -123,7 +119,7 @@ class SupervisedBackend(Backend):
             error = exc
         # The worker may retire during dispatch. All handled outcomes share
         # one fresh observation; do not mask failures of a live worker.
-        status = _status(handle)
+        status = _status(handle, remote_id)
         if error is not None and not RunState(status["state"]).is_terminal:
             raise error
         return status
@@ -131,7 +127,7 @@ class SupervisedBackend(Backend):
     @staticmethod
     def acknowledge(remote_id: str) -> bool:
         handle = decode_supervised_handle(remote_id)
-        facts = _status(handle)
+        facts = _status(handle, remote_id)
         if RunState(facts["state"]).is_terminal and not facts.get("output_pending"):
             return mailbox.remove_state(handle["receipt_id"])
         return False
@@ -140,10 +136,14 @@ class SupervisedBackend(Backend):
     def recover(
         run_id: str, backend_options: dict, *, submitted_at: str | None = None,
     ) -> RecoveryReply:
-        receipt = mailbox.recover_submission(run_id)
-        if receipt is not None:
-            decode_supervised_handle(receipt.get("remote_id") if isinstance(receipt, dict) else None)
-        return receipt
+        receipt_id = mailbox.receipt_id_for_submission(run_id)
+        receipt = mailbox.read_receipt(receipt_id)
+        if receipt is None:
+            return None
+        remote_id = receipt["remote_id"]
+        if decode_supervised_handle(remote_id)["receipt_id"] != receipt_id:
+            raise ValueError("Invalid remote execution id")
+        return {"remote_id": remote_id}
 
     @staticmethod
     @framed_operation
@@ -173,17 +173,18 @@ class SupervisedBackend(Backend):
 
 
 def _status_for_identity(remote_id):
-    return _status(decode_supervised_handle(remote_id))
+    return _status(decode_supervised_handle(remote_id), remote_id)
 
 
-def _status(handle) -> StatusReply:
+def _status(handle, remote_id) -> StatusReply:
     """Observe an already validated supervisor handle."""
     # Probe first: a confirmed dead worker cannot publish a later state.
     # An alive worker may advance during the read; either snapshot is valid.
     running = handle["identity"].is_running()
-    facts = mailbox.read_state(handle["receipt_id"])
+    receipt = mailbox.read_receipt(handle["receipt_id"])
     error = "Supervisor exited without an available output receipt" if running is False else None
-    if facts is not None:
+    if receipt is not None and receipt["remote_id"] == remote_id:
+        facts = receipt["status"]
         if RunState(facts["state"]).is_terminal:
             if error is not None and facts.get("output_pending"):
                 return dict(facts, output_pending=False, file_error=error)

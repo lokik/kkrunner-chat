@@ -101,7 +101,7 @@ def test_backends_without_receipts_do_not_invoke_acknowledgements(backend, monke
     from kkrunner import RunState, RunFileState
     record = SimpleNamespace(execution=execution, state=RunState.FINISHED,
                              file_state=RunFileState.DONE, file_failure_phase=None)
-    assert acknowledge_receipts(record, submission=True, result=True) is False
+    assert acknowledge_receipts(record) is False
 
 
 @pytest.mark.parametrize("options", ({"executor_name": ""}, {"url": ""}))

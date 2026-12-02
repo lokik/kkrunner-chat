@@ -329,16 +329,15 @@ def test_tracked_receipts_use_caller_thread(tmp_path, monkeypatch):
     caller = []
 
     async def invoke_async(target, operation, *args, **kwargs):
-        assert operation.method not in ("acknowledge_submission", "acknowledge")
+        assert operation.method != "acknowledge"
         return await original_async(target, operation, *args, **kwargs)
 
     def invoke_sync(target, operation, *args, **kwargs):
-        if operation.method in ("acknowledge_submission", "acknowledge"):
+        if operation.method == "acknowledge":
             assert threading.get_ident() == caller[0]
             record = manager.store.get(run.id)
             assert record.execution.backend_id is not None
-            if operation.method == "acknowledge":
-                assert record.state == kkrunner.RunState.FINISHED
+            assert record.state == kkrunner.RunState.FINISHED
             receipts.append(operation.method)
         return original_sync(target, operation, *args, **kwargs)
 
@@ -352,7 +351,7 @@ def test_tracked_receipts_use_caller_thread(tmp_path, monkeypatch):
     monkeypatch.setattr(target_type, "call_async", invoke_async)
     monkeypatch.setattr(target_type, "call", invoke_sync)
     assert asyncio.run(exercise()).return_code == 0
-    assert receipts == ["acknowledge_submission", "acknowledge"]
+    assert receipts == ["acknowledge"]
 
 
 @pytest.mark.parametrize("stale_submission", [False, True])
@@ -389,9 +388,7 @@ def test_run_requires_explicit_refresh_of_conflicting_reservation(
         if name == "status" and args[0] == ["old-native"]:
             operations.append(name)
             return [{"state": "finished", "return_code": None}]
-        if name in ("acknowledge_submission", "acknowledge") and args[0] in (
-            "old-submission", "old-native",
-        ):
+        if name == "acknowledge" and args[0] == "old-native":
             operations.append(name)
             return True
         return original(target, operation, *args, **kwargs)
@@ -409,7 +406,7 @@ def test_run_requires_explicit_refresh_of_conflicting_reservation(
     assert manager.store.get(run.id).state is kkrunner.RunState.FINISHED
     assert (tmp_path / "out").read_text() == "new\n"
     if stale_submission:
-        assert operations == ["recover", "acknowledge_submission", "status", "acknowledge"]
+        assert operations == ["recover", "status", "acknowledge"]
     else:
         assert operations == ["status"]
 

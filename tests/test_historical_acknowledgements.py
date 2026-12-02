@@ -24,8 +24,8 @@ from kkrunner.execution import ExecutionStatus
 from kkrunner.runs.manager import RunManager
 
 
-@pytest.mark.parametrize("mode, submission_error", [("active", False), ("finished", False), ("finished", True), ("missing", False)])
-def test_receipt_reconciliation_is_explicit_and_needs_no_history_scan(tmp_path, monkeypatch, mode, submission_error):
+@pytest.mark.parametrize("mode", ["active", "finished", "missing"])
+def test_receipt_reconciliation_is_explicit_and_needs_no_history_scan(tmp_path, monkeypatch, mode):
     from threading import get_ident
     store = RunStore(tmp_path / "runs")
     manager = RunManager(store)
@@ -45,11 +45,6 @@ def test_receipt_reconciliation_is_explicit_and_needs_no_history_scan(tmp_path, 
         if operation.method == "status":
             assert mode == "active" and identity == ["native-job"]
             return [{"state": "running"}]
-        if operation.method == "acknowledge_submission":
-            assert identity == record.execution.submission_key
-            if submission_error:
-                raise OSError("submission ACK failed")
-            return False
         assert mode != "active" and operation.method == "acknowledge"
         assert identity == record.execution.backend_id
         if acknowledged:
@@ -68,7 +63,7 @@ def test_receipt_reconciliation_is_explicit_and_needs_no_history_scan(tmp_path, 
     monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
                         lambda *a, **k: pytest.fail("Explicit ACK must not enter the loop"))
     monkeypatch.setattr(store, "runs", lambda *a, **k: pytest.fail("Selected receipt needs no history scan"))
-    expected = ([] if mode == "missing" else ["acknowledge_submission"]) + (["acknowledge"] if mode != "active" else [])
+    expected = ["acknowledge"] if mode != "active" else []
     assert manager.reconcile_acknowledgements(record.id) is (mode != "active")
     assert calls == expected
     calls.clear()
@@ -210,12 +205,10 @@ def test_no_eligible_historical_receipts_need_no_client_loop(
     assert get(record.id) == current
 
 
-@pytest.mark.parametrize("operation, field", [("acknowledge", "backend_id"),
-                                                ("acknowledge_submission", "submission_key")])
 @pytest.mark.parametrize("supported", [True, False])
 @pytest.mark.parametrize("present", [True, False])
 def test_sync_acknowledgement_dispatches_only_supported_saved_identity(
-    tmp_path, monkeypatch, operation, field, supported, present,
+    tmp_path, monkeypatch, supported, present,
 ):
     from dataclasses import replace
     from threading import get_ident
@@ -226,7 +219,7 @@ def test_sync_acknowledgement_dispatches_only_supported_saved_identity(
         submission_key="submission",
     ).execution.submitted("native")
     if not present:
-        execution = replace(execution, **{field: None})
+        execution = replace(execution, backend_id=None)
     calls = []
     caller = get_ident()
 
@@ -236,5 +229,5 @@ def test_sync_acknowledgement_dispatches_only_supported_saved_identity(
         return True
 
     monkeypatch.setattr(type(client.target), "call", invoke)
-    assert acknowledge_native(execution, operation) is (supported and present)
-    assert calls == ([(operation, getattr(execution, field))] if supported and present else [])
+    assert acknowledge_native(execution) is (supported and present)
+    assert calls == ([("acknowledge", execution.backend_id)] if supported and present else [])

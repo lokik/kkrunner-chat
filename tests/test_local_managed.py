@@ -23,7 +23,6 @@ from kkrunner.backends.contracts import SubmissionNotStarted
 from kkrunner.execution import ExecutionStatus
 from kkrunner.files import FileEntry, FileManifest, OutputFiles
 from kkrunner.files.availability import discover_result_files
-from kkrunner.backends.implementations.supervised.mailbox import recover_submission
 from kkrunner.remote.handles import encode_handle
 from kkrunner.runs.base import FailurePhase
 from kkrunner.execution import ExecutionStatus
@@ -77,13 +76,13 @@ def _managed_job(spec, *, submission_key=RUN_ID, backend=SupervisedBackend, back
     return run, request
 
 
-def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
+def test_project_launch_reconnect_and_shared_receipt(tmp_path, monkeypatch):
     assert recover_native_submission(_record(tmp_path, None).execution) is None
     runner, request = _managed_job(_spec(tmp_path), submission_key=RUN_ID)
     drive_native(runner, request=request, submit_only=True)
     handle = runner.backend_id
     assert handle.startswith("kkrunner:")
-    assert recover_submission(RUN_ID) == {"remote_id": handle}
+    assert SupervisedBackend.recover(RUN_ID, {}) == {"remote_id": handle}
     assert drive_native(runner).return_code == 0
     assert runner.state == RunState.FINISHED
     assert (tmp_path / "out.txt").read_text() == "output\n"
@@ -96,15 +95,13 @@ def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
         # Recovery establishes only native identity; the record owns paths.
         recovered = recover_native_submission(_record(tmp_path, None).execution)
         assert recovered == {"remote_id": handle}
-    acknowledge_native(_record(tmp_path, handle).execution, "acknowledge_submission")
-    assert recover_submission(RUN_ID) is None
-    assert status_executions(_record(tmp_path, handle).execution)[0].state == RunState.FINISHED
     seen = []
     record = replace(_record(tmp_path, handle), detached=True)
     attached = Run(record=record, output_listener=lambda text, kind: seen.append((text, kind)))
     assert drive_native(attached).return_code == 0
     assert seen == [("output\n", "out")]
-    acknowledge_native(_record(tmp_path, handle).execution, "acknowledge")
+    acknowledge_native(_record(tmp_path, handle).execution)
+    assert SupervisedBackend.recover(RUN_ID, {}) is None
     assert runner.state == RunState.FINISHED
     assert runner.record.return_code == 0
 
@@ -156,7 +153,6 @@ def test_untracked_supervised_run_acknowledges_backend_outcome_without_submissio
     assert job.id == job.record.id
     assert job.record.store is None
     assert job.wait().return_code == 0
-    assert not list((state / "remote-submissions").glob("*.json"))
     # The completed Run owns the confirmed result; its backend receipt is retired.
     assert job.record.return_code == 0
     assert SupervisedBackend.status([job.backend_id])[0]["return_code"] is None
@@ -232,7 +228,7 @@ def test_local_project_invalid_output_is_known_non_submission(tmp_path):
         _spec(tmp_path, cache_files=(existing,), output_files=(extra,))
     assert existing.read_text() == "restart cache"
     assert extra.read_text() == "old output"
-    assert recover_submission(RUN_ID) is None
+    assert SupervisedBackend.recover(RUN_ID, {}) is None
 
 
 def test_unnameable_file_declared_for_local_managed_is_known_prelaunch_error(tmp_path):
@@ -329,7 +325,7 @@ def test_supervised_failure_certainty_depends_on_submission_boundary(tmp_path, m
         with pytest.raises(SubmissionNotStarted, match=match):
             drive_native(runner, request=request, submit_only=True)
         assert runner.backend_id is None
-        assert not recover_submission(RUN_ID)
+        assert not SupervisedBackend.recover(RUN_ID, {})
         if failure == "missing":
             assert out.read_bytes() == b"previous"
         else:

@@ -107,7 +107,7 @@ def test_explicit_conflict_refresh_uses_foreign_store(tmp_path, monkeypatch, fir
 
     def invoke(target, operation, *args, **kwargs):
         name = operation.method
-        if name not in ("recover", "status", "acknowledge_submission", "acknowledge"):
+        if name not in ("recover", "status", "acknowledge"):
             return original(target, operation, *args, **kwargs)
         identity = args[0]
         operations.append(name)
@@ -117,8 +117,8 @@ def test_explicit_conflict_refresh_uses_foreign_store(tmp_path, monkeypatch, fir
         if name == "status":
             assert identity == ["old-job"]
             return [{"state": "finished", "return_code": 0}]
-        assert name in ("acknowledge_submission", "acknowledge")
-        assert identity == ("old-submission" if name == "acknowledge_submission" else "old-job")
+        assert name == "acknowledge"
+        assert identity == "old-job"
         return True
 
     monkeypatch.setattr(type(client.target), "call", invoke)
@@ -134,7 +134,7 @@ def test_explicit_conflict_refresh_uses_foreign_store(tmp_path, monkeypatch, fir
     assert recovered.state == RunState.FINISHED
     assert recovered.file_state == RunFileState.DONE
     assert recovered.execution.backend_id == "old-job"
-    assert operations == ["recover", "acknowledge_submission", "status", "acknowledge"]
+    assert operations == ["recover", "status", "acknowledge"]
     assert second.store.get(new.id).state == RunState.SUBMITTING
 
 
