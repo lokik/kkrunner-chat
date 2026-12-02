@@ -59,12 +59,11 @@ def claim_file_ownership(record, default, *, required=True, busy_error=None):
 
 
 @contextmanager
-def try_file_ownership(record, default=None, *, read_busy=True, required=False, busy_error=None):
-    """Read under file ownership for the duration of this operation."""
+def file_ownership(record, default=None, *, required=True, busy_error=None):
+    """Hold file ownership for the duration of an operation, without reading history."""
     store, owner = claim_file_ownership(record, default, required=required, busy_error=busy_error)
     try:
-        latest = resolve_record(record, store) if owner is not None or read_busy else None
-        yield latest, owner
+        yield store, owner
     finally:
         if owner is not None:
             owner.release()

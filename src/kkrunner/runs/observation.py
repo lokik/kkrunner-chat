@@ -9,7 +9,7 @@ from kkrunner.execution import ExecutionStatus, RunFileState, RunState
 from kkrunner.runs import files as run_files
 from kkrunner.runs.processing import finish_files, skipped_collection_fields
 from kkrunner.runs.records import validate_record_identity
-from kkrunner.runs.stores import resolve_record, try_file_ownership
+from kkrunner.runs.stores import file_ownership, resolve_record
 from kkrunner.backends.support.messages import status_reply
 from kkrunner.files.fingerprints import FileFingerprint
 from kkrunner.files.versions import FileVersion
@@ -107,14 +107,16 @@ def apply_file_observation(record, *, status=None, before=None, collect=False,
             record, collect=collect, retrieve_ended=retrieve_ended, publish=publish,
         )
     with ExitStack() as ownership:
-        latest, owned = ownership.enter_context(try_file_ownership(record, read_busy=status is not None))
+        store, owned = ownership.enter_context(file_ownership(record, required=False))
         if status is not None:
-            latest = latest.update_native(status, before=before, recover_unobserved=owned is not None)
-        if owned is not None and latest.file_completion_pending:
+            record = record.update_native(status, before=before, recover_unobserved=owned is not None)
+        elif owned is not None:
+            record = resolve_record(record, store)
+        if owned is not None and record.file_completion_pending:
             return finish_observed_files(
-                latest, ownership, collect=collect, retrieve_ended=retrieve_ended,
+                record, ownership, collect=collect, retrieve_ended=retrieve_ended,
             )
-        return record if latest is None else latest
+        return record
 
 
 def finish_observed_files(record, ownership=None, *, collect=True, retrieve_ended=False, publish=None):
@@ -158,7 +160,8 @@ def _refresh_owned(record, *, retrieve_ended):
     """Resolve and perform pending recovery or completion under one ownership scope."""
     with ExitStack() as ownership:
         try:
-            latest, owned = ownership.enter_context(try_file_ownership(record))
+            store, owned = ownership.enter_context(file_ownership(record, required=False))
+            latest = resolve_record(record, store)
             if owned is not None and latest.file_state == RunFileState.PREPROCESSING:
                 latest = latest.update_files(**skipped_collection_fields(
                     latest.execution.target, latest.files,
