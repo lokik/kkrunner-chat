@@ -95,7 +95,8 @@ async def _wait_registered(streams):
 @async_test
 async def test_supervisor_replays_and_delivers_live_output(tmp_path, _socket_path, resume, merged, terminal):
     output = tmp_path / "out"
-    error = output if merged else tmp_path / "err"
+    (tmp_path / "unused").mkdir()
+    error = str(tmp_path / "unused" / ".." / "out") if merged else tmp_path / "err"
     output.write_bytes(b"stale")
     streams = _streams(output, error)
     await streams.start(_socket_path())
@@ -172,40 +173,6 @@ async def test_replay_rechecks_subscription_after_drain(tmp_path, monkeypatch, _
         writer.close()
         await writer.wait_closed()
         await streams.finish()
-
-
-@pytest.mark.parametrize("finished", [False, True])
-@async_test
-async def test_supervisor_follow_uses_one_channel_for_equivalent_paths(tmp_path, monkeypatch, finished, _socket_path):
-    target = tmp_path / "merged"
-    alias = str(tmp_path / "unused") + "/../merged"
-    (tmp_path / "unused").mkdir()
-    streams = _streams(target, alias)
-    await streams.start(_socket_path())
-    path = streams.socket_path
-    from kkrunner.backends.support.messages import status_reply
-    facts = status_reply("finished", 0)
-    monkeypatch.setattr(backend, "decode_supervised_handle", lambda *args, **kwargs: {"socket_path": path})
-    monkeypatch.setattr(backend, "_status", lambda handle, remote_id: facts)
-    try:
-        await streams.publish("out", b"stdout")
-        await streams.publish("out", b"stderr")
-        if finished:
-            await streams.finish(facts)
-        out, err = io.BytesIO(), io.BytesIO()
-        follower = asyncio.create_task(follow_backend(backend.SupervisedBackend,
-            "unused", out, err, stdout_path=target, stderr_path=alias,
-        ))
-        if not finished:
-            await asyncio.wait_for(_wait_registered(streams), 2)
-            await asyncio.wait_for(streams.finish(facts), 2)
-        result = await asyncio.wait_for(follower, 2)
-        assert result == dict(facts, output_drained=True)
-        assert out.getvalue() == b"stdoutstderr"
-        assert err.getvalue() == b""
-    finally:
-        if not finished:
-            await streams.finish()
 
 
 @pytest.mark.parametrize("invalid, output", [
