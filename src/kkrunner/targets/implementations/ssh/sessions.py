@@ -13,7 +13,7 @@ import subprocess
 import threading
 import time
 from collections import deque
-from concurrent.futures import CancelledError, Future, ThreadPoolExecutor, TimeoutError as FutureTimeoutError
+from concurrent.futures import CancelledError, ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from contextlib import suppress
 
 from kkrunner.targets.implementations.ssh.worker import WORKER_SOURCE
@@ -34,20 +34,24 @@ class _Session:
 
     def handshake(self):
         """Read the greeting after the process has become a cancellable lease."""
-        handshake = Future()
+        expired = threading.Event()
 
-        def read_handshake():
-            try:
-                handshake.set_result(self.process.stdout.readline())
-            except BaseException as exc:
-                handshake.set_exception(exc)
+        def expire():
+            expired.set()
+            self.abort()
 
         threading.Thread(target=self._drain_stderr, daemon=True).start()
-        threading.Thread(target=read_handshake, daemon=True).start()
+        timer = threading.Timer(60, expire)
+        timer.daemon = True
+        timer.start()
         try:
-            greeting = handshake.result(timeout=60)
-        except FutureTimeoutError as exc:
-            raise TimeoutError("Timed out starting remote Python session") from exc
+            greeting = self.process.stdout.readline()
+        finally:
+            # The watchdog must not survive the handshake and kill a reused lease.
+            timer.cancel()
+            timer.join()
+        if expired.is_set():
+            raise TimeoutError("Timed out starting remote Python session")
         if greeting != b"KKRUNNER_SESSION_1\n":
             raise ConnectionError("Remote Python session did not start: " + self.error_text())
 
@@ -98,11 +102,9 @@ class _Session:
                 with suppress(OSError, ValueError):
                     stream.close()
 
-_CANCELLED = object()
-
 
 class SshSessionPool:
-    """Bounded SSH/Python workers for one target configuration.
+    """Bounded SSH/Python sessions for one target configuration.
 
     All pool bookkeeping uses the registry condition. Blocking pipe I/O,
     process startup and process cleanup never hold that lock.
@@ -113,22 +115,22 @@ class SshSessionPool:
         # Returns are appended under _CHANGED with one fixed idle timeout,
         # so deadlines are ordered from oldest to newest.
         self._idle = deque()
-        # A token exists from submission through Future completion (including
-        # queued calls and interpreter startup). Its value is None before or
-        # after a lease, the leased session, or _CANCELLED after interruption.
+        # Pending contains cancellable requests. Active reserves capacity until
+        # cleanup finishes, including requests already removed by cancellation.
         self._pending = {}
-        self._executor = ThreadPoolExecutor(
-            max_workers=transport.pool_size, thread_name_prefix="kkrunner-ssh",
-        )
+        self._active = set()
 
     def _invoke(self, operation, args, kwargs, token):
-        symbol, definitions = operation_bundle(operation)
         session = None
         reusable = False
         try:
+            symbol, definitions = operation_bundle(operation)
             with _CHANGED:
-                if self._pending[token] is _CANCELLED:
+                _CHANGED.wait_for(lambda: token not in self._pending
+                                  or len(self._active) < self.target.pool_size)
+                if token not in self._pending:
                     raise CancelledError()
+                self._active.add(token)
                 if self._idle:
                     _, session = self._idle.pop()
                     self._pending[token] = session
@@ -136,7 +138,7 @@ class SshSessionPool:
             if session is None:
                 session = _Session(self.target)
                 with _CHANGED:
-                    if self._pending[token] is _CANCELLED:
+                    if token not in self._pending:
                         session.abort()
                         raise CancelledError()
                     self._pending[token] = session
@@ -144,72 +146,61 @@ class SshSessionPool:
                     session.handshake()
                 except Exception as exc:
                     with _CHANGED:
-                        if self._pending[token] is _CANCELLED:
+                        if token not in self._pending:
                             raise CancelledError() from exc
                     raise
 
             with _CHANGED:
-                if self._pending[token] is _CANCELLED:
+                if token not in self._pending:
                     raise CancelledError()
-            # Invalid local arguments cannot damage an idle interpreter.
-            # Only retire the lease if the actual exchange fails.
+            # Local encoding failure leaves the interpreter usable.
             reusable = True
             missing = [(name, source) for name, source in definitions if name not in session.loaded]
             message = operation_payload(args, kwargs, definitions=missing, function=symbol).encode("utf8") + b"\n"
             reusable = False
             reply = session.invoke(message, missing)
             reusable = True
-        finally:
-            with _CHANGED:
-                # Release the lease atomically with returning the interpreter
-                # to the pool. Cancellation must never abort its next user.
-                if self._pending[token] is not _CANCELLED:
-                    self._pending[token] = None
-                    if reusable:
-                        self._idle.append((time.monotonic() + self.target.pool_idle_seconds, session))
-                        session = None
+        except KeyboardInterrupt:
+            # A caller-thread interrupt can leave buffered pipe I/O unfinished.
+            reusable = False
             if session is not None:
-                session.close()
+                session.abort()
+            raise
+        finally:
+            try:
+                with _CHANGED:
+                    # Removing cancellation ownership and returning the lease
+                    # must be atomic, before it can be used by another request.
+                    if token in self._pending:
+                        del self._pending[token]
+                        if reusable:
+                            self._idle.append((time.monotonic() + self.target.pool_idle_seconds, session))
+                            session = None
+                if session is not None:
+                    session.close()
+            finally:
+                with _CHANGED:
+                    self._active.discard(token)
+                    _CHANGED.notify_all()
         # Application errors do not poison a healthy interpreter.
         return operation_reply_value(reply)
 
-    def _submit(self, operation, args, kwargs):
-        """Called under the registry lock, before an idle pool can expire."""
-        token = object()
-        self._pending[token] = None
-
-        def done(_=None):
-            with _CHANGED:
-                del self._pending[token]
-                _CHANGED.notify()
-
-        try:
-            future = self._executor.submit(self._invoke, operation, args, kwargs, token)
-        except BaseException:
-            done()
-            raise
-        future.add_done_callback(done)
-        return future, token
-
     def _cancel(self, token):
-        """Cancel one request under the registry lock, without releasing its lease."""
-        session = self._pending.get(token, _CANCELLED)
-        if session is _CANCELLED:
-            return
-        self._pending[token] = _CANCELLED
-        if session is not None:
-            session.abort()
+        with _CHANGED:
+            if token not in self._pending:
+                return
+            session = self._pending.pop(token)
+            if session is not None:
+                session.abort()
+            _CHANGED.notify_all()
 
     def _detach(self):
         """Remove idle workers and signal outstanding requests under the lock."""
-        for token in self._pending:
+        for token in tuple(self._pending):
             self._cancel(token)
         idle = [session for _, session in self._idle]
         self._idle.clear()
         return idle
-
-    def _shutdown(self):
-        self._executor.shutdown(wait=False, cancel_futures=True)
 
 
 _POOLS = {}
@@ -217,8 +208,8 @@ _CHANGED = threading.Condition()
 _EXPIRY_THREAD = None
 
 
-def _submit_pooled(transport, operation, args, kwargs):
-    """Acquire a pool and enqueue a request as one registry operation."""
+def _register_pooled(transport):
+    """Acquire a pool and register its cancellable request atomically."""
     global _EXPIRY_THREAD
     with _CHANGED:
         if _EXPIRY_THREAD is None:
@@ -230,34 +221,37 @@ def _submit_pooled(transport, operation, args, kwargs):
         pool = _POOLS.get(transport)
         if pool is None:
             pool = _POOLS[transport] = SshSessionPool(transport)
-        future, token = pool._submit(operation, args, kwargs)
-    return pool, future, token
-
-
-def _cancel_pooled(pool, future, token):
-    with _CHANGED:
-        pool._cancel(token)
-    future.cancel()
+        token = object()
+        pool._pending[token] = None
+    return pool, token
 
 
 def call_pooled(transport, operation, *args, rpc_timeout=None, **kwargs):
-    pool, future, token = _submit_pooled(transport, operation, args, kwargs)
+    pool, token = _register_pooled(transport)
+    executor = None
     try:
+        if rpc_timeout is None:
+            return pool._invoke(operation, args, kwargs, token)
+        # A deadline bounds the caller even if process startup has not returned.
+        # Only this explicitly timed wait needs a temporary background worker.
+        executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="kkrunner-ssh-timeout")
+        future = executor.submit(pool._invoke, operation, args, kwargs, token)
         return future.result(timeout=rpc_timeout)
-    except (KeyboardInterrupt, FutureTimeoutError) as exc:
-        _cancel_pooled(pool, future, token)
-        if isinstance(exc, FutureTimeoutError):
-            raise TimeoutError(str(exc) or "SSH operation timed out") from exc
-        raise
+    except FutureTimeoutError as exc:
+        raise TimeoutError(str(exc) or "SSH operation timed out") from exc
+    finally:
+        pool._cancel(token)
+        if executor is not None:
+            executor.shutdown(wait=False, cancel_futures=True)
 
 
 async def call_pooled_async(transport, operation, *args, **kwargs):
-    pool, future, token = _submit_pooled(transport, operation, args, kwargs)
+    pool, token = _register_pooled(transport)
     try:
-        return await asyncio.wrap_future(future)
-    except asyncio.CancelledError:
-        _cancel_pooled(pool, future, token)
-        raise
+        return await asyncio.to_thread(pool._invoke, operation, args, kwargs, token)
+    finally:
+        # Also handles cancellation before the executor starts the request.
+        pool._cancel(token)
 
 
 def _expire_idle():
@@ -265,7 +259,6 @@ def _expire_idle():
     global _EXPIRY_THREAD
     while True:
         expired = []
-        empty = []
         with _CHANGED:
             if not _POOLS:
                 _EXPIRY_THREAD = None
@@ -279,21 +272,17 @@ def _expire_idle():
                 if pool._idle:
                     expires = pool._idle[0][0]
                     deadline = expires if deadline is None else min(deadline, expires)
-                if not pool._idle and not pool._pending:
+                if not (pool._idle or pool._pending or pool._active):
                     del _POOLS[target]
-                    empty.append(pool)
-            if not expired and not empty:
-                _CHANGED.wait(None if deadline is None else max(0, deadline - time.monotonic()))
+            if not expired:
+                if _POOLS:
+                    _CHANGED.wait(None if deadline is None else max(0, deadline - time.monotonic()))
                 continue
-        # An expired session or pool is detached before releasing the lock.
-        # Neither slow shutdown nor remote I/O blocks requests on other targets.
-        _dispose(empty, expired)
+        _dispose(expired)
 
 
-def _dispose(pools, sessions):
-    """Dispose of detached resources outside the registry lock."""
-    for pool in pools:
-        pool._shutdown()
+def _dispose(sessions):
+    """Close detached sessions outside the registry lock."""
     for session in sessions:
         session.close()
 
@@ -304,8 +293,8 @@ def close_pool(transport):
         if pool is None:
             return
         idle = pool._detach()
-        _CHANGED.notify()
-    _dispose((pool,), idle)
+        _CHANGED.notify_all()
+    _dispose(idle)
 
 
 def _close_all():
@@ -313,8 +302,8 @@ def _close_all():
         pools = tuple(_POOLS.values())
         _POOLS.clear()
         idle = [session for pool in pools for session in pool._detach()]
-        _CHANGED.notify()
-    _dispose(pools, idle)
+        _CHANGED.notify_all()
+    _dispose(idle)
 
 
 atexit.register(_close_all)

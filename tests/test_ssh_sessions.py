@@ -362,14 +362,10 @@ def test_session_close_reaps_worker_that_does_not_exit_on_eof(monkeypatch):
     ("spawn", OSError, "SSH unavailable"),
     ("eof", ConnectionError, "Remote Python session did not start"),
     ("greeting", ConnectionError, "Remote Python session did not start"),
-    ("_drain_stderr", RuntimeError, "reader thread unavailable"),
-    ("read_handshake", RuntimeError, "reader thread unavailable"),
 ])
 def test_failed_session_start_reaps_worker_and_allows_retry(loopback, monkeypatch, failure, error, message):
     processes = []
     original_popen = sessions.subprocess.Popen
-    original_start = sessions.threading.Thread.start
-
     def start_process(*args, **kwargs):
         if failure == "spawn":
             raise OSError("SSH unavailable")
@@ -377,17 +373,10 @@ def test_failed_session_start_reaps_worker_and_allows_retry(loopback, monkeypatc
         processes.append(process)
         return process
 
-    def start_thread(thread):
-        target = thread._target
-        if target is not None and target.__name__ == failure:
-            raise RuntimeError("reader thread unavailable")
-        return original_start(thread)
-
     operation = Operation.standalone(_remote_pid)
     try:
         with monkeypatch.context() as patch:
             patch.setattr(sessions.subprocess, "Popen", start_process)
-            patch.setattr(sessions.threading.Thread, "start", start_thread)
             patch.setattr(sessions, "WORKER_SOURCE", {
                 "eof": "pass", "greeting": "print('wrong greeting', flush=True)",
             }.get(failure, "import time; time.sleep(30)"))
@@ -407,42 +396,12 @@ def test_failed_session_start_reaps_worker_and_allows_retry(loopback, monkeypatc
                 process.wait()
 
 
-def test_cancelled_session_handshake_reaps_worker(monkeypatch):
-    from concurrent.futures import CancelledError
+@pytest.mark.parametrize("stage", ["spawn", "handshake"])
+def test_cancelled_startup_reaps_worker(loopback, monkeypatch, tmp_path, stage):
     from threading import Event
 
-    monkeypatch.setattr(sessions, "WORKER_SOURCE", "import time; time.sleep(30)")
-    target = LoopbackTransport()
-    entered = Event()
-    original = sessions._Session.handshake
-
-    def handshake(session):
-        entered.set()
-        return original(session)
-
-    monkeypatch.setattr(sessions._Session, "handshake", handshake)
-    pool, future, token = sessions._submit_pooled(
-        target, Operation.standalone(_remote_pid), (), {},
-    )
-    try:
-        assert entered.wait(5)
-        with sessions._CHANGED:
-            session = pool._pending[token]
-            assert session is not None
-            pool._cancel(token)
-        with pytest.raises(CancelledError):
-            future.result(timeout=5)
-        assert session.process.poll() is not None
-    finally:
-        sessions.close_pool(target)
-
-
-def test_cancelled_spawn_releases_unpublished_session_once(monkeypatch):
-    from concurrent.futures import CancelledError
-    from threading import Event
-
-    target = LoopbackTransport()
     spawned, release = Event(), Event()
+    marker = tmp_path / "started"
     processes = []
     original_popen = sessions.subprocess.Popen
 
@@ -450,31 +409,34 @@ def test_cancelled_spawn_releases_unpublished_session_once(monkeypatch):
         process = original_popen(*args, **kwargs)
         processes.append(process)
         spawned.set()
-        if not release.wait(5):
+        if stage == "spawn" and not release.wait(5):
             process.kill()
             process.wait()
             raise AssertionError("Test did not release process startup")
         return process
 
+    if stage == "handshake":
+        monkeypatch.setattr(sessions, "WORKER_SOURCE",
+                            f"from pathlib import Path; import time; Path({str(marker)!r}).touch(); time.sleep(30)")
     monkeypatch.setattr(sessions.subprocess, "Popen", start)
-    pool, future, token = sessions._submit_pooled(
-        target, Operation.standalone(_remote_pid), (), {},
-    )
-    try:
-        assert spawned.wait(5)
-        with sessions._CHANGED:
-            assert pool._pending[token] is None
-            pool._cancel(token)
-        release.set()
-        with pytest.raises(CancelledError):
-            future.result(timeout=5)
-        assert processes[0].poll() is not None
-        with sessions._CHANGED:
-            assert sessions._CHANGED.wait_for(lambda: token not in pool._pending, timeout=5)
-            assert not pool._idle
-    finally:
-        release.set()
-        sessions.close_pool(target)
+
+    async def cancel():
+        task = asyncio.create_task(loopback.call_async(Operation.standalone(_remote_pid)))
+        try:
+            await _until(spawned.is_set if stage == "spawn" else marker.exists)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            release.set()
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        await _until(lambda: processes[0].poll() is not None and all(
+            stream.closed for stream in (processes[0].stdin, processes[0].stdout, processes[0].stderr)))
+        await _until(lambda: _registered(loopback) is None)
+
+    asyncio.run(cancel())
 
 
 def test_expiry_removes_only_due_idle_sessions(loopback, tmp_path):
@@ -681,8 +643,6 @@ def test_queued_rpc_cancellation_does_not_interrupt_active_session(loopback, tmp
                 else:
                     with pytest.raises(TimeoutError):
                         target.call(pid, rpc_timeout=0.1)
-                with sessions._CHANGED:
-                    assert len(sessions._POOLS[target]._pending) == 1
                 assert not active.done()
             finally:
                 release.touch()
