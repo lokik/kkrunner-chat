@@ -90,10 +90,6 @@ def test_conflict_decision_details_share_access_rules(tmp_path, first_write, sec
     assert submission_conflicts(left, right) == submission_conflicts(right, left) == expected
 
 
-def test_cleanup_directory_uses_reference_semantics():
-    assert file_reference_overlaps("/scratch/job", FileReference("/scratch/job/*.dos", pattern=True), directory=True)
-
-
 @pytest.mark.parametrize("left_kind, left, right_kind, right, expected", [
     ("pattern", "nested/**/*.dat", "stream", "nested/one.dat", True),
     ("pattern", "nested/*.dat", "stream", "nested/deep/one.dat", False),

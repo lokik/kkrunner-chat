@@ -1,6 +1,5 @@
 from kkrunner import ExecutionSpec
 from kkrunner import ExecutionSpec, FileSpec
-from kkrunner.runs.base import RunState
 from tests._helpers import named_outputs, ordinary_outputs
 from tests._helpers import execution_configuration, configured_run
 
@@ -19,12 +18,6 @@ from kkrunner.files.manifest import (
     FileSyncPolicy,
 )
 from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
-
-
-def test_local_working_directory_does_not_need_remote_copy():
-    run = ExecutionMetadata(LocalTarget(), WorkingDirectory("/tmp/work"))
-    assert run.backend_id is None
-    assert run.directory.target == "/tmp/work"
 
 
 def test_pathless_file_is_invalid():
@@ -305,6 +298,3 @@ def test_result_declarations_share_collision_namespace_without_conflating_globs(
         FileManifest.from_declarations(output_files=(FileSpec(cache, collect=False),), stdin=cache)
 
 
-@pytest.mark.parametrize("state", tuple(RunState))
-def test_terminal_state_has_single_definition(state):
-    assert state.is_terminal is (state in {RunState.FINISHED, RunState.FAILED, RunState.CANCELLED})

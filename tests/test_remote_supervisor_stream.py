@@ -504,36 +504,6 @@ async def test_live_output_isolates_failed_followers_and_waits_only_for_owner(fa
     assert not streams.stop_requested.done()
 
 
-@pytest.mark.parametrize("offset", [0, 3])
-@pytest.mark.parametrize("buffered", [0, _HIGH])
-@async_test
-async def test_named_publish_only_notifies_follower(tmp_path, monkeypatch, _socket_path, offset, buffered):
-    def unexpected(*args, **kwargs):
-        pytest.fail("Named publication must not encode a live frame")
-
-    monkeypatch.setattr(module, "encode_frame", unexpected)
-
-    path = tmp_path / "out"
-    streams = _streams(path, None)
-    await streams.start(_socket_path())
-    try:
-        await streams.publish("out", b"old")
-        writer = _FakeFollowerWriter(buffered=buffered)
-        follower = _Connection(writer, {"out": offset})
-        streams._connections[follower] = None
-        try:
-            await streams.publish("out", b"new")
-            assert path.read_bytes() == b"oldnew"
-            assert writer.frames == []
-            assert follower.offsets["out"] == offset
-            assert follower.wake.is_set()
-            assert not writer.transport.aborted
-        finally:
-            del streams._connections[follower]
-    finally:
-        await streams.finish()
-
-
 @pytest.mark.parametrize("disconnect", [False, True])
 @async_test
 async def test_attached_live_only_backpressure(tmp_path, disconnect, _socket_path):

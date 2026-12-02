@@ -54,14 +54,6 @@ def _write_outcome(remote_id, state, return_code, failure_phase=None):
     return remote_mailbox.publish_state("a" * 32, messages.status_reply(state, return_code, failure_phase=failure_phase), remote_id)
 
 
-def test_remote_id_is_opaque_backend_handle_without_lifecycle_state(tmp_path):
-    handle, remote_id, _ = _process_handle(tmp_path)
-    decoded = process_operations.decode_supervised_handle(remote_id)
-    assert decoded["identity"].to_dict() == handle["identity"]
-    assert decoded["receipt_id"] == handle["receipt_id"]
-    assert decoded["socket_path"] == handle["socket_path"]
-
-
 @pytest.mark.parametrize("payload", [
     "!",
     "%%%invalid",

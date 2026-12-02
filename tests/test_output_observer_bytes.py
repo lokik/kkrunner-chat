@@ -11,19 +11,6 @@ from kkrunner.client.output import OutputObserverWarning
 from kkrunner.client.output import OutputObservers
 
 
-@pytest.mark.parametrize(
-    "data, expected, kind",
-    [(b"", [], "out"), (b"ASCII", [("ASCII", "err")], "err"),
-     ("Příliš".encode("utf8"), [("Příliš", "out")], "out"),
-     (b"broken:\xff", [("broken:�", "err")], "err")],
-)
-def test_emit_bytes_decodes_nonempty_chunks(data, expected, kind):
-    received = []
-    observers = OutputObservers(lambda text, kind: received.append((text, kind)))
-    observers.emit_bytes(data, kind)
-    assert received == [(text, kind) for text, _ in expected]
-
-
 def test_observer_failure_does_not_prevent_other_byte_listeners():
     received = []
     observers = OutputObservers()
@@ -194,12 +181,14 @@ def test_flush_uses_updated_listener_registrations_between_streams():
 def test_split_utf8_and_incomplete_eof_are_independent_per_channel():
     seen = []
     observers = OutputObservers(lambda text, kind: seen.append((text, kind)))
+    observers.emit_bytes(b"", "out")
+    observers.emit_bytes(b"bad:\xff", "err")
     observers.emit_bytes(b"out:\xe2", "out")
     observers.emit_bytes(b"err:\xc5", "err")
     observers.emit_bytes(b"\x82\xac", "out")
     observers.finish_bytes()
     observers.finish_bytes()
-    assert seen == [("out:", "out"), ("err:", "err"), ("€", "out"), ("�", "err")]
+    assert seen == [("bad:�", "err"), ("out:", "out"), ("err:", "err"), ("€", "out"), ("�", "err")]
 
 
 @pytest.mark.parametrize("path, initial, source_offset, rejected, sink_fails", [

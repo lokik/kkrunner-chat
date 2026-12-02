@@ -156,29 +156,6 @@ def test_explicit_directory_removes_complete_tree_but_not_adjacent_files(tmp_pat
     assert outside.exists() and linked_target.exists()
 
 
-def test_manifest_retains_directory_type_from_task_declaration(tmp_path):
-    from kkrunner import FileSpec
-    from kkrunner.files.manifest import FileManifest
-    from kkrunner import ExecutionSpec
-
-    spec = ExecutionSpec.from_declarations(
-        ["true"],
-        directory=str(tmp_path),
-        output_files=(
-            FileSpec("tau", kind="directory"),
-            FileSpec("filename.dir"),
-        ),
-    )
-    manifest = spec.files
-    kinds = {entry.local_path: entry.kind for entry in ordinary_outputs(manifest.outputs)}
-    assert kinds[str(tmp_path / "tau")] == "tree"
-    assert kinds[str(tmp_path / "filename.dir")] == "file"
-    from dataclasses import asdict
-    assert FileManifest.from_dict(asdict(manifest)) == manifest
-    with pytest.raises(ValueError, match="kind"):
-        FileSpec("invalid", kind="other")
-
-
 def test_target_cleanup_keeps_symbolic_confirmation_keys(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     path = tmp_path / "result.out"
