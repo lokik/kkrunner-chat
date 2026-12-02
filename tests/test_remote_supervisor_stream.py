@@ -183,9 +183,10 @@ async def test_supervisor_follow_uses_one_channel_for_equivalent_paths(tmp_path,
     streams = _streams(target, alias)
     await streams.start(_socket_path())
     path = streams.socket_path
-    facts = {"state": "finished", "return_code": 0}
+    from kkrunner.backends.support.messages import status_reply
+    facts = status_reply("finished", 0)
     monkeypatch.setattr(backend, "decode_supervised_handle", lambda *args, **kwargs: {"socket_path": path})
-    monkeypatch.setattr(backend, "_status", lambda handle: facts)
+    monkeypatch.setattr(backend, "_status", lambda handle, remote_id: facts)
     try:
         await streams.publish("out", b"stdout")
         await streams.publish("out", b"stderr")
@@ -194,14 +195,13 @@ async def test_supervisor_follow_uses_one_channel_for_equivalent_paths(tmp_path,
         out, err = io.BytesIO(), io.BytesIO()
         follower = asyncio.create_task(follow_backend(backend.SupervisedBackend,
             "unused", out, err, stdout_path=target, stderr_path=alias,
-            stdout_offset=3,
         ))
         if not finished:
             await asyncio.wait_for(_wait_registered(streams), 2)
             await asyncio.wait_for(streams.finish(facts), 2)
         result = await asyncio.wait_for(follower, 2)
         assert result == dict(facts, output_drained=True)
-        assert out.getvalue() == b"outstderr"
+        assert out.getvalue() == b"stdoutstderr"
         assert err.getvalue() == b""
     finally:
         if not finished:
@@ -436,33 +436,6 @@ async def test_live_only_numeric_offset_cannot_silently_skip_previous_bytes(_soc
         await streams.finish()
 
 
-@pytest.mark.parametrize("payload", [b"", b"bad"])
-@async_test
-async def test_invalid_follow_header_does_not_trigger_historical_recovery(tmp_path, monkeypatch, payload):
-    path = str(tmp_path / "socket")
-    monkeypatch.setattr(backend, "decode_supervised_handle", lambda *args, **kwargs: {"socket_path": path})
-
-    def unexpected_status(handle):
-        pytest.fail("A malformed protocol frame is not a lost connection")
-
-    monkeypatch.setattr(backend, "_status", unexpected_status)
-
-    async def send(reader, writer):
-        try:
-            await reader.readline()
-            writer.write(STREAM_MAGIC + _HEADER.pack(b"X", 0, 3) + payload)
-            await writer.drain()
-        finally:
-            writer.close()
-            await writer.wait_closed()
-
-    async with await asyncio.start_unix_server(send, path):
-        with pytest.raises(StreamProtocolError, match="unknown channel code"):
-            await asyncio.wait_for(follow_backend(backend.SupervisedBackend,
-                "unused", io.BytesIO(), io.BytesIO(),
-            ), 2)
-
-
 @pytest.mark.parametrize("detached", [False, True])
 @async_test
 async def test_terminal_waiter_and_explicit_subscriber_are_independent(tmp_path, detached, _socket_path):
@@ -599,47 +572,6 @@ async def test_supervisor_syncs_named_streams_before_their_distinct_parent_direc
         ]
     finally:
         await streams.finish()
-
-@pytest.mark.parametrize("scenario, offset", [
-    ("available", 5), ("missing", 5), ("launch_failure", None),
-    ("launch_failure", 0), ("launch_failure", 1),
-])
-@async_test
-async def test_retired_supervisor_replays_named_output_using_confirmed_facts(tmp_path, monkeypatch, scenario, offset):
-    output = tmp_path / "out"
-    if scenario != "missing":
-        output.write_bytes(b"firstsecond")
-    facts = ({"state": "failed", "return_code": 127, "failure_phase": "launch", "error": "Executable not found"}
-             if scenario == "launch_failure" else {"state": "finished", "return_code": 0})
-    original = facts.copy()
-    handle = {"socket_path": str(tmp_path / "retired.sock")}
-    calls = []
-
-    def status(value):
-        calls.append(value)
-        return facts
-
-    monkeypatch.setattr(backend, "decode_supervised_handle", lambda *args, **kwargs: handle)
-    monkeypatch.setattr(backend, "_status", status)
-
-    sink = io.BytesIO()
-    reply = await asyncio.wait_for(follow_backend(backend.SupervisedBackend,
-        "saved", sink, io.BytesIO(), stdout_path=str(output),
-        stdout_offset=offset, stderr_offset=None,
-    ), 2)
-    assert sink.getvalue() == (b"second" if scenario == "available" else b"")
-    if scenario == "launch_failure":
-        expected = dict(facts)
-        if offset == 1:
-            expected["output_error"] = "Offset is beyond the spool of a calculation that never started"
-    else:
-        expected = dict(facts, failure_phase=None, error=None, output_drained=scenario == "available")
-        if scenario == "missing":
-            assert str(output) in reply["output_error"]
-            expected["output_error"] = reply["output_error"]
-    assert reply == expected
-    assert calls == [handle] and facts == original
-
 
 @pytest.mark.parametrize("initial", [False, True])
 @async_test

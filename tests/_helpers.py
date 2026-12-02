@@ -304,8 +304,7 @@ async def follow_backend(backend, identity, stdout, stderr, **options):
     sinks = {"out": stdout, "err": stderr}
     return await asyncio.to_thread(
         follow_saved_execution, execution, lambda data, kind: sinks[kind].write(data),
-        follow_options=dict(dict(stdout_path=None, stderr_path=None,
-                                 stdout_offset=0, stderr_offset=0), **options),
+        from_start=True, **options,
     )
 
 

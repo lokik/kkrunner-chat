@@ -525,6 +525,7 @@ def test_ssh_producer_owns_output_disconnect():
 @pytest.mark.parametrize("remote, scenario", [
     (False, "named"), (True, "partial"), (True, "mixed"), (False, "terminal"),
     (True, "running"), (False, "receiver_fails"), (True, "receiver_fails_running"),
+    (False, "retired"), (True, "missing"), (False, "launch_failure"),
 ])
 def test_disconnected_producer_recovers_only_available_output(tmp_path, monkeypatch, remote, scenario):
     """The same recovery contract must hold for a socket and the SSH byte relay."""
@@ -541,7 +542,8 @@ def test_disconnected_producer_recovers_only_available_output(tmp_path, monkeypa
 
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
     output = tmp_path / "out"
-    output.write_bytes(b"saved" if scenario == "mixed" else b"firstsecond")
+    if scenario != "missing":
+        output.write_bytes(b"saved" if scenario == "mixed" else b"firstsecond")
     receipt_id = "a" * 32
     receiver_fails = scenario.startswith("receiver_fails")
     running = scenario.endswith("running")
@@ -559,8 +561,10 @@ def test_disconnected_producer_recovers_only_available_output(tmp_path, monkeypa
             "identity": ProcessIdentity.read(os.getpid()).to_dict(),
             "receipt_id": receipt_id, "socket_path": path,
         })
-        publish_state(receipt_id, status_reply(RunState.RUNNING if running else RunState.FINISHED,
-                                              None if running else 0), remote_id)
+        native = (status_reply("failed", 127, failure_phase="launch", error="Executable not found")
+                  if scenario == "launch_failure" else status_reply("running" if running else "finished",
+                                                                    None if running else 0))
+        publish_state(receipt_id, native, remote_id)
         execution = SimpleNamespace(backend=SimpleNamespace(implementation=SupervisedBackend, name="kkrunner"),
                                     target=LoopbackSshTransport() if remote else LocalTarget(),
                                     backend_id=remote_id, available=True)
@@ -582,9 +586,20 @@ def test_disconnected_producer_recovers_only_available_output(tmp_path, monkeypa
             if receiver_fails:
                 raise OSError("receiver failed")
 
+        observation = asyncio.to_thread(follow_saved_execution, execution, receive,
+                                        from_start=True, stdout_path=str(output))
+        if scenario in ("retired", "missing", "launch_failure"):
+            facts = await asyncio.wait_for(observation, 15)
+            if scenario == "launch_failure":
+                assert facts == native and not chunks["out"]
+            elif scenario == "missing":
+                assert facts["state"] == "finished" and facts["return_code"] == 0
+                assert str(output) in facts["output_error"] and not chunks["out"]
+            else:
+                assert facts == dict(native, output_drained=True)
+                assert b"".join(chunks["out"]) == b"firstsecond"
+            return
         async with await asyncio.start_unix_server(send, path) as server:
-            observation = asyncio.to_thread(follow_saved_execution, execution, receive,
-                                            from_start=True, stdout_path=str(output))
             if running:
                 with pytest.raises(ObservationUnavailable) as caught:
                     await asyncio.wait_for(observation, 15)
