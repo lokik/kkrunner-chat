@@ -156,13 +156,10 @@ def finish_files(record, *, publish=None, close_error=None, collect=True, retrie
 
         # A newly confirmed no-producer outcome must not start transfer.
         if error is None and record.failure_phase not in NO_EXECUTION_FAILURES:
-            try:
-                files, error = collect_results(
-                    target, files, sync=record.durable,
-                    digest_regular_files=record.requires_file_digests, observed=observed if record.requires_file_digests else None,
-                )
-            except Exception as exc:
-                files, error = None, exc
+            files, error = collect_results(
+                target, files, sync=record.durable,
+                digest_regular_files=record.requires_file_digests, observed=observed if record.requires_file_digests else None,
+            )
             if error is not None and not isinstance(error, Exception):
                 if files is not record.files:
                     (publish or record.update_files)(files=files)

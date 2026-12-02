@@ -1012,8 +1012,8 @@ def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
     elif phase == RunFileState.FAILED:
         def fail(*args, **kwargs):
             raise collection_error
-
-        monkeypatch.setattr(file_session_module, stage, fail)
+        monkeypatch.setattr("kkrunner.files.availability.snapshot_result_files"
+                            if stage == "collect_results" else "kkrunner.client.file_session.validate_collection", fail)
 
     write = records.durable_write_json
 
