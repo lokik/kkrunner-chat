@@ -151,8 +151,6 @@ class RunManager:
 
         if record.state != RunState.NEW or record.file_state != RunFileState.NEW:
             raise ValueError("Only a new run can be reserved; use attach()")
-        # New records are written through this manager's store even when
-        # the caller's snapshot is bound to an equivalent store instance.
         with self._reservation_transaction() as check:
             # Project deletion and reassignment use the same submission lock.
             # Only a new tracked run introduces a project reference.
@@ -163,7 +161,7 @@ class RunManager:
                 project_id = self.project_repository.project(project_id).id
             return self.store.save(
                 replace(record, file_state=RunFileState.PREPROCESSING, updated_at=_now(),
-                        project_id=project_id, store=self.store),
+                        project_id=project_id),
                 check=lambda: check(record),
             )
 
