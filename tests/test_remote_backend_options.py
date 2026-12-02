@@ -21,91 +21,53 @@ import pytest
 from .test_transport import _LoopbackSshTransport
 
 
-@pytest.mark.parametrize("submission_key", [None, "test-run"])
-def test_remote_request_carries_target_backend_options_and_mpi_intent(tmp_path, submission_key):
+@pytest.mark.parametrize("backend, submission_key, parallel_stdin", [
+    (PsijBackend, None, True), (PsijBackend, "test-run", False), (DirectBackend, None, False),
+])
+def test_remote_request_carries_only_prepared_target_namespace(tmp_path, backend, submission_key, parallel_stdin):
     local_root, remote_root = tmp_path / "local", tmp_path / "remote"
     directory = local_root / "calculation"
     directory.mkdir(parents=True)
     remote_root.mkdir()
+    for name in ("run.inp", "start.pot", "restart.dat"):
+        (directory / name).write_text(name)
     input_file = directory / "run.inp"
-    input_file.write_text("input")
-    potential = directory / "start.pot"
-    potential.write_text("potential")
-
-    client = execution_configuration(
-        BackendConfig("psij", {"executor_name": "slurm"}),
-        target=_LoopbackSshTransport(),
-    )
+    config = BackendConfig("psij", {"executor_name": "slurm"}) if backend is PsijBackend else BackendConfig("direct")
+    client = execution_configuration(config, target=_LoopbackSshTransport())
     spec = ExecutionSpec.from_declarations(
-        argv=("program",),
-        mpi_argv=("programMPI", str(input_file)),
-        mpi=MpiSpec.from_value(16),
+        argv=("program", "run.inp"), mpi_argv=("programMPI", str(input_file)),
+        mpi=MpiSpec.from_value(16), mpi_uses_stdin=parallel_stdin,
         mapping=FileMapping(local_root=local_root, remote_root=remote_root),
-        input_file=input_file,
-        output_file=directory / "run.out",
-        directory=str(directory),
-        stdin=input_file,
-        input_files=(input_file, potential),
+        input_file=input_file, stdin=input_file, input_files=(input_file, "start.pot"),
+        output_file="run.out", output_files=("plot-*.dat",), cache_files=("restart.dat",),
+        directory=directory,
     )
-    staging_directory, part_files = mapped_file_session(client, spec)
-    record = part_files.record
-    record = replace(record, detached=True,
-                     execution=replace(record.execution, submission_key=submission_key))
+    _, session = mapped_file_session(client, spec)
+    record = replace(session.record, detached=backend is PsijBackend,
+                     execution=replace(session.record.execution, submission_key=submission_key))
     request, manifest = file_session_module.prepare_submission(record, spec=spec)
-    remote_directory = remote_root / "calculation"
-    assert request["backend_options"] == {"executor_name": "slurm", "url": None}
+    remote = remote_root / "calculation"
+    assert request["backend_options"] == dict(config.options)
     assert request["submission_key"] == submission_key
-    assert request["argv"] == ["program"]
-    assert request["mpi_uses_stdin"] is True
+    assert request["argv"] == ["program", str(remote / "run.inp")]
+    assert request["mpi_argv"] == ["programMPI", str(remote / "run.inp")]
+    assert request["mpi_uses_stdin"] is parallel_stdin
     assert request["mpi"] == json.loads(json.dumps(asdict(spec.mpi)))
-    assert request["mpi_argv"][0] == "programMPI"
-    assert request["mpi_argv"][1] == str(remote_directory / "run.inp")
-    assert request["directory"] == str(remote_directory)
-    assert "staging" not in request
-    assert "local_root" not in request
-    assert "client_sync" not in request
-    assert request["stdin"] == str(remote_directory / "run.inp")
-    assert request["output_file"] == str(remote_directory / "run.out")
-    assert request["output_declarations"] == []
+    assert request["directory"] == str(remote)
+    assert request["stdin"] == str(remote / "run.inp")
+    assert request["output_file"] == str(remote / "run.out")
+    assert request["output_declarations"] == [[str(remote / "plot-*.dat"), "pattern"]]
     assert request["protected_patterns"] == []
-    assert set(request["protected_files"]) == {
-        str(remote_directory / "run.inp"), str(remote_directory / "start.pot"),
-    }
-    assert (remote_directory / "run.inp").read_text() == "input"
-    assert (remote_directory / "start.pot").read_text() == "potential"
+    assert set(request["protected_files"]) == {str(remote / name) for name in ("run.inp", "start.pot", "restart.dat")}
+    assert not {"staging", "local_root", "client_sync"} & request.keys()
+    for name in ("run.inp", "start.pot", "restart.dat"):
+        assert (remote / name).read_text() == name
     assert manifest.mapping.local_root == str(local_root)
     assert manifest.mapping.remote_root == str(remote_root)
     assert manifest.inputs
-
-
-def test_remote_file_declarations_are_target_only_and_single_sourced(tmp_path):
-    root, remote_root = tmp_path / "local", tmp_path / "remote"
-    directory = root / "work"
-    directory.mkdir(parents=True)
-    remote_root.mkdir()
-    cache = directory / "restart.dat"
-    cache.write_text("restart")
-    client = execution_configuration(DirectBackend, target=_LoopbackSshTransport())
-    spec = ExecutionSpec.from_declarations(
-        argv=("program",),
-        directory=directory,
-        output_file=directory / "run.out",
-        output_files=(directory / "plot-*.dat",),
-        cache_files=(cache,),
-        mapping=FileMapping(local_root=root, remote_root=remote_root),
-    )
-    staging_directory, part_files = mapped_file_session(client, spec)
-    complete, manifest = file_session_module.prepare_submission(
-        replace(part_files.record, detached=False), spec=spec)
-    remote_dir = remote_root / "work"
-    assert complete["output_declarations"] == [[str(remote_dir / "plot-*.dat"), "pattern"]]
-    assert complete["protected_files"] == [str(remote_dir / "restart.dat")]
-    assert complete["protected_patterns"] == []
-    assert complete["output_file"] == str(remote_dir / "run.out")
-    assert "client_sync" not in complete
-    assert "staging" not in complete
-    assert ordinary_outputs(manifest.outputs)[0].remote_path == str(remote_dir / "plot-*.dat")
-    assert manifest.outputs.caches[0].remote_path == str(remote_dir / "restart.dat")
+    assert ordinary_outputs(manifest.outputs)[0].remote_path == str(remote / "plot-*.dat")
+    assert manifest.outputs.caches[0].remote_path == str(remote / "restart.dat")
+    assert spec.argv == ("program", "run.inp")
 
 
 @pytest.mark.parametrize("backend,detached,tracked", [

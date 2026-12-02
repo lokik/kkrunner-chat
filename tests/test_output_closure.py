@@ -60,8 +60,9 @@ def test_delivery_and_binding_cleanup_failures_do_not_replace_native_result(monk
     assert "Backend observation cleanup failed: close interrupted" in caplog.messages
 
 
-@pytest.mark.parametrize("symlink", [False, True])
-def test_new_output_is_a_new_artifact_without_truncating_previous_reader(tmp_path, symlink):
+@pytest.mark.parametrize("symlink, denied", [(False, False), (True, False), (False, True)])
+def test_output_replacement_never_truncates_previous_reader(tmp_path, monkeypatch, symlink, denied):
+    import os
     from kkrunner.files.streams import open_new_output
 
     original = tmp_path / "out"
@@ -70,31 +71,22 @@ def test_new_output_is_a_new_artifact_without_truncating_previous_reader(tmp_pat
     if symlink:
         path = tmp_path / "alias"
         path.symlink_to(original)
-    with path.open("rb") as previous, open_new_output(path, "w+b", buffering=0) as current:
-        current.write(b"new")
-        current.seek(0)
-        assert current.read() == b"new"
-        assert path.read_bytes() == b"new"
+    with path.open("rb") as previous:
+        if denied:
+            def fail(*args):
+                raise PermissionError("cannot publish new output")
+            monkeypatch.setattr(os, "replace", fail)
+            with pytest.raises(PermissionError, match="cannot publish new output"):
+                open_new_output(path)
+            assert list(tmp_path.iterdir()) == [path]
+        else:
+            with open_new_output(path, "w+b", buffering=0) as current:
+                current.write(b"new")
+                current.seek(0)
+                assert current.read() == b"new"
         assert previous.read() == b"old"
     assert path.is_symlink() is symlink
-    assert original.read_bytes() == b"new"
-
-
-def test_failed_new_output_replacement_leaves_original_artifact(tmp_path, monkeypatch):
-    import os
-    from kkrunner.files.streams import open_new_output
-
-    path = tmp_path / "out"
-    path.write_bytes(b"old")
-
-    def denied(*args):
-        raise PermissionError("cannot publish new output")
-
-    monkeypatch.setattr(os, "replace", denied)
-    with pytest.raises(PermissionError, match="cannot publish new output"):
-        open_new_output(path)
-    assert path.read_bytes() == b"old"
-    assert list(tmp_path.iterdir()) == [path]
+    assert original.read_bytes() == path.read_bytes() == (b"old" if denied else b"new")
 
 
 def test_file_session_borrows_handles_without_owning_them(tmp_path):
