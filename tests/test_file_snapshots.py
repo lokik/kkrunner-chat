@@ -61,65 +61,53 @@ def running_run(tmp_path, remote=False, output="result.dat", *, output_kind="fil
     return manager, record, local, target if remote else local
 
 
-@pytest.mark.parametrize("remote", [False, True])
-def test_snapshot_growing_output_preserves_canonical_files_and_record(tmp_path, remote, monkeypatch):
-    manager, run, local, source_root = running_run(tmp_path, remote)
+@pytest.mark.parametrize("remote, shared", [(False, False), (True, False), (True, True)])
+def test_snapshot_growing_output_preserves_canonical_files_and_record(tmp_path, remote, shared, monkeypatch):
+    manager, run, local, source_root = running_run(tmp_path, remote, shared=shared)
     saved = run
     if remote:
         run = replace(run, execution=replace(run.execution, backend=BackendConfig("removed-backend")))
         assert not run.execution.available
-    def unexpected_resolution(*args, **kwargs):
-        pytest.fail("A snapshot must use the recorded mapping without staging resolution")
-    monkeypatch.setattr(FileMapping, "resolve", unexpected_resolution)
-    monkeypatch.setattr(FileMapping, "map_local", unexpected_resolution)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("A snapshot must not resolve or observe the execution again")
+
+    monkeypatch.setattr(FileMapping, "resolve", unexpected)
+    monkeypatch.setattr(FileMapping, "map_local", unexpected)
+    if not remote or shared:
+        source_root = local
+        target_type = type(run.execution.target)
+        monkeypatch.setattr(target_type, "call", unexpected)
+        monkeypatch.setattr(target_type, "call_stream", unexpected)
 
     source = source_root / "result.dat"
-    source.write_bytes(b"partial\x00")
-    assert snapshot_file(run, ordinary_outputs(run.files.outputs)[0]) == b"partial\x00"
+    payload = b"partial\x00line\n" * 100000
+    source.write_bytes(payload)
     destination = tmp_path / "observed.bin"
+    destination.write_bytes(b"old snapshot")
+    assert snapshot_file(run, ordinary_outputs(run.files.outputs)[0]) == payload
     assert snapshot_file(run, "result.dat", destination=destination) == destination
+    assert destination.read_bytes() == source.read_bytes() == payload
     source.write_bytes(b"partial\x00more")
     assert snapshot_file(run, "result.dat") == b"partial\x00more"
-    assert destination.read_bytes() == b"partial\x00"
-    if remote:
+    assert destination.read_bytes() == payload
+    for failure in ("missing", "directory"):
+        if failure == "missing":
+            source.unlink()
+        else:
+            source.mkdir()
+        with pytest.raises(OSError if failure == "missing" or (remote and not shared) else ValueError):
+            snapshot_file(run, "result.dat", destination=destination)
+        assert destination.read_bytes() == payload
+        assert not list(tmp_path.glob(".*.tmp"))
+    if remote and not shared:
         assert not (local / "result.dat").exists()
         unmapped = replace(run, files=replace(run.files, mapping=None))
-        monkeypatch.setattr(file_transport, "snapshot_file", unexpected_resolution)
-        monkeypatch.setattr(SshTarget, "resolve_path", unexpected_resolution)
+        monkeypatch.setattr(file_transport, "snapshot_file", unexpected)
+        monkeypatch.setattr(SshTarget, "resolve_path", unexpected)
         with pytest.raises(ValueError, match="requires a committed file mapping"):
             snapshot_file(unmapped, "result.dat")
     assert manager.store.get(run.id) == saved
-
-
-@pytest.mark.parametrize("factory, shared", [(LocalTarget, False), (_LoopbackSshTransport, False), (SshTarget, True)])
-def test_transport_snapshot_replaces_destination_without_stable_transfer_checks(tmp_path, factory, shared, monkeypatch):
-    source = tmp_path / "source"
-    target = tmp_path / "target"
-    payload = b"first\x00line\n" * 100000
-    source.write_bytes(payload)
-    target.write_bytes(b"old snapshot")
-
-    transport = factory("shared") if shared else factory()
-    if transport.is_local or shared:
-        def unexpected_call(*args, **kwargs):
-            pytest.fail("Local or shared snapshot must not invoke a transport operation")
-
-        monkeypatch.setattr(type(transport), "call", unexpected_call)
-        monkeypatch.setattr(type(transport), "call_stream", unexpected_call)
-    assert transport.supports_file_transfer is (factory is not LocalTarget)
-    assert file_transport.snapshot_file(transport, source, shared_filesystem=shared) == payload
-    assert file_transport.snapshot_file(transport, source, destination=target, shared_filesystem=shared) == target
-    assert target.read_bytes() == source.read_bytes() == payload
-    source.write_bytes(b"second")
-    assert file_transport.snapshot_file(transport, source, destination=target, shared_filesystem=shared) == target
-    source.unlink()
-    for failure in ("missing", "directory"):
-        if failure == "directory":
-            source.mkdir()
-        with pytest.raises(OSError if failure == "missing" or not (transport.is_local or shared) else ValueError):
-            file_transport.snapshot_file(transport, source, destination=target, shared_filesystem=shared)
-        assert target.read_bytes() == b"second"
-        assert not list(tmp_path.glob(".*.tmp"))
 
 
 def test_snapshot_live_record_without_history_dependency(tmp_path):

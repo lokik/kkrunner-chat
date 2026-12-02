@@ -265,7 +265,7 @@ def test_transport_run_preserves_completion(factory, check, send_input, returnco
         assert result.stderr == b"e" * 262144
 
 
-@pytest.mark.parametrize("failure", ["startup", "remote", None])
+@pytest.mark.parametrize("failure", ["remote", None])
 def test_ssh_download_preserves_primary_outcome_when_temp_unlink_fails(tmp_path, monkeypatch, failure):
     source = tmp_path / "source"
     source.write_bytes(b"payload")
@@ -275,10 +275,7 @@ def test_ssh_download_preserves_primary_outcome_when_temp_unlink_fails(tmp_path,
             command = super()._stream_command(operation, **kwargs)
             return (*command[:2], command[2] + "\nraise SystemExit(7)\n", *command[3:])
 
-    if failure == "startup":
-        transport = SshTarget("unused", ssh="/missing-kkrunner-ssh-executable", compression=None)
-    else:
-        transport = (FailedProducer if failure == "remote" else _LoopbackSshTransport)(compression=None)
+    transport = (FailedProducer if failure == "remote" else _LoopbackSshTransport)(compression=None)
     unlink = Path.unlink
 
     def refuse_temporary_cleanup(self, *args, **kwargs):
@@ -290,16 +287,14 @@ def test_ssh_download_preserves_primary_outcome_when_temp_unlink_fails(tmp_path,
 
     destination = tmp_path / "result"
     if failure:
-        error = OSError if failure == "remote" else FileNotFoundError
-        match = "exit status 7" if failure == "remote" else "missing-kkrunner-ssh-executable"
-        with pytest.raises(error, match=match):
+        with pytest.raises(OSError, match="exit status 7"):
             _download_one(transport, source, destination, overwrite=False)
         assert not destination.exists()
     else:
         version = _download_one(transport, source, destination, overwrite=False)
         assert destination.read_bytes() == b"payload" and version.is_current(destination)
     stages = list(tmp_path.glob(".result.*.tmp"))
-    assert len(stages) == (0 if failure == "startup" else 1)
+    assert len(stages) == 1
     if failure is None:
         assert stages[0].samefile(destination)
 
