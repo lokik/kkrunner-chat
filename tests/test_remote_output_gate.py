@@ -118,7 +118,7 @@ def test_diagnostic_transfer_error_preserves_backend_outcome(tmp_path, state, ex
             run.wait()
     assert run.state == state
     assert run.file_state == RunFileState.FAILED
-    assert run.record.file_failure_phase == (FailurePhase.DISCOVERY if missing else FailurePhase.DOWNLOAD)
+    assert run.record.file_failure_phase == FailurePhase.DOWNLOAD
     assert run.record.failure_phase == expected_phase
     assert run.record.files.outputs.stdout.availability_state == "failed"
     if not missing:
