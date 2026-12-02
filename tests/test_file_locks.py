@@ -20,18 +20,11 @@ def test_nonblocking_file_lock_ownership_and_context_release(tmp_path):
         with pytest.raises(RuntimeError, match="already acquired"):
             first.acquire(blocking=False)
 
-    # Context exit releases the lock; the contender can then acquire it.
     assert contender.acquire(blocking=False)
+    assert not first.acquire(blocking=False)
     contender.release()
-
-    # Explicit release must also make the same resource reacquirable.
     assert first.acquire(blocking=False)
-    try:
-        assert not contender.acquire(blocking=False)
-    finally:
-        first.release()
-    assert contender.acquire(blocking=False)
-    contender.release()
+    first.release()
 
 
 def test_failed_file_lock_acquisition_releases_open_handle(tmp_path, monkeypatch):

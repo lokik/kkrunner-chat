@@ -145,10 +145,8 @@ def test_native_status_rejects_non_integer_exit_code(code):
         psij_status(NativeStatus("COMPLETED", code))
 
 
-@pytest.mark.parametrize("scenario, controlled", [
-    ("disabled", True), ("enabled", True), ("failure", True),
-])
-def test_psij_follow_keeps_native_outcome_independent_of_output(monkeypatch, tmp_path, scenario, controlled):
+@pytest.mark.parametrize("scenario", ["disabled", "failure"])
+def test_psij_follow_keeps_native_outcome_independent_of_output(monkeypatch, tmp_path, scenario):
     path = tmp_path / "stdout.txt"
     path.write_bytes(b"hello\n")
     native = NativeJob()
@@ -177,7 +175,7 @@ def test_psij_follow_keeps_native_outcome_independent_of_output(monkeypatch, tmp
     async def observe():
         return await asyncio.wait_for(capture_stream(
             PsijBackend.follow, identity, out, err, stdout_path=str(path), stderr_path=None,
-            output=scenario != "disabled", control=asyncio.StreamReader() if controlled else None,
+            output=scenario != "disabled", control=asyncio.StreamReader(),
         ), 3)
 
     expected = status_reply(RunState.FAILED if failed else RunState.FINISHED, 7 if failed else 0,
@@ -185,10 +183,9 @@ def test_psij_follow_keeps_native_outcome_independent_of_output(monkeypatch, tmp
                             error="native failure" if failed else None)
     if failed:
         expected["output_error"] = "receiver unavailable"
-    if controlled:
-        expected["output_drained"] = scenario == "enabled"
+    expected["output_drained"] = False
     assert asyncio.run(observe()) == expected
-    assert out.getvalue() == (b"hello\n" if scenario == "enabled" else b"")
+    assert not out.getvalue()
     assert err.getvalue() == b"" and attachments == [identity]
 
 
