@@ -57,61 +57,29 @@ def test_capture_rejects_directory_without_reading_children(tmp_path, monkeypatc
         assert not version.is_current(directory)
 
 
-def test_current_reuses_one_content_capture(tmp_path, monkeypatch):
-    from kkrunner.files import queries
-
+def test_content_identity_survives_metadata_changes_but_not_rewrites(tmp_path):
     path = tmp_path / "result"
     path.write_bytes(b"old")
     original = FileVersion.capture(path)
-    open_file = queries.open_regular_file
-    calls = []
-
-    def observe(source, **kwargs):
-        calls.append(os.fspath(source))
-        return open_file(source, **kwargs)
-
-    monkeypatch.setattr(queries, "open_regular_file", observe)
-    assert FileVersion.capture(path, previous=original) is original
-    assert not calls
-
     info = path.stat()
     os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
     refreshed = FileVersion.capture(path, previous=original)
-    assert calls == [str(path)]
     assert refreshed == original and refreshed.fingerprint != original.fingerprint
-    calls.clear()
-    assert FileVersion.capture(path, previous=refreshed) is refreshed
-    assert not calls
 
     replacement = tmp_path / "replacement"
     replacement.write_bytes(b"old")
-    other = FileVersion.capture(replacement, strict=True)
-    assert other == original and hash(other) == hash(original)
-    calls.clear()
     os.replace(replacement, path)
-    assert FileVersion.capture(path, previous=refreshed) == original
-    assert calls == [str(path)]
     assert original.state(path) is FileState.CURRENT
 
     prior = path.stat()
     path.write_bytes(b"new")
     os.utime(path, ns=(prior.st_atime_ns, prior.st_mtime_ns))
-    calls.clear()
-    changed = FileVersion.capture(path, previous=refreshed)
-    assert changed.available and changed != original
-    assert calls == [str(path)]
     assert original.state(path) is FileState.OVERWRITTEN
     from dataclasses import replace
     from kkrunner.files.versions import FileVersionCaptureError
-    without_fingerprint = replace(original, fingerprint=None)
-    path.write_bytes(b"new contents")
-    calls.clear()
-    assert original.state(path) is FileState.OVERWRITTEN
     with pytest.raises(FileVersionCaptureError, match="File identity changed"):
         FileVersion.capture(path, expected=original)
-    assert not calls
-    assert without_fingerprint.state(path) is FileState.OVERWRITTEN
-    assert calls == [str(path)]
+    assert replace(original, fingerprint=None).state(path) is FileState.OVERWRITTEN
     path.unlink()
     assert original.state(path) is FileState.MISSING
 

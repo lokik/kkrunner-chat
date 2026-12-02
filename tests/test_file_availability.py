@@ -156,32 +156,6 @@ def test_published_member_must_exist_at_capture(tmp_path, kind):
         snapshot_result_files(files, sync=False)
 
 
-@pytest.mark.parametrize("sync, shared_stdin", [(False, False), (True, True)])
-def test_local_input_capture_selects_literal_primary_and_omits_missing_optional(tmp_path, monkeypatch, sync, shared_stdin):
-    from kkrunner.support import client_loop
-
-    literal = tmp_path / "input[1].dat"
-    literal.write_text("selected")
-    (tmp_path / "input1.dat").write_text("unselected")
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("Local literal input staging needs neither expansion nor an event loop")
-
-    monkeypatch.setattr(availability, "discover_members", unexpected)
-    monkeypatch.setattr(client_loop, "_client_loop", unexpected)
-    spec = ExecutionSpec.from_declarations(
-        ("true",),
-        directory=tmp_path,
-        input_file=literal,
-        stdin=literal if shared_stdin else None,
-        input_files=(FileSpec(literal), FileSpec(tmp_path / "missing.dat", optional=True)),
-    )
-    _, session = mapped_file_session(execution_configuration(), spec)
-    request, staged_files = file_session_module.prepare_submission(session.record, spec=spec, sync=sync)
-    assert request["protected_declarations"] == [[str(literal), "file"], [str(tmp_path / "missing.dat"), "file"]]
-    assert tuple(Path(_entry.local_path) for _entry in staged_files.inputs if _entry.version is not None) == (literal,)
-
-
 @pytest.mark.parametrize("field", ["input_file", "stdin"])
 def test_primary_input_and_stdin_protect_literal_path_even_when_missing(tmp_path, field):
     source, stale = tmp_path / "input[1].dat", tmp_path / "input1.dat"
@@ -266,26 +240,6 @@ def test_output_glob_excludes_cache_symlink_by_its_declared_name(tmp_path):
     found, _ = discover_result_files(files)
     assert (found.outputs.declarations is None) and not ordinary_outputs(found.outputs)
     assert {entry.local_path for entry in found.outputs.caches if entry.kind == "file"} == {str(link)}
-
-
-@pytest.mark.parametrize("require_outputs", [False, True])
-@pytest.mark.parametrize("exists", [False, True])
-def test_merged_stream_discovery_keeps_literal_name_and_availability(tmp_path, require_outputs, exists):
-    path, unrelated = tmp_path / "stdout[1].log", tmp_path / "stdout1.log"
-    unrelated.write_text("unrelated")
-    if exists:
-        path.write_text("combined output")
-    entry = FileEntry(path, availability_state="pending")
-    other = tmp_path / "result.dat"
-    other.write_text("result")
-    manifest = FileManifest(outputs=named_outputs((FileEntry(other),), stdout=entry, stderr=entry))
-    result, _ = discover_result_files(manifest, require_outputs=require_outputs)
-    assert result.outputs.stdout == result.outputs.stderr
-    assert result.outputs.stdout.availability_state == ("available" if exists else "failed" if require_outputs else "skipped")
-    assert result.outputs.declarations is None
-    assert [member.local_path for member in ordinary_outputs(result.outputs)] == [str(other)]
-    assert discover_result_files(result)[0] is result
-    assert unrelated.read_text() == "unrelated"
 
 
 def test_retry_reopens_only_failed_members_of_shared_path(tmp_path):

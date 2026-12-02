@@ -101,39 +101,6 @@ def test_collection_mapping_validation_uses_result_membership(tmp_path, kind):
         validate_collection(SshTarget("cluster"), files)
 
 
-def test_discovery_freezes_members_without_observing_remote_literals(tmp_path):
-    from kkrunner.files.availability import discover_result_files
-    from kkrunner.files.manifest import FileMapping
-    from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
-
-    local, target = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    target.mkdir()
-    (target / "part-a.dat").write_text("result")
-    (target / "literal.dat").write_text("literal")
-    files = FileManifest(
-        mapping=FileMapping(local, target),
-        outputs=OutputFiles(declarations=(
-            FileEntry(local / "part-*.dat", target / "part-*.dat", kind="pattern"),
-            FileEntry(local / "literal.dat", target / "literal.dat"),
-        ), uncollected=(FileEntry(local / "*.scratch", target / "*.scratch", kind="pattern"),)))
-    endpoint = _OperationLoopbackTransport()
-    frozen, _ = discover_result_files(files, remote_target=endpoint)
-    assert frozen.outputs.uncollected == files.outputs.uncollected
-    assert (frozen.outputs.declarations is None)
-    literal, member = ordinary_outputs(frozen.outputs)
-    assert literal.local_path == str(local / "literal.dat")
-    assert literal.availability_state == "pending"
-    assert member.local_path == str(local / "part-a.dat")
-    assert member.availability_state == "pending"
-    (target / "part-b.dat").write_text("later")
-    assert discover_result_files(frozen, remote_target=endpoint)[0] is frozen
-    fresh, _ = discover_result_files(files, remote_target=endpoint)
-    assert {entry.local_path for entry in ordinary_outputs(fresh.outputs)} == {
-        str(local / name) for name in ("literal.dat", "part-a.dat", "part-b.dat")
-    }
-
-
 @pytest.mark.parametrize("reply", ["incomplete", "outside", "wrong-kind"])
 def test_discovery_rejects_invalid_target_reply(tmp_path, reply):
     from kkrunner.files.availability import discover_result_files

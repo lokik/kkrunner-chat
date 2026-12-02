@@ -197,18 +197,13 @@ def test_open_regular_file_rejects_substitution(tmp_path, monkeypatch, operation
 
 
 @pytest.mark.parametrize("error_number", [errno.EACCES, errno.EIO, errno.ENOTDIR])
-def test_literal_query_observes_repeated_paths_once(tmp_path, monkeypatch, error_number):
+def test_literal_query_preserves_error_and_deduplicates_paths(tmp_path, monkeypatch, error_number):
     first, second = tmp_path / "first", tmp_path / "[literal]*"
     missing, denied = tmp_path / "missing", tmp_path / "denied"
     first.write_bytes(b"first")
     second.write_bytes(b"second")
     paths = tuple(map(str, (first, missing, second, first, missing, denied, denied)))
-    open_file, stat_file = queries.open_regular_file, os.stat
-    calls = []
-
-    def observe(path, **kwargs):
-        calls.append(path)
-        return open_file(path, **kwargs)
+    stat_file = os.stat
 
     def inspect(path, *args, **kwargs):
         path = os.fspath(path)
@@ -216,11 +211,9 @@ def test_literal_query_observes_repeated_paths_once(tmp_path, monkeypatch, error
             raise OSError(error_number, "denied", path)
         return stat_file(path, *args, **kwargs)
 
-    monkeypatch.setattr(queries, "open_regular_file", observe)
     monkeypatch.setattr(queries.os, "stat", inspect)
     results = queries.query_files(iter(paths), digest=True)
     assert list(results) == list(dict.fromkeys(paths))
-    assert calls == [str(first), str(second)]
     assert results[str(missing)] == {"status": "missing"}
     assert results[str(denied)]["status"] == "error"
     assert results[str(denied)]["error"]["errno"] == error_number

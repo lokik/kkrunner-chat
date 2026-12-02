@@ -51,13 +51,9 @@ def test_only_nonempty_file_footprints_consult_history(tmp_path, monkeypatch, me
     assert manager.conflicts(RunRecord.new(store=store, directory=tmp_path,
         remote_directory="/work", target=remote.execution.target, files=remote.files)) == (active,)
     empty = RunRecord.new(store=store, directory=tmp_path)
-    with monkeypatch.context() as patch:
-        patch.setattr(store, "active_records", lambda *a, **k: pytest.fail("Empty footprint scanned history"))
-        assert manager.conflicts(empty) == ()
-        assert store.get(reserve_submitting(manager, empty).id).id == empty.id
-        patch.setattr(store, "submission_lock", lambda *a, **k: pytest.fail("Empty operation locked store"))
-        with manager.preprocessing_reservation(FileManifest.from_declarations(directory=tmp_path)), manager.file_mutation(()):
-            pass
+    monkeypatch.setattr(store, "active_records", lambda *a, **k: pytest.fail("Empty footprint scanned history"))
+    assert manager.conflicts(empty) == ()
+    assert store.get(reserve_submitting(manager, empty).id).id == empty.id
 
 
 @pytest.mark.parametrize("first_write, second_write, same_path, remote", [

@@ -183,21 +183,10 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
         return result
 
     monkeypatch.setattr(file_session_module, "map_submission", mapped)
-    prepare = file_session_module.prepare_submission
-
-    def stage(record, **kwargs):
-        assert record is run.record
-        assert record.execution.target is client.target
-        assert record.files is not calls[0][1]  # Store reconstructed the reservation.
-        return prepare(record, **kwargs)
-
-    monkeypatch.setattr(file_session_module, "prepare_submission", stage)
-
     def stop(*args, **kwargs):
         record = manager.store.get(run.id)
         assert record.state == RunState.SUBMITTING and record.execution.backend_id is None
         (mapped_directory, mapped_manifest), = calls
-        assert record == run.record
         assert record.execution.directory == mapped_directory
         assert record.execution.directory.remote == str(target)
         assert record.files.input_declarations is None

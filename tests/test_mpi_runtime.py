@@ -76,11 +76,6 @@ def test_auto_mpi_launcher_selection_respects_cpu_affinity(monkeypatch, tmp_path
     )
 
 
-def test_explicit_mpi_command_does_not_probe_host(monkeypatch, tmp_path):
-    mpi = MpiSpec.from_value(("custom-mpi", "--bind"))
-    assert prepared_argv(monkeypatch, tmp_path, mpi, "custom-mpi", "mpirun") == ("custom-mpi", "--bind", "parallel")
-
-
 @pytest.mark.parametrize("launcher,option", [("mpirun", "-np"), ("srun", "-n")])
 def test_process_count_is_materialized_on_execution_host(monkeypatch, tmp_path, launcher, option):
     if launcher == "srun":

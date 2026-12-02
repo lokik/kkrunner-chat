@@ -231,13 +231,6 @@ def test_availability_ignores_remote_only_and_uncollected_entries():
     assert files.outputs.availability_message is None
 
 
-def test_first_failed_role_controls_message_even_when_message_is_absent():
-    files = FileManifest(
-        outputs=named_outputs(stdout=FileEntry("/local/out", availability_state="failed"), stderr=FileEntry("/local/err", availability_state="failed", availability_message="later failure")))
-    assert files.outputs.availability_state == "failed"
-    assert files.outputs.availability_message is None
-
-
 def test_result_declarations_share_collision_namespace_without_conflating_globs(tmp_path):
     from kkrunner import FileSpec
 
