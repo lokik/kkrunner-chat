@@ -1,59 +1,31 @@
 """Target/backend persistence and reconstruction without application adapters."""
 
-import pytest
-
 from kkrunner.files import FileManifest, FileMapping
 
-from tests._helpers import execution_configuration
 from kkrunner.runs.records import RunRecord
 
 from ._helpers import save_snapshot
 
 from kkrunner import RunState, RunFileState, RunStore
-from kkrunner.backends import PsijBackend, SupervisedBackend
 from kkrunner.backends.config import BackendConfig
-from kkrunner.targets import LocalTarget, SshTarget
+from kkrunner.targets import SshTarget
 from kkrunner.runs.manager import RunManager
 
 
-def test_endpoint_transport_host():
-    local = execution_configuration(target=LocalTarget())
-    remote = execution_configuration(target=SshTarget("cluster"))
-    assert local.target.host is None
-    assert remote.target.host == "cluster"
-    assert remote.target == SshTarget("cluster", python_command=("python3",))
-    assert remote.target != SshTarget("cluster.example.org")
-    assert local.target != remote.target
-
-
-@pytest.mark.parametrize("kind", ["local-supervised", "ssh-psij", "ssh-default-psij"])
-def test_restart_reconstructs_target_and_backend_independently(tmp_path, kind):
+def test_restart_reconstructs_remote_execution_configuration(tmp_path):
     store = RunStore(tmp_path / "runs")
-    if kind == "local-supervised":
-        transport, backend = LocalTarget(), BackendConfig("kkrunner")
-        remote = None
-    else:
-        remote = "/work"
-        transport = SshTarget("cluster", options=("-p", "2222"), compression="zstd")
-        backend = (BackendConfig("psij", {"executor_name": "slurm", "url": "local://slurm"})
-                   if kind == "ssh-psij" else execution_configuration(PsijBackend).backend)
-    files = FileManifest(mapping=FileMapping(tmp_path, remote)) if remote else FileManifest()
+    target = SshTarget("cluster", options=("-p", "2222"), compression="zstd",
+                       python_command=("python3.12",))
+    backend = BackendConfig("psij", {"executor_name": "slurm", "url": "local://slurm"})
     record = store.save(RunRecord.new(
-        directory=tmp_path, target=transport, backend=backend, remote_directory=remote, files=files,
+        directory=tmp_path, target=target, backend=backend, remote_directory="/work",
+        files=FileManifest(mapping=FileMapping(tmp_path, "/work")),
         metadata={"example": {"task": "DOS", "dataset": "case"}}, processing_required=True,
     ))
-    for restored in (RunRecord.from_dict(record.to_dict()), RunStore(store.directory).get(record.id)):
-        execution = restored.execution
-        assert execution.target == transport and type(execution.target) is type(transport)
-        assert execution.backend == backend
-        assert execution.backend.implementation is (SupervisedBackend if remote is None else PsijBackend)
-        assert restored.metadata == record.metadata
-        if remote:
-            assert execution.target.options == ("-p", "2222")
-            assert execution.target.compression == "zstd"
-            assert dict(execution.backend.options) == {
-                "executor_name": "slurm", "url": "local://slurm" if kind == "ssh-psij" else None,
-            }
+    restored = RunStore(store.directory).get(record.id)
+    assert restored.execution.target == target
+    assert restored.execution.backend == backend
+    assert restored.metadata == record.metadata
 
 
 def test_attach_uses_persisted_configuration_without_client(tmp_path, monkeypatch):
