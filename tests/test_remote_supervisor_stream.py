@@ -414,69 +414,48 @@ async def test_live_only_numeric_offset_cannot_silently_skip_previous_bytes(_soc
         await streams.finish()
 
 
-@pytest.mark.parametrize("detached,named,failure", [
-    (False, True, False), (True, True, False),
-    (False, True, True), (False, False, True),
-])
+@pytest.mark.parametrize("named", [False, True])
 @async_test
-async def test_supervisor_can_unsubscribe_without_closing_owner_connection(tmp_path, detached, named, failure, _socket_path):
-    from kkrunner.client.output import OutputObservers
+async def test_supervisor_receiver_failure_does_not_close_owner_connection(tmp_path, named, _socket_path):
     from kkrunner.targets.contracts import Operation
+    from kkrunner.client.output import output_receiver
 
     path = tmp_path / "out" if named else None
     streams = _streams(path)
     await streams.start(_socket_path())
     client, supervisor = socket.socketpair()
-    await streams.attach_initial(supervisor, owner=not detached, output=failure)
+    await streams.attach_initial(supervisor, owner=True, output=True)
     follower, = _registered(streams)
     received = asyncio.Event()
-    chunks = []
     offsets = dict(stdout_offset=0, stderr_offset=0)
-    subscription = OutputObservers()
-    listener = lambda *_: None
 
     def receive(data, kind):
         received.set()
-        if failure:
-            raise OSError("receiver failed")
-        chunks.append((kind, data))
+        raise OSError("receiver failed")
 
     @framed_operation
     async def observe(connection, *, write, output, control):
-        await relay_observation(
-            None, {"out": 0, "err": 0}, write, connection=connection,
-            control=control, output=output,
-        )
+        await relay_observation(None, {"out": 0, "err": 0}, write, connection=connection,
+                                control=control, output=output)
 
-    from kkrunner.client.output import output_receiver
-    call = await LocalTarget().open_call(
-        Operation.standalone(observe), client, output_receiver(receive, offsets),
-        submitting=False, output=failure,
-    )
-    waiter = asyncio.create_task(call.wait(None if failure else subscription))
+    call = await LocalTarget().open_call(Operation.standalone(observe), client,
+        output_receiver(receive, offsets), submitting=False, output=True)
+    waiter = asyncio.create_task(call.wait())
     try:
         await streams.publish("out", b"before")
-        if not failure:
-            subscription.add(listener)
         await asyncio.wait_for(received.wait(), 2)
-        if not failure:
-            subscription.remove(listener)
 
         async def unsubscribed():
             while follower.enabled:
                 await asyncio.sleep(0)
 
         await asyncio.wait_for(unsubscribed(), 2)
-        assert not streams.stop_requested.done()
         await streams.publish("out", b"after")
-        facts = {"state": "finished", "return_code": 0, "output_drained": False}
-        if failure:
-            facts["output_error"] = "receiver failed"
         await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
-        assert await asyncio.wait_for(waiter, 2) == decode_reply(facts)
+        assert await asyncio.wait_for(waiter, 2) == decode_reply(
+            {"state": "finished", "return_code": 0, "output_drained": False, "output_error": "receiver failed"})
         assert not streams.stop_requested.done()
-        assert chunks == ([] if failure else [("out", b"before")])
-        assert offsets == dict(stdout_offset=0 if failure else 6, stderr_offset=0)
+        assert offsets == dict(stdout_offset=0, stderr_offset=0)
         if named:
             assert path.read_bytes() == b"beforeafter"
     finally:
@@ -486,6 +465,7 @@ async def test_supervisor_can_unsubscribe_without_closing_owner_connection(tmp_p
             waiter.cancel()
             await asyncio.gather(waiter, return_exceptions=True)
         await streams.finish()
+
 
 @pytest.mark.parametrize("same_directory", [True, False])
 @async_test

@@ -53,7 +53,6 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     local.mkdir()
     remote = tmp_path / "remote"
     remote.symlink_to(local, target_is_directory=True)
-    (local / "in").write_text("input")
     (local / "written").write_text("generated input")
     (local / "tree").mkdir()
     (local / "tree" / "data").write_text("data")
@@ -73,6 +72,9 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     )
     assert spec.files.input_sync is spec.files.output_sync is FileSyncPolicy.ALWAYS
     staging_directory, session = mapped_file_session(execution_configuration(target=SharedMount()), spec)
+    with pytest.raises(FileNotFoundError, match="Shared input file does not exist"):
+        file_session_module.prepare_submission(session.record, spec=spec)
+    (local / "in").write_text("input")
     request, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
     session = attached_file_fixture(session.target, staged_files)
     assert request["directory"] == str(remote)
@@ -106,18 +108,6 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
                    if entry.local_path == str(local / name)]
         assert member.remote_path == str(remote / name)
 
-
-
-def test_shared_missing_required_input_is_not_a_transfer(tmp_path):
-    spec = ExecutionSpec.from_declarations(
-        ("true",),
-        directory=str(tmp_path),
-        input_file=tmp_path / "missing",
-        mapping=FileMapping(local_root=tmp_path, remote_root=tmp_path, shared_filesystem=True),
-    )
-    staging_directory, session = mapped_file_session(execution_configuration(target=SharedMount()), spec)
-    with pytest.raises(FileNotFoundError, match="Shared input file does not exist"):
-        file_session_module.prepare_submission(session.record, spec=spec)
 
 
 def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monkeypatch):
