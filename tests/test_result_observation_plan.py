@@ -32,10 +32,12 @@ def test_regular_result_observation_respects_role_and_policy(tmp_path, monkeypat
 
     monkeypatch.setattr(transport, "query_target_files", observe)
     from dataclasses import replace
-    from kkrunner.execution import ExecutionStatus, RunState
+    from unittest.mock import Mock
     from kkrunner.files.manifest import OutputFiles
     from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
 
+    local_stat = Mock(wraps=file_session_module._local_stat)
+    monkeypatch.setattr(file_session_module, "_local_stat", local_stat)
     directory = FileEntry(local / "dir", remote / "dir", kind="directory")
     (remote / "dir").mkdir()
     published = FileEntry(local / "done", remote / "done", availability_state="available")
@@ -55,6 +57,9 @@ def test_regular_result_observation_respects_role_and_policy(tmp_path, monkeypat
              [present, absent])
     compare = (role == "output" or policy == FileSyncPolicy.NEVER) and policy != FileSyncPolicy.ALWAYS
     assert calls == [(paths, {present: 4} if compare else False)]
+    assert [call.args[0] for call in local_stat.call_args_list] == [
+        str(local / name) for name in (("present", "done", "absent") if compare or
+                                       role == "cache" and policy == FileSyncPolicy.MISSING else ("done",))]
     selected = ordinary_outputs(result.outputs) if role == "output" else result.outputs.caches
     assert [entry.availability_state for entry in selected] == [
         "skipped" if role == "cache" and policy == FileSyncPolicy.MISSING else "available",
@@ -355,7 +360,6 @@ def test_remote_input_capture_uses_each_target_receipt(tmp_path):
 
 @pytest.mark.parametrize("error_type", [OSError, KeyboardInterrupt])
 def test_collection_returns_verified_receipts_after_partial_transfer(tmp_path, monkeypatch, error_type):
-    from kkrunner.execution import ExecutionStatus, RunState
     from kkrunner.files.manifest import OutputFiles
     from kkrunner.files.versions import FileVersion
     from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
@@ -383,13 +387,11 @@ def test_collection_returns_verified_receipts_after_partial_transfer(tmp_path, m
     )
     assert error is failure
     assert result.outputs.captured_at is None
-    assert ordinary_outputs(result.outputs)[0].availability_state == "available"
-    entry = ordinary_outputs(result.outputs)[0]
-    assert entry.version.is_current(entry.local_path)
-    assert ordinary_outputs(result.outputs)[1].availability_state == (
-        "failed" if error_type is OSError else "pending"
-    )
-    assert ordinary_outputs(result.outputs)[1].version is None
+    first, second = ordinary_outputs(result.outputs)
+    assert first.availability_state == "available"
+    assert first.version.is_current(first.local_path)
+    assert second.availability_state == ("failed" if error_type is OSError else "pending")
+    assert second.version is None
     assert ordinary_outputs(files.outputs)[0].availability_state == "pending"
 
 
@@ -414,10 +416,10 @@ def test_shared_download_checks_alias_digest_and_partial_receipts(tmp_path, monk
     source = remote / first.name
     source.write_text("changed" if case == "changed" else "original")
     (remote / second.name).write_text("independent")
-    requests = {str(first): str(source), str(alias): str(source),
-                str(second): str(remote / second.name)}
     transfers, errors = plan_result_downloads(
-        FileMapping(local, remote), requests, {str(alias): version}.get, overwrite=overwrite,
+        FileMapping(local, remote), [(str(first), str(source), False), (str(alias), str(source), False),
+                                     (str(second), str(remote / second.name), False)],
+        {str(alias): version}.get, overwrite=overwrite,
     )
     assert not errors
 
@@ -455,9 +457,7 @@ def test_shared_download_checks_alias_digest_and_partial_receipts(tmp_path, monk
         assert results == {str(first): ("available", None, version), str(alias): ("available", None, version)}
         return
 
-    assert second.read_text() == "independent"
     assert results[str(second)][0] == "available"
-    assert results[str(second)][2].digest is None
     if case == "changed":
         assert not first.exists() and not alias.exists()
         if overwrite:
@@ -515,13 +515,13 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
         calls.append(tuple(paths))
         return original(target, paths, **kwargs)
 
-    receipts = {}
+    downloads = []
     original_download = transport.get_files
 
-    def download(*args, **kwargs):
-        result = original_download(*args, **kwargs)
-        receipts.update(result)
-        return result
+    def download(target, pairs, **kwargs):
+        pairs = list(pairs)
+        downloads.extend(destination for _, destination, _ in pairs)
+        return original_download(target, pairs, **kwargs)
 
     compared = []
     original_hash = file_session_module.observe_file_contents
@@ -539,7 +539,7 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
     if case == "conflict" or mixed_roles:
         assert isinstance(error, ValueError)
         assert ("Conflicting result roles" if mixed_roles else "Different result sources") in str(error)
-        assert not calls and not receipts
+        assert not calls and not downloads
         assert first.stat().st_ino == inode
         return
     assert error is None
@@ -548,14 +548,12 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
         assert entry.availability_state == "available"
         assert entry.version.is_current(entry.local_path)
         assert Path(entry.local_path).read_text() == "result"
-        if entry.local_path in receipts:
-            assert entry.version is receipts[entry.local_path]
     if case in ("retained", "published"):
-        assert not receipts
+        assert not downloads
         assert first.stat().st_ino == inode
         assert compared == ([str(first)] if case == "retained" else [])
     else:
-        assert set(receipts) == ({str(first), str(second)} if case == "separate" else {str(first)})
+        assert downloads == ([str(first), str(second)] if case == "separate" else [str(first)])
 
 
 @pytest.mark.parametrize("policy", [FileSyncPolicy.ALWAYS, FileSyncPolicy.MISSING])

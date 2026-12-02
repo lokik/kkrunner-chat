@@ -3,7 +3,6 @@
 import os
 import posixpath
 import stat
-from itertools import chain
 from pathlib import Path
 from subprocess import SubprocessError
 
@@ -15,20 +14,20 @@ from kkrunner.files.snapshots import snapshot_request
 from kkrunner.files import transport
 
 
-def plan_result_downloads(mapping, files, version_at=None, *, overwrite=False, existing=()):
-    """Group destinations; a None source denotes verification of existing contents."""
+def plan_result_downloads(mapping, requests, version_at=None, *, overwrite=False):
+    """Group (path, recorded source, verify locally) requests by destination."""
     if mapping is None:
         raise ValueError("Remote file access requires a committed file mapping")
     local_root, remote_root = Path(mapping.local_root), mapping.remote_root
     transfers, errors = {}, {}
-    for path, recorded in chain(files.items(), ((path, None) for path in existing)):
+    for path, recorded, verify in requests:
         try:
             destination = directory_entry_path(os.path.abspath(path))
             entry = Path(destination)
             if not entry.is_relative_to(local_root):
                 raise ValueError(f"Local path {destination} is outside mapped root {local_root}")
             remote = None
-            if path not in existing:
+            if not verify:
                 remote = recorded
                 if remote is None or not overwrite:
                     entry = local_root / relative_local_path(entry, local_root) if entry.is_symlink() else entry
@@ -84,13 +83,13 @@ def download_result_files(target, transfers, *, source_directory, destination_di
             raise
         batch_error = str(exc)
     finally:
-        for destination, (_, _, aliases) in transfers.items():
-            if destination not in received and batch_error is None:
-                continue
-            result = received.get(destination, batch_error)
+        if batch_error is not None:
+            for destination in transfers:
+                received.setdefault(destination, batch_error)
+        for destination, result in received.items():
             version = result if isinstance(result, FileVersion) else None
             state, message = ("available", None) if version is not None else ("failed", result)
-            for path in aliases:
+            for path in transfers[destination][2]:
                 mark(path, state, message, version=version)
             if version is None and not best_effort and error is None:
                 error = OSError(result)

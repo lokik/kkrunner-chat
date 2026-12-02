@@ -12,7 +12,7 @@ from kkrunner.files.queries import _sources, checked_files, query_files
 from kkrunner.files.snapshots import stream_snapshot
 from kkrunner.files.staging import atomic_writer
 from kkrunner.files.transfer import (
-    archive_compressions, archive_file_maps, send_archive, receive_archive,
+    archive_compressions, archive_members, send_archive, receive_archive,
     publish_archive, discard_archive, receive_and_publish_archive,
 )
 from kkrunner.files.fingerprints import FileFingerprint
@@ -53,20 +53,20 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
     local = Path(source_directory if upload else destination_directory).expanduser().resolve()
     remote = PurePosixPath(posixpath.normpath(os.fspath(destination_directory if upload else source_directory)))
     source_root, destination_root = (local, remote) if upload else (remote, local)
-    members, digest_policy = archive_file_maps(files, source_root, destination_root)
+    members = archive_members(files, source_root, destination_root)
     if not members:
         return {} if results is None else results
     compression = archive_compression(target)
     if upload:
         digests = target.call_stream(
             Operation.standalone(receive_and_publish_archive), os.fspath(destination_root), compression,
-            digest_policy=digest_policy, overwrite=overwrite,
+            files=members, overwrite=overwrite,
             stream_from=partial(send_archive, source_root, compression=compression, files=members),
         )
-        if not isinstance(digests, dict) or digests.keys() != digest_policy.keys():
+        if not isinstance(digests, dict) or digests.keys() != members.keys():
             raise OSError("Incomplete file transfer receipt")
         for name, value in digests.items():
-            if digest_policy[name] is not False:
+            if members[name][1] is not False:
                 if (not isinstance(value, str) or len(value) != 64
                         or any(ch not in "0123456789abcdef" for ch in value)):
                     raise OSError("Invalid file transfer digest")
@@ -82,7 +82,7 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
         nonlocal receipts
         # Keep ownership even if the RPC fails after the callback returns.
         receipts = receive_archive(destination_root, compression, stream=stream,
-                                   digest_policy=digest_policy, best_effort=best_effort)
+                                   files=members, best_effort=best_effort)
 
     try:
         target.call_stream(
@@ -93,18 +93,12 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
         discard_archive(receipts)
         raise
     try:
-        publish_archive(receipts, digest_policy, overwrite=overwrite, best_effort=best_effort)
+        publish_archive(receipts, members, overwrite=overwrite, best_effort=best_effort)
     finally:
-        for name in members:
-            if name not in receipts:
-                continue
-            receipt = receipts[name]
-            path = destination_root / name
-            if isinstance(receipt, str):
-                results[os.fspath(path)] = receipt
-            else:
-                _, _, fingerprint, digest = receipt
-                results[os.fspath(path)] = FileVersion(FileFingerprint(*fingerprint), digest)
+        for name, receipt in receipts.items():
+            results[os.fspath(destination_root / name)] = (
+                receipt if isinstance(receipt, str) else FileVersion(FileFingerprint(*receipt[2]), receipt[3])
+            )
     return results
 
 

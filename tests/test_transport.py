@@ -351,8 +351,8 @@ def test_large_batch_manifest_is_not_passed_in_argv(tmp_path):
     def transfer(operation, *args, stream_from=None, stream_to=None, **kwargs):
         assert stream_to is None
         calls.append(operation)
-        assert stream_from.keywords["files"] == {**dict(zip(names, names)), renamed[1]: renamed[0]}
-        assert kwargs["digest_policy"] == dict.fromkeys((*names, renamed[1]), True)
+        assert stream_from.keywords["files"] is kwargs["files"]
+        assert kwargs["files"] == {**{name: (name, True) for name in names}, renamed[1]: (renamed[0], True)}
         command = transport._stream_command(operation, input_stream=True)
         assert all(names[0] not in argument for argument in command)
         return dict.fromkeys((*names, renamed[1]), "0" * 64)
@@ -485,19 +485,18 @@ def test_invalid_archive_never_publishes_even_independent_members(tmp_path, comp
     old.write_bytes(b"old")
     (source / "result").write_bytes(b"new" if damage != "read_error" else b"x" * (2 * 1024 * 1024))
     (source / "extra").write_bytes(b"extra")
-    files, digest_policy = {"result": "result"}, {"result": True}
-    if damage == "missing":
-        digest_policy["missing"] = True
-    elif damage == "extra":
-        files["extra"] = "extra"
-    elif damage == "source_error_and_trailer":
-        files["missing"] = "missing"
-        digest_policy["missing"] = True
+    files = {"result": ("result", True)}
+    if damage == "source_error_and_trailer":
+        files["missing"] = ("missing", True)
     elif damage == "destination_error_and_trailer":
         old_block = destination / "blocked"
         old_block.write_bytes(b"keep")
-        files["blocked/extra"] = "extra"
-        digest_policy["blocked/extra"] = True
+        files["blocked/extra"] = ("extra", True)
+    expected = files.copy()
+    if damage == "missing":
+        expected["missing"] = ("missing", True)
+    elif damage == "extra":
+        files["extra"] = ("extra", True)
     initial = {p.name: p.read_bytes() for p in destination.iterdir()}
     archive = BytesIO()
     send_archive(source, stream=archive, files=files, allow_member_errors=route == "best_effort")
@@ -540,11 +539,11 @@ def test_invalid_archive_never_publishes_even_independent_members(tmp_path, comp
     if route == "rpc":
         target = _LoopbackSshTransport(compression=None)
         command = target._stream_command(Operation.standalone(receive_and_publish_archive), input_stream=True)
-        payload = operation_payload((str(destination), compression), {"digest_policy": digest_policy}) + b"\n"
+        payload = operation_payload((str(destination), compression), {"files": expected}) + b"\n"
         assert subprocess.run(command, input=payload + data, capture_output=True).returncode != 0
     elif route == "upload":
         with pytest.raises(ValueError):
-            receive_and_publish_archive(destination, stream=BytesIO(data), digest_policy=digest_policy)
+            receive_and_publish_archive(destination, stream=BytesIO(data), files=expected)
     elif damage == "read_error":
         class BrokenStream(BytesIO):
             def read(self, size=-1):
@@ -552,10 +551,10 @@ def test_invalid_archive_never_publishes_even_independent_members(tmp_path, comp
                     raise OSError("archive stream broken")
                 return super().read(size)
         with pytest.raises(OSError, match="archive stream broken"):
-            receive_archive(destination, stream=BrokenStream(data), digest_policy=digest_policy, best_effort=True)
+            receive_archive(destination, stream=BrokenStream(data), files=expected, best_effort=True)
     else:
         with pytest.raises(ValueError):
-            receive_archive(destination, stream=BytesIO(data), digest_policy=digest_policy, best_effort=route == "best_effort")
+            receive_archive(destination, stream=BytesIO(data), files=expected, best_effort=route == "best_effort")
     assert {p.name: p.read_bytes() for p in destination.iterdir()} == initial
 
 
@@ -581,7 +580,7 @@ def test_archive_sender_rejects_rewrite_preserving_size_and_mtime(tmp_path, monk
 
     monkeypatch.setattr(tarfile.TarFile, "addfile", rewrite)
     with pytest.raises(RuntimeError, match="File changed while transferring"):
-        send_archive(source, stream=io.BytesIO(), files={"data": "data"})
+        send_archive(source, stream=io.BytesIO(), files={"data": ("data", False)})
 
 
 def test_native_path_resolution_uses_target_home_only_when_needed(tmp_path, monkeypatch):
@@ -602,26 +601,25 @@ def test_native_path_resolution_uses_target_home_only_when_needed(tmp_path, monk
     assert LocalTarget().resolve_path(tmp_path / "sub/../job") == str(tmp_path / "job")
 
 
-def test_archive_file_maps_mixed_root_path_types():
+def test_archive_members_mixed_root_path_types():
     from pathlib import PurePosixPath, PureWindowsPath
-    from kkrunner.files.transfer import archive_file_maps
+    from kkrunner.files.transfer import archive_members
 
     source = PureWindowsPath("C:/calculation")
     target = PurePosixPath("/remote/job")
-    pairs, digest_policy = archive_file_maps(
+    members = archive_members(
         [(source / "same.dat", "same.dat", False), ("same.dat", target / "same.dat", True),
          (source / "nested" / "data.dat", target / "renamed.dat", "expected"),
          ("nested/data.dat", "renamed.dat", False), ("nested/data.dat", "renamed.dat", True)],
         source, target,
     )
-    assert list(pairs.items()) == [("same.dat", "same.dat"), ("renamed.dat", "nested/data.dat")]
-    assert digest_policy == {"same.dat": True, "renamed.dat": "expected"}
+    assert list(members.items()) == [("same.dat", ("same.dat", True)), ("renamed.dat", ("nested/data.dat", "expected"))]
     with pytest.raises(ValueError, match="Conflicting expected digests"):
-        archive_file_maps([("same.dat", "same.dat", "first"),
+        archive_members([("same.dat", "same.dat", "first"),
                            ("same.dat", "same.dat", "second")],
                           source, target)
     with pytest.raises(ValueError):
-        archive_file_maps([(source / "same.dat", "/outside/data.dat", False)],
+        archive_members([(source / "same.dat", "/outside/data.dat", False)],
                             source, target)
 
 
