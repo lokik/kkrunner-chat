@@ -39,23 +39,21 @@ def test_result_plan_classifies_missing_declarations(tmp_path, remote, kind, rol
     if remote and required:
         reason = "directory did not exist" if kind == "tree" else "pattern did not match any files"
         with pytest.raises(FileNotFoundError, match=reason):
-            materialize_results(files, observations, remote_to_local=mapping,
+            materialize_results(files, observations, inputs=files.inputs, remote_to_local=mapping,
                                    require_outputs=require_outputs)
         # No successful prefix of a failed remote discovery becomes a plan.
         assert ordinary_outputs(files.outputs)[0] == first
         assert all(entry.kind in ("pattern", "tree") for _, entries in files.outputs.result_groups() for entry in entries)
         return
 
-    result = materialize_results(files, observations, remote_to_local=mapping,
+    result = materialize_results(files, observations, inputs=files.inputs, remote_to_local=mapping,
                                     require_outputs=require_outputs)
-    assert (result.outputs.declarations is None)
-    assert materialize_results(result, observations, remote_to_local=mapping,
-                                  require_outputs=require_outputs) is result
-    member, = [entry for entry in ordinary_outputs(result.outputs) if entry.local_path == str(local / "first-one.dat")]
+    assert result.declarations is None
+    member, = [entry for entry in ordinary_outputs(result) if entry.local_path == str(local / "first-one.dat")]
     assert member.kind == "file"
     assert member.availability_state == ("pending" if remote else "available")
-    assert (result.outputs.first_failed_file is not None) == required
-    remaining = [entry for entry in (*ordinary_outputs(result.outputs), *result.outputs.caches, *result.outputs.failed_declarations)
+    assert (result.first_failed_file is not None) == required
+    remaining = [entry for entry in (*ordinary_outputs(result), *result.caches, *result.failed_declarations)
                  if entry.local_path == missing.local_path]
     if required:
         assert remaining[0].availability_state == "failed"
@@ -77,7 +75,7 @@ def test_result_discovery_rejects_kind_conflict_with_known_literal(tmp_path, rem
     matches = [(str(root / "tree"), "directory"), (str(root / "tree" / "member"), "file")]
     mapping = (lambda path: local / Path(path).relative_to(target)) if remote else None
     with pytest.raises(ValueError, match="Conflicting concrete member identity"):
-        materialize_results(files, [("output", tree, matches)], remote_to_local=mapping)
+        materialize_results(files, [("output", tree, matches)], inputs=files.inputs, remote_to_local=mapping)
     assert ordinary_outputs(files.outputs) == (tree, literal)
 
 
@@ -147,8 +145,8 @@ def test_overlapping_expansions_keep_member_order_roles_and_requirements(tmp_pat
                     ("cache", cache, matches[cache]),
                     ("output", declarations[1], matches[declarations[1]])]
     mapping = (lambda path: local / Path(path).name) if remote else None
-    result = materialize_results(files, observations, remote_to_local=mapping)
-    members = ordinary_outputs(result.outputs)
+    result = materialize_results(files, observations, inputs=files.inputs, remote_to_local=mapping)
+    members = ordinary_outputs(result)
     order = ("part-a", "part-b", "part-c") if required_first else ("part-b", "part-a", "part-c")
     assert [entry.local_path for entry in members] == [explicit.local_path, known.local_path,
                                                        *(str(local / name) for name in order)]
@@ -156,7 +154,7 @@ def test_overlapping_expansions_keep_member_order_roles_and_requirements(tmp_pat
     assert members[1].remote_path == known.remote_path and members[1].write
     assert members[1].availability_state == "available"
     assert [entry.optional for entry in members[1:]] == [False, False, False, True]
-    cache_member, = result.outputs.caches
+    cache_member, = result.caches
     assert cache_member.local_path == str(local / "cache-one")
     assert cache_member.optional
 
@@ -256,8 +254,9 @@ def test_cache_baseline_is_only_synchronization_evidence(tmp_path, failed):
         assert not deletion_candidates(result, remote=True)
     else:
         new.write_text("new")
-        result = materialize_results(files, [("cache", declaration, [(str(new), "file")])],
-                                     remote_to_local=lambda path: local / Path(path).name)
+        outputs = materialize_results(files, [("cache", declaration, [(str(new), "file")])],
+                                      inputs=files.inputs, remote_to_local=lambda path: local / Path(path).name)
+        result = files.with_outputs(outputs)
         assert deletion_candidates(result, remote=True) == {str(new): "file"}
         assert result.outputs.cache_baselines == baseline
         captured = result.with_outputs(result.outputs.publish_results(captured_at="now"))
@@ -273,7 +272,7 @@ def test_overlapping_result_sources_cannot_select_same_local_destination(tmp_pat
     with pytest.raises(ValueError, match="Conflicting concrete member identity"):
         materialize_results(files, [
             ("output", declaration, [(str(remote / "part-one"), "file")]),
-        ], remote_to_local=lambda path: local / Path(path).name)
+        ], inputs=files.inputs, remote_to_local=lambda path: local / Path(path).name)
 
 
 @pytest.mark.parametrize("case", ["fresh", "frozen", "changed"])
@@ -283,7 +282,8 @@ def test_local_import_freezes_members_before_capturing_content(tmp_path, monkeyp
     primary = tmp_path / "input.inp"
     stdout = tmp_path / "run.out"
     result = tmp_path / "part-a.dat"
-    for path in (primary, stdout, result):
+    protected = tmp_path / "part-input.dat"
+    for path in (primary, stdout, result, protected):
         path.write_text(path.name)
     from kkrunner.files import FileSpec
     from kkrunner.files import versions
@@ -293,7 +293,7 @@ def test_local_import_freezes_members_before_capturing_content(tmp_path, monkeyp
     directory.mkdir()
     (directory / "member").write_text("input")
     files = FileManifest.from_declarations(directory=tmp_path, input_file=primary,
-        input_files=(FileSpec(directory, kind="directory"),),
+        input_files=(FileSpec(directory, kind="directory"), "part-input*.dat"),
         output_file=stdout, output_files=("part-*.dat",))
     observed = FileVersion.capture(stdout, digest=False)
     selected = files if case == "fresh" else materialize_local_manifest(files)
@@ -311,7 +311,7 @@ def test_local_import_freezes_members_before_capturing_content(tmp_path, monkeyp
         captured = capture_local_manifest(selected, versions={str(stdout): observed})
     assert captured.outputs.stdout.version.fingerprint == observed.fingerprint
     assert captured.input_declarations is captured.outputs.declarations is None
-    assert {entry.local_path for entry in captured.inputs} == {str(primary), str(directory), str(directory / "member")}
+    assert {entry.local_path for entry in captured.inputs} == {str(primary), str(directory), str(directory / "member"), str(protected)}
     assert captured.outputs.captured_at is not None
     assert captured.input.version.is_current(primary)
     assert captured.outputs.stdout.version.is_current(stdout)
