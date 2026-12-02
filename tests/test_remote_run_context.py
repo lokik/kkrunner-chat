@@ -111,9 +111,13 @@ def test_submission_maps_all_roles_without_execution_spec(tmp_path):
         directory.target, remote_only.remote_path, *("/remote/work/" + name for name in
                             ("main.inp", "stdin", "extra.inp", "stdout", "stderr", "result*.dat", "scratch", "cache")),
     }
-    assert files.outputs.caches[-1] == remote_only
+    assert files.outputs.caches[-1] is remote_only
     assert files.outputs.cache_baselines == baselines
     assert [(entry.local_path, entry.kind) for entry in files.outputs.uncollected] == [(str(alias / "scratch"), "file")]
+    assert files.input.remote_path == "/remote/work/main.inp"
+    assert files.stdin.remote_path == "/remote/work/stdin"
+    assert files.outputs.stdout.remote_path == "/remote/work/stdout"
+    assert files.outputs.stderr.remote_path == "/remote/work/stderr"
     assert declared.mapping is None
     assert all(entry.remote_path is None for entry in declared.namespace_entries() if entry.local_path is not None)
     with pytest.raises(ValueError, match="already committed"):

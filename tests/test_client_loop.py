@@ -183,3 +183,27 @@ def test_only_process_owning_cancellation_uses_shared_loop(monkeypatch):
     assert calls == [("status", ["job"]), ("cancel", "job")]
 
 
+def test_standalone_submission_does_not_start_loop(monkeypatch, tmp_path):
+    from kkrunner.support import client_loop
+    from kkrunner.execution import RunState
+    from tests._helpers import native_run, drive_native, prepare_native_submission
+
+
+    from kkrunner.targets import LocalTarget
+
+    class Target(LocalTarget):
+        def call(self, operation, request):
+            assert operation.method == "submit"
+            return {"remote_id": "job", "state": "queued"}
+
+    run = native_run(client=execution_configuration("psij", target=Target()), detached=True)
+    request = prepare_native_submission(run, {"directory": str(tmp_path)})
+
+    def unexpected():
+        pytest.fail("No live operation requires the client loop")
+
+    monkeypatch.setattr(client_loop, "_client_loop", unexpected)
+
+    drive_native(run, request=request, submit_only=True)
+    assert run.backend_id == "job"
+    assert run.state is RunState.QUEUED
