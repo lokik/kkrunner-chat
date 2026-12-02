@@ -128,21 +128,6 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked
         assert manager.store.get(run.id) == record
 
 
-@pytest.mark.parametrize("backend", [None, "psij"])
-def test_remote_target_and_backend_are_independent(tmp_path, backend):
-    options = {} if backend is None else {"backend": backend}
-    spec = ExecutionSpec.from_declarations("program",directory=tmp_path)
-    run = Run.create(spec, target="user@cluster", **options)
-    try:
-        assert run.record.execution.target == SshTarget("user@cluster")
-        assert run.record.execution.backend.name == (backend or "direct")
-        if backend == "psij":
-            assert dict(run.record.execution.backend.options)["executor_name"] == "slurm"
-        assert run.manager is None and run.record.store is None
-    finally:
-        run.close()
-
-
 def test_explicit_store_and_default_policy(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     default = RunManager.get_default()

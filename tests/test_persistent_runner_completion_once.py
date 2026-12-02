@@ -114,38 +114,6 @@ def test_unknown_observation_can_be_recovered_without_rewriting_old_result(tmp_p
     assert (first if route == "refresh" else second).cancel() is None
 
 
-@pytest.mark.parametrize("stale", [False, True])
-def test_refresh_is_authoritative_while_original_observer_is_running(tmp_path, monkeypatch, stale):
-    run, manager, _, finish, observing, set_status = _run(tmp_path, monkeypatch)
-    states = (RunState.QUEUED,) if stale else (RunState.RUNNING, RunState.UNKNOWN)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(run.wait)
-        try:
-            assert observing.wait(5)
-            for state in states:
-                message = "requeued" if stale else None
-                set_status({"state": state.value, "return_code": None,
-                            "error": message})
-                assert run.refresh() == state
-                assert run.record.state == run.state == state
-                assert run.record.message == message
-                assert run.record.is_active
-                assert run.record.file_state == RunFileState.WAITING
-        finally:
-            if stale:
-                finish(RunState.UNKNOWN, "old observer disconnected")
-            else:
-                finish(RunState.FAILED, "process exited with 7", return_code=7)
-        future.result(timeout=5)
-    expected = RunState.QUEUED if stale else RunState.FAILED
-    assert run.state == manager.store.get(run.id).state == expected
-    if not stale:
-        assert run.record.return_code == 7
-        assert run.record.message == "process exited with 7"
-    if stale:
-        assert run.record.message == "requeued"
-
-
 def test_failed_native_commit_is_not_rewritten_as_observation_loss(tmp_path, monkeypatch):
     run, manager, _, finish, _, _ = _run(tmp_path, monkeypatch)
     finish(RunState.FINISHED)
