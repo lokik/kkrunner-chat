@@ -121,11 +121,12 @@ def retrieve_result_files(record, *, reserve):
         facts = {"availability": (state, message)}
         updates.update((member.local_path, facts) for member in members if member.local_path in result_paths)
 
+    verification = {path: transfers.pop(path) for path in tuple(transfers) if transfers[path][0] is None}
     reservation = FileReservation(
-        local=(frozenset(FileReference(path) for path, (remote, _, _) in transfers.items() if remote is None),
-               frozenset(FileReference(path) for path, (remote, _, _) in transfers.items() if remote is not None) |
+        local=(frozenset(map(FileReference, verification)),
+               frozenset(map(FileReference, transfers)) |
                frozenset(FileReference(path, directory=True) for path in directories)),
-        target=(frozenset(FileReference(remote) for remote, _, _ in transfers.values() if remote is not None), frozenset()),
+        target=(frozenset(FileReference(remote) for remote, _, _ in transfers.values()), frozenset()),
         namespace=filesystem_namespace(record),
     )
     with reserve(reservation, owner=record.store):
@@ -138,8 +139,7 @@ def retrieve_result_files(record, *, reserve):
                     updates[path] = {"availability": ("failed", str(exc))}
                 else:
                     updates[path] = {"availability": ("available", None)}
-            for path in [path for path, (remote, _, _) in transfers.items() if remote is None]:
-                _, expected, aliases = transfers.pop(path)
+            for path, (_, expected, aliases) in verification.items():
                 try:
                     if directory_entry_path(path) != path or expected is None:
                         raise FileVersionCaptureError(f"Cannot verify historical file: {path}")
@@ -150,9 +150,7 @@ def retrieve_result_files(record, *, reserve):
                 else:
                     mark(aliases, "available")
             download_result_files(
-                record.execution.target, transfers,
-                source_directory=mapping.remote_root,
-                destination_directory=mapping.local_root,
+                record.execution.target, mapping, transfers,
                 overwrite=False, best_effort=True, digest=False, mark=mark,
             )
         finally:
