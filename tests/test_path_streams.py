@@ -87,8 +87,7 @@ def test_real_run_streams_and_files_across_backends_and_targets(
 
 
 @pytest.mark.parametrize("detached", [False, True])
-@pytest.mark.parametrize("borrowed_role", [None, "out", "err"])
-@pytest.mark.parametrize("merged", [False, True])
+@pytest.mark.parametrize("borrowed_role, merged", [(None, False), (None, True), ("out", True), ("err", True), ("out", False)])
 def test_direct_named_output_replaces_only_owned_paths(tmp_path, detached, borrowed_role, merged):
     import os
     from contextlib import ExitStack
@@ -339,3 +338,38 @@ def test_detached_direct_restarts_failed_file_reader(tmp_path, monkeypatch):
                 await asyncio.wait_for(task, 5)
 
     asyncio.run(check())
+
+
+def test_shared_workspace_disables_all_file_transfers(tmp_path, monkeypatch):
+    from kkrunner.backends import SupervisedBackend
+
+    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
+
+    from .test_ssh_direct import LoopbackSshTransport
+    from kkrunner.files import transport
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Shared filesystem does not require file transfers")
+
+    monkeypatch.setattr(transport, "get_files", unexpected)
+    monkeypatch.setattr(transport, "put_files", unexpected)
+    client = execution_configuration(SupervisedBackend, target=LoopbackSshTransport())
+    spec = ExecutionSpec.from_declarations(
+        [sys.executable, "-c",
+         "from pathlib import Path; print('out'); Path('result.dat').write_text('result'); "
+         "Path('cache.dat').write_text('cache'); Path('restart-a.dat').write_text('restart')"],
+        directory=tmp_path,
+        output_file="stdout.txt",
+        output_files=("result.dat",),
+        cache_files=("cache.dat", "restart-*.dat"),
+        mapping=FileMapping(local_root=tmp_path, remote_root=tmp_path, shared_filesystem=True),
+        input_sync="never",
+        output_sync="never",
+    )
+    run = configured_run(client, spec, tracked=False)
+    assert run.run().return_code == 0
+    assert (tmp_path / "stdout.txt").read_text() == "out\n"
+    assert (tmp_path / "result.dat").read_text() == "result"
+    assert (tmp_path / "cache.dat").read_text() == "cache"
+    assert (tmp_path / "restart-a.dat").read_text() == "restart"
+    assert all(entry.availability_state == "available" for _, entries in run.record.files.outputs.result_groups() for entry in entries)

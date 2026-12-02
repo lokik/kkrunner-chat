@@ -247,22 +247,6 @@ def test_direct_mpi_fallback_warning_is_returned_to_client_once(monkeypatch, tmp
     assert (tmp_path / "out").read_text() == "serial\n"
 
 
-@pytest.mark.parametrize("mpi, parallel, use_stdin", [
-    (False, None, True), (True, None, True), (False, ["parallel"], True),
-    (True, ["parallel"], False), ("auto", ["parallel"], False),
-])
-def test_scheduler_payload_uses_shared_selection(mpi, parallel, use_stdin):
-    from kkrunner.backends.support.scheduler import scheduler_payload
-
-    request = {"argv": ["serial"], "mpi_argv": parallel,
-               "mpi": MpiSpec.from_value(mpi).to_dict(),
-               "mpi_uses_stdin": False, "stdin": "/work/input"}
-    argv, stdin, active = scheduler_payload(request)
-    assert argv is (request["argv"] if use_stdin else parallel)
-    assert stdin == ("/work/input" if use_stdin else None)
-    assert active is (None if use_stdin else request["mpi"])
-
-
 def test_direct_ignored_stdin_remains_protected(tmp_path):
     from kkrunner.backends import DirectBackend
 

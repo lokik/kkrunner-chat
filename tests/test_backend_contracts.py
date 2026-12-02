@@ -111,72 +111,105 @@ def test_status_requires_a_batch_even_for_one_identity(kind):
             backend.status(invalid)
 
 
-@pytest.mark.parametrize("kind,failure", [
-    *((kind, failure) for kind in ("direct", "slurm")
-      for failure in ("transport", "unsupported", "invalid", "cardinality", "missing_state", "bad_state")),
-    ("psij", "invalid"), ("kkrunner", "invalid"),
+@pytest.mark.parametrize("backend, remote, failure", [
+    *((kind, remote, failure) for kind in ("direct", "slurm", "psij", "kkrunner")
+      for remote in (False, True) for failure in (None, "transport", "unsupported")),
+    *((kind, False, failure) for kind in ("direct", "slurm")
+      for failure in ("invalid", "cardinality", "missing_state", "bad_state")),
+    ("psij", False, "invalid"), ("kkrunner", False, "invalid"),
 ])
-def test_status_query_contract_is_shared_by_client_and_refresh(monkeypatch, tmp_path, kind, failure):
-
+def test_status_batches_native_identities_and_refresh_uses_same_contract(
+    monkeypatch, tmp_path, backend, remote, failure,
+):
+    from dataclasses import replace
+    from threading import get_ident
+    from kkrunner import Run
+    from kkrunner.backends.config import BackendConfig
+    from kkrunner.backends.contracts import UnsupportedCapability
+    from kkrunner.backends.support.messages import status_reply
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
+    from kkrunner.runs.records import RunRecord
+    from kkrunner.targets import SshTarget
 
-    client = execution_configuration(kind)
-    if kind == "slurm":
+    client = execution_configuration(backend, target=SshTarget("cluster") if remote else None)
+    if backend == "slurm":
         from tests.test_slurm import handle
-        identity = handle("1")
+        identities = [handle("1"), handle("2")]
     else:
-        identity = "opaque"
-    execution = ExecutionMetadata(client.target, WorkingDirectory(tmp_path),
-                                  backend_id=identity, backend=client.backend)
+        identities = ["first", "second"]
+    first, second = (ExecutionMetadata(client.target, WorkingDirectory(tmp_path), backend_id=identity,
+                                      backend=client.backend) for identity in identities)
+    if backend == "psij":
+        second = replace(second, backend=BackendConfig("psij", {"executor_name": "pbs"}))
+    calls, caller = [], get_ident()
 
-    def status(target, operation, identities):
-        assert operation.method == "status"
-        assert identities == [identity]
+    def status(target, operation, requested):
+        assert target == client.target and operation.backend is client.backend.implementation
+        assert operation.method == "status" and requested in (identities, identities[:1])
+        if backend != "slurm":
+            assert get_ident() == caller
+        calls.append(requested)
         if failure == "transport":
             raise OSError("disconnected")
         if failure == "unsupported":
-            from kkrunner.backends.contracts import UnsupportedCapability
             raise UnsupportedCapability("status unavailable")
         if failure == "invalid":
             raise ValueError("invalid native identity")
-        if failure == "missing_state":
-            return [{}]
-        if failure == "bad_state":
-            return [{"state": "not-a-state"}]
-        return []
+        if failure == "cardinality":
+            return []
+        if failure in ("missing_state", "bad_state"):
+            return [({} if failure == "missing_state" else {"state": "not-a-state"}) for _ in requested]
+        replies = [status_reply(RunState.RUNNING),
+                   status_reply(RunState.FAILED, 7, failure_phase=FailurePhase.EXECUTION, error="native failure")]
+        return replies[:len(requested)]
 
-    if kind == "slurm":
-        async def call_async(target, operation, identities):
-            return status(target, operation, identities)
-        monkeypatch.setattr(type(client.target), "call_async", call_async)
-    else:
-        monkeypatch.setattr(type(client.target), "call", status)
-    from kkrunner import ExecutionSpec
+    async def status_async(*args):
+        return status(*args)
 
-    run = native_run(client=client,
-                     spec=ExecutionSpec.from_declarations(("true",),directory=tmp_path), backend_id=identity,
-                     initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
+    def unexpected(*args, **kwargs):
+        pytest.fail("Status needs no mapping resolution or asynchronous non-Slurm call")
 
-    if failure in ("transport", "unsupported"):
-        first, second = status_executions(execution, execution)
-        assert first is second
-        assert first.state == RunState.UNKNOWN
-        assert first.message == ("Cannot query execution status: disconnected"
-                                 if failure == "transport" else "status unavailable")
-        assert run.refresh() == RunState.UNKNOWN
-        assert run.record.state == first.state
-        assert run.record.message == first.message
-        assert run.record.return_code == first.return_code
-        assert run.record.failure_phase == first.failure_phase
-    else:
-        message = {
-            "invalid": "invalid native identity", "cardinality": "cardinality",
-            "missing_state": "Invalid backend status reply", "bad_state": "not-a-state",
-        }[failure]
-        with pytest.raises(ValueError, match=message):
-            status_executions(execution, execution)
+    monkeypatch.setattr(type(client.target), "resolve_path", unexpected)
+    monkeypatch.setattr(type(client.target), "call", unexpected if backend == "slurm" else status)
+    monkeypatch.setattr(type(client.target), "call_async", status_async if backend == "slurm" else unexpected)
+    record = RunRecord.new(directory=tmp_path, target=client.target, backend=client.backend, detached=True)
+    record = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id=first.backend_id)
+    run = Run(record=record)
+    message = {"invalid": "invalid native identity", "cardinality": "cardinality",
+               "missing_state": "Invalid backend status reply", "bad_state": "not-a-state"}.get(failure)
+
+    # The batch query is independent of any Run construction.
+    with monkeypatch.context() as patch:
+        patch.setattr(Run, "__init__", unexpected)
+        assert status_executions() == ()
+        with pytest.raises(ValueError, match="different transport or backend"):
+            status_executions(first, replace(second, backend=BackendConfig("psij" if backend == "direct" else "direct")))
+        with pytest.raises(ValueError, match="lacks a backend identity"):
+            status_executions(first, replace(second, backend_id=None))
+        assert not calls
+        if message:
+            with pytest.raises(ValueError, match=message):
+                status_executions(first, second, first, second)
+        else:
+            facts = status_executions(first, second, first, second)
+            assert facts[0] is facts[2] and facts[1] is facts[3]
+            if failure:
+                expected_message = ("Cannot query execution status: disconnected" if failure == "transport"
+                                    else "status unavailable")
+                assert all(fact == ExecutionStatus(RunState.UNKNOWN, message=expected_message) for fact in facts)
+            else:
+                assert facts == (ExecutionStatus(RunState.RUNNING),
+                                 ExecutionStatus(RunState.FAILED, 7, FailurePhase.EXECUTION, "native failure")) * 2
+                assert not hasattr(facts[0], "backend_id")
+    assert calls == [identities]
+    if message:
         with pytest.raises(ValueError, match=message):
             run.refresh()
+    else:
+        assert run.refresh() == facts[0].state
+        assert run.record.observed_status() == facts[0]
+    assert calls == [identities, identities[:1]]
+    assert first.backend_id == identities[0]
 
 
 @pytest.mark.parametrize("code", [0, 7, -15])
@@ -227,74 +260,6 @@ def test_native_status_reply_roundtrip(state, code, phase, message):
         "failure_phase": None if phase is None else phase.value, "error": message,
     }
     assert decode_job_status(reply) == ExecutionStatus(state, code, phase, message)
-
-
-@pytest.mark.parametrize("backend", ["direct", "kkrunner", "psij", "slurm"])
-@pytest.mark.parametrize("remote", [False, True])
-@pytest.mark.parametrize("failure", [None, "transport", "unsupported"])
-def test_status_batches_native_identities_without_observer_or_file_io(monkeypatch, tmp_path, backend, remote, failure):
-    from dataclasses import replace
-    from threading import get_ident
-    from kkrunner import Run
-    from kkrunner.backends.config import BackendConfig
-    from kkrunner.backends.contracts import UnsupportedCapability
-    from kkrunner.backends.support.messages import status_reply
-    from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
-    from kkrunner.targets import SshTarget
-
-    client = execution_configuration(backend, target=SshTarget("cluster") if remote else None)
-    if backend == "slurm":
-        from tests.test_slurm import handle
-        identities = [handle("1"), handle("2")]
-    else:
-        identities = ["first", "second"]
-    first, second = (ExecutionMetadata(client.target, WorkingDirectory(tmp_path), backend_id=identity,
-                                      backend=client.backend) for identity in identities)
-    if backend == "psij":
-        second = replace(second, backend=BackendConfig("psij", {"executor_name": "pbs"}))
-    calls, caller = [], get_ident()
-
-    def status(target, operation, requested):
-        assert target == client.target and operation.backend is client.backend.implementation
-        assert operation.method == "status" and requested == identities
-        if backend != "slurm":
-            assert get_ident() == caller
-        calls.append(requested)
-        if failure == "transport":
-            raise OSError("disconnected")
-        if failure == "unsupported":
-            raise UnsupportedCapability("status unavailable")
-        return [status_reply(RunState.RUNNING),
-                status_reply(RunState.FAILED, 7, failure_phase=FailurePhase.EXECUTION, error="native failure")]
-
-    async def status_async(*args):
-        return status(*args)
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("Status observation needs no Run, mapping resolution or asynchronous non-Slurm call")
-
-    monkeypatch.setattr(Run, "__init__", unexpected)
-    monkeypatch.setattr(type(client.target), "resolve_path", unexpected)
-    monkeypatch.setattr(type(client.target), "call", unexpected if backend == "slurm" else status)
-    monkeypatch.setattr(type(client.target), "call_async", status_async if backend == "slurm" else unexpected)
-    assert status_executions() == ()
-    with pytest.raises(ValueError, match="different transport or backend"):
-        status_executions(first, replace(second, backend=BackendConfig("psij" if backend == "direct" else "direct")))
-    with pytest.raises(ValueError, match="lacks a backend identity"):
-        status_executions(first, replace(second, backend_id=None))
-    assert not calls
-    facts = status_executions(first, second, first, second)
-    assert calls == [identities]
-    assert facts[0] is facts[2] and facts[1] is facts[3]
-    if failure:
-        assert all(fact.state == RunState.UNKNOWN and fact.return_code is None for fact in facts)
-        assert all(fact.message == ("Cannot query execution status: disconnected" if failure == "transport"
-                                    else "status unavailable") for fact in facts)
-    else:
-        assert facts == (ExecutionStatus(RunState.RUNNING),
-                         ExecutionStatus(RunState.FAILED, 7, FailurePhase.EXECUTION, "native failure")) * 2
-        assert not hasattr(facts[0], "backend_id")
-    assert first.backend_id == identities[0]
 
 
 def test_disappeared_local_process_is_unknown(monkeypatch, tmp_path):

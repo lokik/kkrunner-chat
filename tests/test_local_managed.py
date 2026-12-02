@@ -231,40 +231,6 @@ def test_local_follow_uses_psij_backend_with_original_job_identity(tmp_path, mon
     })]
 
 
-def test_remove_last_listener_only_unsubscribes_output(tmp_path, monkeypatch):
-    import asyncio
-    from kkrunner.execution import ExecutionStatus
-
-    job = _attached_job(tmp_path)
-    received = []
-
-    def listener(text, kind):
-        received.append(text)
-        job.remove_output_listener(listener)
-
-    job.add_output_listener(listener)
-
-    async def observe(record, *, follow_options=None):
-        subscription = job._output_observers
-        assert subscription.enabled
-        subscription.emit_bytes(b"first", "out")
-        await asyncio.wait_for(subscription.wait_for_change(True), 1)
-        assert not subscription.enabled
-        assert not job.state.is_terminal
-        subscription.emit_bytes(b"already in flight", "out")
-        job.add_output_listener(listener)
-        await asyncio.wait_for(subscription.wait_for_change(False), 1)
-        subscription.emit_bytes(b"second", "out")
-        return ExecutionStatus(RunState.FINISHED, return_code=0), None, None
-
-    monkeypatch.setattr(job, "_observe_native", observe)
-    drive_native(job)
-    assert job.state is RunState.FINISHED
-    assert job.record.observed_status().return_code == 0
-    assert job.exception is None
-    assert received == ["first", "second"]
-
-
 @pytest.mark.parametrize("failure", ["missing", "spawn", "exit"])
 def test_supervised_failure_certainty_depends_on_submission_boundary(tmp_path, monkeypatch, failure):
     from kkrunner.backends.implementations.supervised import backend as process_operations

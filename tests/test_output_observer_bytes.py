@@ -28,6 +28,22 @@ def test_emit_bytes_decodes_nonempty_chunks(data, expected, kind):
     assert received == [(text, kind) for text, _ in expected]
 
 
+def test_observer_failure_does_not_prevent_other_byte_listeners():
+    received = []
+    observers = OutputObservers()
+
+    def broken(text, kind):
+        raise RuntimeError("listener failed")
+
+    observers.add(broken)
+    observers.add(lambda text, kind: received.append((text, kind)))
+    with pytest.warns(OutputObserverWarning, match="listener failed") as caught:
+        observers.emit_bytes(b"first", "out")
+        observers.emit_bytes(b"second", "out")
+    assert len(caught) == 1
+    assert received == [("first", "out"), ("second", "out")]
+
+
 def test_removing_output_listener_does_not_remove_other_listeners():
     received = []
     observers = OutputObservers()
@@ -257,3 +273,4 @@ def test_listener_warning_as_error_does_not_interrupt_other_listeners(caplog):
         observers.emit_bytes(b"second", "out")
     assert seen == [("first", "out"), ("second", "out")]
     assert "listener failed" in caplog.text
+

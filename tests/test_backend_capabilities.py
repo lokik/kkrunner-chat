@@ -17,12 +17,6 @@ from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
 
 
-def test_registered_backend_names_resolve_to_their_implementation():
-    assert available_backend_names() == {"direct", "kkrunner", "psij", "slurm"}
-    for name in available_backend_names():
-        assert backend_class(name).name == name
-
-
 @pytest.mark.parametrize("kind", ["nonexistent", "process"])
 def test_unknown_backend_name_is_rejected(kind):
     with pytest.raises(ValueError, match="Unsupported"):
@@ -34,7 +28,12 @@ def test_unknown_backend_name_is_rejected(kind):
 
 
 def test_create_backend_from_name_class_or_config():
-    assert configured_backend("direct").implementation is DirectBackend
+    assert available_backend_names() == {"direct", "kkrunner", "psij", "slurm"}
+    for name in available_backend_names():
+        implementation = backend_class(name)
+        assert implementation.name == name
+        assert configured_backend(name).implementation is implementation
+        assert configured_backend(implementation).implementation is implementation
     assert configured_backend(SupervisedBackend).implementation is SupervisedBackend
     from kkrunner.backends.contracts import Backend
     with pytest.raises(ValueError, match="Unsupported"):
@@ -62,7 +61,7 @@ def test_backend_operation_commands_compile(kind):
         methods.append("stream" if kind == "direct" else "follow")
     for method in methods:
         operation = Operation.for_backend(backend, method)
-        options = {} if method == "status" else {"submitting": method == "stream"}
+        options = {} if method == "status" else {"live": True}
         command = operation_command(operation, **options)
         assert command[:-1] == (("python3", "-c") if method == "status" else ("python3", "-u", "-c"))
         compile(command[-1], "<SSH backend operation>", "exec")
