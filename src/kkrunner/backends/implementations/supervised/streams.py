@@ -184,8 +184,6 @@ class SupervisorStreams:
         disconnect_watch = None
         try:
             if follower.offsets is None:
-                if not self._server.is_serving():
-                    return
                 raw = await reader.readline()
                 if not self._server.is_serving():
                     return
