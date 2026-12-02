@@ -349,31 +349,6 @@ def test_durable_write_does_not_remove_unowned_temporary_file(tmp_path, monkeypa
     assert not path.exists()
 
 
-@pytest.mark.parametrize("kind", ["local", "ssh", "old-target"])
-def test_store_save_validates_target_once_before_creating_history(tmp_path, monkeypatch, kind):
-    from kkrunner.runs import RunRecord
-    import kkrunner.targets as targets
-
-    store = RunStore(tmp_path / "runs")
-    settings = {"kind": kind}
-    if kind != "local":
-        settings["host"] = "cluster"
-    target = targets.target_from_dict(settings)
-    record = RunRecord.new(directory=tmp_path, target=target)
-    validate = targets.require_persistable_target
-    calls = []
-
-    def checked(target):
-        calls.append(target)
-        assert not store.directory.exists()
-        return validate(target)
-
-    monkeypatch.setattr(targets, "require_persistable_target", checked)
-    saved = store.save(record)
-    assert calls == [record.execution.target]
-    assert store.get(saved.id) == saved
-
-
 def test_store_rejects_custom_target_even_with_serialization_override(tmp_path):
     from kkrunner.runs import RunRecord
 

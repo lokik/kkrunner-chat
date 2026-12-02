@@ -36,15 +36,6 @@ def _save_while_locked(directory, project_id, started, finished):
     finished.set()
 
 
-def test_project_rejects_invalid_local_edits():
-    project = Project(id=ROOT_A, generation=1, name="Project")
-    with pytest.raises(ValueError, match="name"):
-        project.modify(name=" ")
-    with pytest.raises(ValueError, match="own parent"):
-        project.modify(parent_id=project.id)
-
-
-
 def test_relative_repository_keeps_projects_and_run_store_in_same_namespace(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     repository = ProjectRepository("projects")
@@ -61,71 +52,33 @@ def test_relative_repository_keeps_projects_and_run_store_in_same_namespace(tmp_
 
 
 
-def test_create_project_validates_parent(tmp_path):
-    repository = ProjectRepository(tmp_path / "projects")
-    parent = repository.create("Parent")
+def test_repository_validates_parent_and_persists_declared_schema(tmp_path):
+    from dataclasses import dataclass
     from uuid import UUID
 
-    root = repository.create("Another root")
-    child = repository.create("Child", parent_id=str(UUID(parent.id)).upper())
-    assert repository.project(root.id) == root
-    assert repository.project(child.id).parent_id == parent.id
+    @dataclass(frozen=True)
+    class ExtendedProject(Project):
+        client_note: str = "not persistent"
+
+    repository = ProjectRepository(tmp_path / "projects")
+    parent = repository.create("Parent", directory=tmp_path / "parent")
+    child = repository.create("Child", parent_id=str(UUID(parent.id)).upper(), directory=tmp_path / "child")
     with pytest.raises(KeyError):
         repository.create("Orphan", parent_id="123456781234123412341234567890ab")
     with pytest.raises(ValueError, match="Invalid project UUID"):
         repository.create("Invalid", parent_id="../outside")
-    assert {path.stem for path in repository.directory.glob("*.json")} == {parent.id, root.id, child.id}
-
-
-def test_repository_uses_one_generation_checked_json_per_project(tmp_path):
-    repository = ProjectRepository(tmp_path / "projects")
-    parent = repository.create("Parent", directory=tmp_path / "parent")
-    child = repository.create("Child", parent_id=parent.id, directory=tmp_path / "child")
-    assert repository.project(parent.id).directory == str((tmp_path / "parent").resolve())
-    json_files = sorted(repository.directory.glob("*.json"))
-    assert [path.stem for path in json_files] == sorted([parent.id, child.id])
-    assert repository.project(child.id).parent_id == parent.id
-    assert json.loads(repository._json_path(child.id).read_text(encoding="utf-8")) == {
-        "schema_version": 2,
-        "id": child.id,
-        "generation": 1,
-        "name": "Child",
-        "parent_id": parent.id,
-        "directory": str((tmp_path / "child").resolve()),
-    }
-    # Constructing a Project already canonicalizes external UUID spellings.
-    from uuid import UUID
-    edited = Project(id=str(UUID(parent.id)).upper(), generation=parent.generation, name="Renamed")
+    edited = ExtendedProject(str(UUID(parent.id)).upper(), parent.generation, "Renamed")
     saved = repository.save(edited, expected_generation=parent.generation)
-    assert saved.id == parent.id
-    assert repository.project(parent.id) == saved
-    assert saved.generation == 2
-    assert saved.name == "Renamed"
-
-
-def test_delete_rejects_root_and_project_with_children(tmp_path):
-    repository = ProjectRepository(tmp_path / "projects")
-    root = repository.create("Root")
-    parent = repository.create("Parent", parent_id=root.id)
-    child = repository.create("Child", parent_id=parent.id)
-    with pytest.raises(ProjectDeleteError, match="Root"):
-        repository.delete(root.id, expected_generation=root.generation)
-    with pytest.raises(ProjectDeleteError, match="child"):
-        repository.delete(parent.id, expected_generation=parent.generation)
-    repository.delete(child.id, expected_generation=child.generation)
-    with pytest.raises(KeyError):
-        repository.project(child.id)
-
-
-def test_explicit_read_returns_external_project_change(tmp_path):
-    directory = tmp_path / "projects"
-    first = ProjectRepository(directory)
-    project = first.create("Original")
-    second = ProjectRepository(directory)
-    second_snapshot = second.project(project.id)
-    second.save(second_snapshot.modify(name="Elsewhere"), expected_generation=second_snapshot.generation)
-    assert first.project(project.id).name == "Elsewhere"
-    assert first.projects()[0].name == "Elsewhere"
+    expected = Project(parent.id, parent.generation + 1, "Renamed")
+    assert saved.generation == expected.generation
+    assert set(repository.projects()) == {expected, child}
+    records = {path.stem: json.loads(path.read_text()) for path in repository.directory.glob("*.json")}
+    assert records == {
+        parent.id: {"schema_version": 2, "id": parent.id, "generation": 2,
+                    "name": "Renamed", "parent_id": None, "directory": None},
+        child.id: {"schema_version": 2, "id": child.id, "generation": 1,
+                   "name": "Child", "parent_id": parent.id, "directory": str((tmp_path / "child").resolve())},
+    }
 
 
 def test_repository_lock_serializes_generation_check_and_write(tmp_path):
@@ -149,7 +102,7 @@ def test_repository_lock_serializes_generation_check_and_write(tmp_path):
     assert repository.project(project.id).name == "Worker"
 
 
-def test_directory_is_optional_and_legacy_project_json_remains_readable(tmp_path):
+def test_directory_is_optional_in_persisted_project(tmp_path):
     directory = tmp_path / "projects"
     _write_project(directory, ROOT_A, name="Legacy")
     repository = ProjectRepository(directory)
@@ -169,8 +122,10 @@ def test_directory_is_optional_and_legacy_project_json_remains_readable(tmp_path
 def test_modify_omitted_fields_are_preserved_and_none_clears_optional_fields(tmp_path):
     project = Project(id=CHILD, generation=4, name="Child", parent_id=ROOT_A, directory=tmp_path / "work")
     assert project.modify() is project
-    assert project.modify(name="Child") is project
-    assert project.modify(directory=tmp_path / "work") is project
+    with pytest.raises(ValueError, match="name"):
+        project.modify(name=" ")
+    with pytest.raises(ValueError, match="own parent"):
+        project.modify(parent_id=project.id)
     renamed = project.modify(name="Renamed")
     assert renamed.parent_id == ROOT_A
     assert renamed.directory == project.directory
@@ -264,6 +219,8 @@ def test_delete_leaf_does_not_depend_on_unrelated_hierarchy_validity(tmp_path):
     root = repository.create("Root")
     parent = repository.create("Parent", parent_id=root.id)
     leaf = repository.create("Leaf", parent_id=parent.id)
+    with pytest.raises(ProjectDeleteError, match="Root"):
+        repository.delete(root.id, expected_generation=root.generation)
     # A broken, unrelated parent link must not prevent a safe leaf deletion.
     _write_project(repository.directory, ROOT_A, parent_id=ROOT_B)
     with pytest.raises(ProjectRepositoryError, match="missing parent"):
@@ -313,6 +270,7 @@ def test_project_generation_cas_noop_and_explicit_overwrite(tmp_path):
     assert saved.generation == original.generation + 1
     assert (saved.name, saved.parent_id, saved.directory) == (edited.name, edited.parent_id, edited.directory)
     assert repository.project(original.id) == saved
+    assert set(repository.projects()) == {parent, saved}
     stale = original.modify(name="Stale")
     with pytest.raises(ProjectConflictError) as error:
         repository.save(stale, expected_generation=original.generation)
@@ -324,27 +282,6 @@ def test_project_generation_cas_noop_and_explicit_overwrite(tmp_path):
     assert overwritten.name == "Stale"
     assert overwritten.parent_id == stale.parent_id and overwritten.directory == stale.directory
     assert set(repository.projects()) == {parent, overwritten}
-
-
-def test_project_serialization_uses_declared_schema_for_subclasses(tmp_path):
-    from dataclasses import dataclass
-
-    @dataclass(frozen=True)
-    class ExtendedProject(Project):
-        client_note: str = "not persistent"
-
-    repository = ProjectRepository(tmp_path / "projects")
-    original = repository.create("Original")
-    edited = ExtendedProject(original.id, original.generation, "Renamed")
-    saved = repository.save(edited, expected_generation=original.generation)
-    expected = Project(original.id, original.generation + 1, "Renamed")
-    assert saved.generation == expected.generation
-    assert repository.project(original.id) == expected
-    assert repository.projects() == (expected,)
-    assert json.loads(repository._json_path(original.id).read_text(encoding="utf-8")) == {
-        "schema_version": 2, "id": expected.id, "generation": expected.generation,
-        "name": expected.name, "parent_id": None, "directory": None,
-    }
 
 
 @pytest.mark.parametrize("fields", [

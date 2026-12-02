@@ -111,32 +111,42 @@ def test_project_move_during_preprocessing_does_not_invalidate_submission(tmp_pa
     assert projects.run_store.get(run.id).project_id == second.id
 
 
-@pytest.mark.parametrize("fails", [False, True])
-def test_project_move_during_result_processing_preserves_outcome(tmp_path, fails):
-    from kkrunner.files import FileEntry, FileManifest
+@pytest.mark.parametrize("move_at, fails", [("before_claim", False), ("processing", False), ("processing", True)])
+def test_retry_preserves_project_move_and_processing_outcome(tmp_path, monkeypatch, move_at, fails):
     from kkrunner.runs import FailurePhase
 
     projects = ProjectRepository(tmp_path / "projects")
-    first = projects.create("First")
-    second = projects.create("Second")
-    manager = RunManager(projects.run_store)
+    root = projects.create("Root")
+    first = projects.create("First", parent_id=root.id)
+    second = projects.create("Second", parent_id=root.id)
+    manager = RunManager(project_repository=projects)
     output = tmp_path / "stdout"
     output.write_text("answer")
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, project_id=first.id, processing_required=True,
         files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(output)),), stdout_index=0)),
     ))
+    before_claim = move_at == "before_claim"
     pending = save_snapshot(
-        record,
-        state=RunState.FINISHED,
-        file_state=RunFileState.POSTPROCESSING,
-        return_code=0,
+        record, state=RunState.FINISHED, return_code=0,
+        file_state=RunFileState.FAILED if before_claim else RunFileState.POSTPROCESSING,
+        file_failure_phase=FailurePhase.POSTPROCESSING if before_claim else None,
         execution=record.execution.submitted("native"),
         files=capture_output_fixture(record.files),
     )
+    if before_claim:
+        reserve = manager._reactivate_file_reservation
+
+        def move_before_reserve(snapshot, file_state, **kwargs):
+            projects.reassign_runs((snapshot.id,), second.id)
+            projects.delete(first.id, expected_generation=first.generation)
+            return reserve(snapshot, file_state, **kwargs)
+
+        monkeypatch.setattr(manager, "_reactivate_file_reservation", move_before_reserve)
 
     def process(outcome):
-        projects.reassign_runs((pending.id,), second.id)
+        if not before_claim:
+            projects.reassign_runs((pending.id,), second.id)
         if fails:
             raise ValueError("parser error")
         return "parsed"
@@ -152,47 +162,9 @@ def test_project_move_during_result_processing_preserves_outcome(tmp_path, fails
     assert current.file_state == (RunFileState.FAILED if fails else RunFileState.POSTPROCESSED)
     assert current.file_failure_phase == (FailurePhase.POSTPROCESSING if fails else None)
     assert current.return_code == 0
-
-
-
-def test_historical_retry_after_project_move_uses_current_membership(tmp_path, monkeypatch):
-    from kkrunner.files import FileEntry, FileManifest
-    from kkrunner.runs import FailurePhase
-
-    projects = ProjectRepository(tmp_path / "projects")
-    root = projects.create("Root")
-    first = projects.create("First", parent_id=root.id)
-    second = projects.create("Second", parent_id=root.id)
-    manager = RunManager(project_repository=projects)
-    output = tmp_path / "stdout"
-    output.write_text("answer")
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, project_id=first.id, processing_required=True,
-        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(output)),), stdout_index=0)),
-    ))
-    failed = save_snapshot(
-        record,
-        state=RunState.FINISHED,
-        return_code=0,
-        file_state=RunFileState.FAILED,
-        file_failure_phase=FailurePhase.POSTPROCESSING,
-        execution=record.execution.submitted("native"),
-        files=capture_output_fixture(record.files),
-    )
-    reserve = manager._reactivate_file_reservation
-
-    def move_before_reserve(snapshot, file_state, **kwargs):
-        projects.reassign_runs((snapshot.id,), second.id)
-        projects.delete(first.id, expected_generation=first.generation)
-        return reserve(snapshot, file_state, **kwargs)
-
-    monkeypatch.setattr(manager, "_reactivate_file_reservation", move_before_reserve)
-    assert manager.retry_postprocessing(failed, lambda outcome: "parsed") == "parsed"
-    current = manager.store.get(failed.id)
-    assert current.project_id == second.id
-    assert current.state == RunState.FINISHED
-    assert current.file_state == RunFileState.POSTPROCESSED
-    assert current.return_code == 0
+    if before_claim:
+        with pytest.raises(KeyError):
+            projects.project(first.id)
 
 
 def test_run_is_durable_in_project_namespace_before_backend_submit(tmp_path, monkeypatch):
@@ -261,6 +233,8 @@ def test_project_is_required_only_for_new_tracked_reservation(tmp_path):
     from tests._helpers import reserve_submitting
 
     projects = ProjectRepository(tmp_path / "projects", run_store=RunStore(tmp_path / "runs"))
+    with pytest.raises(ValueError, match="same run store"):
+        RunManager(RunStore(tmp_path / "other"), project_repository=projects)
     manager = RunManager(project_repository=projects)
     with pytest.raises(ValueError, match="existing project"):
         reserve_submitting(manager, RunRecord.new(store=manager.store, directory=tmp_path))
@@ -342,7 +316,3 @@ def test_failed_project_deletion_preserves_project_and_history(tmp_path, monkeyp
     assert manager.store.runs() == ()
 
 
-def test_project_manager_rejects_a_different_store(tmp_path):
-    projects = ProjectRepository(tmp_path / "projects")
-    with pytest.raises(ValueError, match="same run store"):
-        RunManager(RunStore(tmp_path / "other"), project_repository=projects)

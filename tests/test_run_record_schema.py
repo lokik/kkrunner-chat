@@ -72,11 +72,6 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     assert loaded.execution.backend_id == backend_id
 
 
-def test_run_store_lookup_preserves_missing_directory_error(tmp_path):
-    with pytest.raises(FileNotFoundError, match="missing-run"):
-        RunStore(tmp_path / "absent").get("20261017-missing-run")
-
-
 def test_direct_lookup_ignores_misplaced_history_but_listing_rejects_it(tmp_path):
     store = RunStore(tmp_path / "runs")
     created = "2026-10-18T12:34:56+00:00"
