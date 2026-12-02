@@ -254,7 +254,7 @@ def test_ssh_file_queries_distinguish_absence_and_errors(digest, status, monkeyp
     assert command[:2] == (sys.executable, "-c")
     from kkrunner.files.queries import query_files
     from kkrunner.targets.implementations.ssh.source import portable_bundle
-    symbol, _ = portable_bundle(query_files)
+    (symbol,), _ = portable_bundle(query_files)
     assert f"def {symbol}(" in command[2]
     assert payload == {
         "args": [[path]],

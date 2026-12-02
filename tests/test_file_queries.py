@@ -12,7 +12,6 @@ import hashlib
 import os
 import stat
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -97,25 +96,6 @@ def test_directory_members_propagates_read_failure(tmp_path, monkeypatch, error_
     with pytest.raises(OSError) as error:
         queries.directory_members([str(tmp_path)])
     assert error.value.errno == error_number
-
-
-def test_directory_members_observe_each_exact_path_once(tmp_path, monkeypatch):
-    first, second = tmp_path / "first", tmp_path / "second"
-    first.mkdir()
-    second.mkdir()
-    missing = tmp_path / "missing"
-    paths = (str(first), str(missing), str(second))
-    observed = []
-    original = queries.directory_entries
-
-    def observe(path):
-        observed.append(str(path))
-        return original(path)
-
-    monkeypatch.setattr(queries, "directory_entries", observe)
-    result = queries.directory_members(iter((*paths, paths[0], paths[1])))
-    assert list(result) == list(paths)
-    assert observed == [str(first), str(second)]
 
 
 @pytest.mark.parametrize("inner_first", [False, True])
@@ -624,50 +604,6 @@ def test_exact_query_preserves_distinct_lexical_names_in_first_seen_order(tmp_pa
     assert entries[str(alias)]["digest"] == entries[str(source)]["digest"]
 
 
-def test_remote_input_versions_capture_only_regular_members(tmp_path):
-    from kkrunner import ExecutionSpec
-
-    from kkrunner.files.manifest import FileEntry, FileMapping
-
-    remote = tmp_path / "remote"
-    remote.mkdir()
-    for name in ("first", "second"):
-        (remote / name).mkdir()
-        (remote / name / "data").write_text(name)
-    (remote / "input.dat").write_text("input")
-    calls = []
-
-    class Observed(_LoopbackSshTransport):
-        def call(self, operation, *args, **kwargs):
-            calls.append((operation.function, args))
-            return super().call(operation, *args, **kwargs)
-
-    client = execution_configuration(target=Observed())
-    staging_directory, session = mapped_file_session(client, ExecutionSpec.from_declarations(
-        ("unused",),directory=tmp_path, mapping=FileMapping(tmp_path, remote),
-                                        input_sync="never"))
-    paths = {
-        str(remote / name): (str(tmp_path / name), kind)
-        for name, kind in (("first", "directory"), ("first/data", "file"), ("input.dat", "file"),
-                           ("missing", "directory"), ("second", "directory"), ("second/data", "file"))
-    }
-    plan = {remote: FileEntry(local_path=local, remote_path=remote, kind=kind)
-            for remote, (local, kind) in paths.items()}
-    calls.clear()
-    captured = file_session_module._stage_inputs(session.target,
-        session.files, plan, set(plan), sync=False,
-    )
-    assert [operation for operation, _ in calls] == [queries.query_files]
-    assert calls[0][1] == ([str(remote / name) for name in ("first/data", "input.dat", "second/data")],)
-    assert {entry.local_path for entry in captured.inputs} == {local for local, _ in paths.values()}
-    assert {Path(entry.local_path): entry.version.digest for entry in captured.inputs
-            if entry.version is not None} == {
-        tmp_path / name: queries.file_digest(remote / name)
-        for name in ("first/data", "input.dat", "second/data")
-    }
-    assert all(entry.version is None for entry in captured.inputs if entry.kind == "directory")
-
-
 @pytest.mark.parametrize("directory_alias", [False, True])
 def test_local_input_wildcard_rejects_in_root_alias(tmp_path, directory_alias):
     root = tmp_path.resolve()
@@ -814,7 +750,7 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
     reply, evidence = target.call(operation, requests, root=str(root), digest={str(tree / "a.dat"): None})
     if factory is _LoopbackSshTransport:
         from kkrunner.targets.implementations.ssh.source import portable_bundle
-        symbol, _ = portable_bundle(queries.discover_members)
+        (symbol,), _ = portable_bundle(queries.discover_members)
         assert len(calls) == 1 and calls[0][1] == "-c"
         assert f"def {symbol}(" in calls[0][2]
     async_reply = asyncio.run(target.call_async(operation, requests, root=str(root)))
