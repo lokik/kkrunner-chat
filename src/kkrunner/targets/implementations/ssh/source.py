@@ -33,11 +33,11 @@ def _symbol(module, qualname):
     return "_kkrunner_" + sha256(f"{module}.{qualname}".encode("utf8")).hexdigest()[:24]
 
 
-def operation_bundle(operation):
+def operation_bundle(operation, *helpers):
     """Compile the selected operation, importing an installed backend only remotely."""
     function = operation.resolve()
     if operation.backend is None or getattr(function, "__kkrunner_portable__", False):
-        return portable_bundle(function)
+        return portable_bundle(function, *helpers)
     backend, method = operation.backend, operation.method
     module, name = backend.__module__, backend.__name__
     if not all(part.isidentifier() for part in module.split(".")):
@@ -48,16 +48,17 @@ def operation_bundle(operation):
         f"    from {module} import {name}\n"
         f"    return {name}.{method}(*args, **kwargs)\n"
     )
-    return symbol, ((symbol, source),)
+    entrypoints, definitions = portable_bundle(*helpers)
+    return (symbol, *entrypoints), ((symbol, source), *definitions)
 
 
 @lru_cache(maxsize=None)
-def portable_bundle(function):
+def portable_bundle(*functions):
     """Compile a portable function and its dependencies into stable globals.
 
     Names depend *only* on module and qualname, not on source or dependencies.
     The caller must discard its sessions after reloading portable code.
-    Returns (entrypoint, ((name, source), ...)), in dependency order.
+    Returns (entrypoints, ((name, source), ...)), in dependency order.
     """
 
     compiled = {}  # None marks a function on the active dependency path.
@@ -96,5 +97,4 @@ def portable_bundle(function):
         compiled[fn] = name
         return name
 
-    entrypoint = visit(function)
-    return entrypoint, tuple(definitions.items())
+    return tuple(map(visit, functions)), tuple(definitions.items())

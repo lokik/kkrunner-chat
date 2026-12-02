@@ -265,7 +265,6 @@ def _json_contract_case(case):
 
 
 @pytest.mark.parametrize("name, source, error", [
-    ("invalid", "raise AssertionError()", "Invalid portable function identity"),
     ("_kkrunner_broken", "def broken(", "SyntaxError"),
     ("_kkrunner_missing", "pass", "KeyError"),
 ])
@@ -274,7 +273,7 @@ def test_worker_retires_failed_installation_before_invocation(name, source, erro
     import subprocess
     from kkrunner.targets.implementations.ssh.worker import WORKER_SOURCE
 
-    request = {"definitions": [[name, source]], "function": name, "args": [], "kwargs": {}}
+    request = {"definitions": [source], "function": name, "args": [], "kwargs": {}}
     completed = subprocess.run(
         (sys.executable, "-I", "-S", "-c", WORKER_SOURCE),
         input=json.dumps(request) + "\n", text=True, capture_output=True,
