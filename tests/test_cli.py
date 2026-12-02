@@ -35,7 +35,7 @@ def test_client_status_for_active_run_does_not_need_file_manifest(monkeypatch, c
 
     execution = ExecutionMetadata(LocalTarget(), WorkingDirectory(str(tmp_path)), "native-job",
                                   backend=BackendConfig("kkrunner"))
-    record = SimpleNamespace(id="run-abc", state=RunState.QUEUED,
+    record = SimpleNamespace(id="run-abc", state=RunState.QUEUED, native_query="status",
         file_state=RunFileState.FAILED if failed else RunFileState.WAITING,
         return_code=None, message=None, failure_phase=None,
         file_failure_phase=FailurePhase.DOWNLOAD if failed else None,

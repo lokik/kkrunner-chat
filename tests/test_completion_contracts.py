@@ -478,6 +478,7 @@ def test_tracked_cancel_shares_file_publication_failure(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("evidence", ["uncaptured", "unrelated", "old-first", "current-first"])
 def test_captured_outcome_input_uses_only_applicable_evidence(tmp_path, evidence):
+    from dataclasses import replace
     from kkrunner.runs.processing import captured_outcome
 
     source = tmp_path / "input.dat"
