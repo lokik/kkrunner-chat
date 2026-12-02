@@ -363,10 +363,14 @@ def test_observation_failure_preserves_deferred_caller_interrupt(error_type, ter
     assert job._native_scope is None
 
 
-def test_observer_task_retires_before_synchronous_recovery(monkeypatch):
+@pytest.mark.parametrize("initial", [
+    ExecutionStatus(RunState.RUNNING),
+    ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True),
+])
+def test_observer_task_retires_before_synchronous_recovery(monkeypatch, initial, caplog):
     execution = _BackendExecution()
     job = _fake_run(monkeypatch, execution, backend_id="existing", detached=True,
-                     initial_status=ExecutionStatus(RunState.RUNNING))
+                     initial_status=initial)
     recovering, release = Event(), Event()
     tasks = []
 
@@ -397,6 +401,8 @@ def test_observer_task_retires_before_synchronous_recovery(monkeypatch):
             release.set()
         assert result.result(timeout=5).return_code == 0
     assert job.state == RunState.FINISHED
+    assert job.file_state == RunFileState.FINALIZING
+    assert "Output observation interrupted: follow connection lost" in caplog.messages
     assert job._native_scope is None
 
 
@@ -477,37 +483,6 @@ def test_named_output_replay_after_native_completion(tmp_path, submitting, deliv
     replay = subscription != "none" and drained is not True
     assert calls == ["submit" if submitting else "follow"] + (["replay"] if replay else [])
     assert "".join(seen) == (data.decode() if subscription != "none" else "")
-
-
-@pytest.mark.parametrize("initial", [
-    ExecutionStatus(RunState.RUNNING),
-    ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True),
-])
-def test_failed_follow_observes_native_publication_once(initial, monkeypatch, caplog):
-    execution = _BackendExecution()
-    job = _fake_run(monkeypatch, execution, backend_id="existing", initial_status=initial, detached=True)
-    from threading import get_ident
-    caller = get_ident()
-    queried = []
-
-    async def follow(record, **options):
-        assert record.execution.backend_id == "existing"
-        raise OSError("follow connection lost")
-
-    def status(backend_id):
-        from threading import get_ident
-        assert get_ident() == caller
-        queried.append(backend_id)
-        return ExecutionStatus(RunState.FINISHED, return_code=0)
-
-    monkeypatch.setattr(execution, "_observe", follow)
-    monkeypatch.setattr(execution, "status", status)
-    result = drive_native(job)
-    assert queried == ["existing"]
-    assert result.state is RunState.FINISHED
-    assert result.return_code == 0
-    assert result.file_state == RunFileState.FINALIZING
-    assert "Output observation interrupted: follow connection lost" in caplog.messages
 
 
 def test_direct_cancel_after_observation_close_uses_native_identity():

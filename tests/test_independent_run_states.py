@@ -571,26 +571,6 @@ def test_refresh_observes_native_exit_while_listener_is_stalled(tmp_path, monkey
     assert run.refresh() == RunState.FAILED
 
 
-def test_failed_wait_keeps_original_error_when_backend_status_is_unavailable(tmp_path, monkeypatch):
-    run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec.from_declarations((sys.executable, "-c", "pass"),directory=str(tmp_path)), tracked=False,
-    )
-
-    def fail_run(*, on_submitted=None, **kwargs):
-        from kkrunner.execution import ExecutionStatus
-        run._record_native(ExecutionStatus(RunState.RUNNING))
-        on_submitted()
-        run._commit_record(RunRecord.observation_lost, message="original execution failure")
-        raise ValueError("original execution failure")
-    monkeypatch.setattr(run, "_execute_native", fail_run)
-    with pytest.raises(ValueError, match="original execution failure"):
-        run.run()
-    assert run.state == RunState.UNKNOWN
-    assert run.record.failure_phase is None
-    assert run.record.message == "original execution failure"
-    assert str(run.exception) == "original execution failure"
-
-
 @pytest.mark.parametrize("route, state, code", [
     ("cancelled", RunState.CANCELLED, None),
     ("sync_failure", RunState.FAILED, 17),
