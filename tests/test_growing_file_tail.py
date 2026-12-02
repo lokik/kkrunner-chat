@@ -575,7 +575,7 @@ def test_completed_replay_freezes_range_before_first_delivery(tmp_path, monkeypa
             pytest.fail("A completed replay must not watch for new output")
         monkeypatch.setattr("kkrunner.support.growing_file_tail.output_notifications", unexpected_watch)
     path, late = tmp_path / "out", tmp_path / "late"
-    original = b"x" * (65536 * 2)
+    original = b"x" * (65536 * (8 if mode == "unsubscribe" else 2))
     path.write_bytes(original)
 
     control = None
