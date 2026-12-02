@@ -9,7 +9,6 @@ import pytest
 import kkrunner.client.file_session as file_session_module
 from kkrunner.targets import LocalTarget, SshTarget
 from kkrunner.files import OutputFiles
-from kkrunner.backends.config import BackendConfig
 from kkrunner.files.manifest import (
     FileEntry,
     FileManifest,
@@ -142,7 +141,8 @@ def test_auxiliary_declarations_require_named_paths(tmp_path, role, invalid):
         ExecutionSpec.from_declarations(("true",),directory=tmp_path, **{role: (invalid,)})
 
 
-def test_staging_uses_committed_paths_after_working_directory_changes(tmp_path, monkeypatch):
+@pytest.mark.parametrize("home", [False, True])
+def test_staging_uses_committed_paths_after_working_directory_changes(tmp_path, monkeypatch, home):
     from kkrunner.files import FileMapping
 
     first = tmp_path / "first"
@@ -150,10 +150,12 @@ def test_staging_uses_committed_paths_after_working_directory_changes(tmp_path, 
     first.mkdir()
     second.mkdir()
     monkeypatch.chdir(first)
+    monkeypatch.setenv("HOME", str(first))
     spec = ExecutionSpec.from_declarations(
-        ("unused",),
-        directory="work",
-        output_file="out",
+        ("unused",), directory="~/work" if home else "work",
+        input_file="~/work/input.dat" if home else "input.dat", stdin="input.dat",
+        output_file="out", error_file="err", input_files=("extra.dat",),
+        output_files=("result-*.dat",), cache_files=("cache.dat",),
         mapping=FileMapping(local_root=".", remote_root="/remote"),
     )
     run = configured_run(execution_configuration(target=SshTarget("cluster")), spec)
@@ -166,7 +168,10 @@ def test_staging_uses_committed_paths_after_working_directory_changes(tmp_path, 
         assert mapped.local == directory.local
         assert manifest.mapping.local_root == str(first.resolve())
         assert mapped.remote == "/remote/work"
-        assert manifest.outputs.stdout.remote_path == "/remote/work/out"
+        assert {entry.local_path for entry in manifest.namespace_entries()} == {
+            str(first / "work" / name) for name in ("input.dat", "extra.dat", "out", "err", "result-*.dat", "cache.dat")}
+        assert {entry.remote_path for entry in manifest.namespace_entries()} == {
+            "/remote/work/" + name for name in ("input.dat", "extra.dat", "out", "err", "result-*.dat", "cache.dat")}
         opened.append(manifest)
         raise ValueError("stop before submission")
 

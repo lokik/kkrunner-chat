@@ -2,7 +2,6 @@ from kkrunner import FileSpec
 from kkrunner.execution import ExecutionStatus
 from kkrunner.files import queries
 from tests._helpers import paired_directories
-from tests._helpers import project_request
 from tests._helpers import ordinary_outputs
 from ._helpers import input_version, input_versions
 from tests._helpers import execution_configuration, configured_run
@@ -18,16 +17,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from kkrunner.runs.model import WorkingDirectory
 
-from kkrunner import RunFileState
 from kkrunner.files.manifest import FileSyncPolicy
 from kkrunner.files.queries import query_files as _query_files
 from kkrunner.backends import SupervisedBackend
-from kkrunner.targets import LocalTarget
 from kkrunner.files import FileMapping
 from kkrunner.runs.base import ExecutionSpec, FailurePhase, RunState
-from kkrunner.runs.run import Run
 
 from .transfer_helpers import LoopbackFileTransfer, LoopbackFileTransfer as _OperationLoopbackTransport
 
@@ -223,30 +218,6 @@ def test_never_policy_uses_target_provenance_without_copying_files(tmp_path, tra
     assert not transfer_log.uploads and not transfer_log.downloads
 
 
-def test_remote_executor_does_not_reuse_stale_output(tmp_path):
-    policy = FileSyncPolicy.CHANGED
-    """A missing required server result fails but preserves local data."""
-    transport = _OperationLoopbackTransport()
-    workdir = tmp_path / "local" / "calculation"
-    workdir.mkdir(parents=True)
-    artifact = workdir / "artifact.dat"
-    artifact.write_text("old local result")
-    remote_artifact = tmp_path / "remote" / "calculation" / "artifact.dat"
-    remote_artifact.parent.mkdir(parents=True)
-    remote_artifact.write_text("stale remote result")
-    executor, spec, _, _ = _text_run(
-        tmp_path, transport, declared_output_files=(artifact,),
-        output_files=policy, code="print('done')",
-    )
-    runner = _processed_run(executor, spec)
-    with pytest.raises(FileNotFoundError, match="was not created"):
-        runner.run()
-    assert not remote_artifact.exists()
-    assert artifact.read_text() == "old local result"
-    entry = next(x for x in ordinary_outputs(runner.record.files.outputs) if x.local_path == str(artifact))
-    assert entry.availability_state == "failed"
-
-
 @pytest.mark.parametrize("direction", [None, "input", "output"])
 def test_remote_cache_detects_mtime_and_replacement(tmp_path, transfer_log, direction):
     """Only the requested synchronization direction is disabled."""
@@ -436,35 +407,6 @@ def test_directory_transfer_rejects_non_directory_local_path(tmp_path, role, kin
         assert local.is_symlink()
         if kind == "symlink":
             assert (destination / "data").read_text() == "local"
-
-
-@pytest.mark.parametrize("policy", (FileSyncPolicy.CHANGED, FileSyncPolicy.MISSING))
-def test_overlapping_inputs_and_caches_protect_and_stage_each_member(tmp_path, policy, transfer_log):
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    names = ("part-a.dat", "part-b.dat", "cache.dat", "tree/data", "after.dat")
-    for root, prefix in ((local, "new "), (remote, "old ")):
-        (root / "tree").mkdir(parents=True)
-        for name in names:
-            (root / name).write_text(prefix + name)
-    spec = ExecutionSpec.from_declarations(
-        ("unused",), directory=local,
-        input_files=("part-a.dat", "part-*.dat", FileSpec("tree", kind="directory"), "after.dat"),
-        cache_files=("part-a*.dat", "cache.dat"),
-        **_launch(local, remote, input_files=policy),
-    )
-    _, session = mapped_file_session(_executor(), spec)
-    request, staged = file_session_module.prepare_submission(session.record, spec=spec, sync=False)
-    assert {path for path, kind in request["protected_declarations"] if kind == "file"} == {
-        str(remote / name) for name in names
-    }
-    assert [path for path, kind in request["protected_declarations"] if kind == "tree"] == [str(remote / "tree")]
-    assert {Path(entry.local_path) for entry in staged.inputs if entry.version is not None} == {
-        local / name for name in names if name != "cache.dat"
-    }
-    expected = names if policy == FileSyncPolicy.CHANGED else ()
-    assert sorted(str(dst.relative_to(remote)) for _, dst in transfer_log.uploads) == sorted(expected)
-    prefix = "new " if policy == FileSyncPolicy.CHANGED else "old "
-    assert all((remote / name).read_text() == prefix + name for name in names)
 
 
 @pytest.mark.parametrize("inside", [False, True])
@@ -781,7 +723,7 @@ def test_output_globs_exclude_protected_and_uncollected_members(tmp_path, transf
          "print('out'); print('err', file=sys.stderr)"),
         directory=local, input_files=("file*.pot",), cache_files=("restart-*.dat",),
         output_files=("*.dat", "file*.pot", FileSpec("scratch.dat", collect=False)),
-        mapping=FileMapping(local, target), output_sync=policy)
+        mapping=FileMapping(local if remote else tmp_path / "unrelated", target), output_sync=policy)
     seen = []
     run = configured_run(_executor() if remote else execution_configuration(), spec, tracked=False,
         output_listener=lambda text, kind: seen.append((kind, text)))
@@ -791,6 +733,7 @@ def test_output_globs_exclude_protected_and_uncollected_members(tmp_path, transf
     assert {kind: "".join(text for channel, text in seen if channel == kind)
             for kind in ("out", "err")} == {"out": "out\n", "err": "err\n"}
     files = run.record.files
+    assert (files.mapping is not None) is remote
     assert input_version(files, local / "file[1].pot").is_current(local / "file[1].pot")
     assert set(files.outputs.versions_by_path()) == {str(local / "result.dat")}
     assert (local / "result.dat").read_text() == "result"

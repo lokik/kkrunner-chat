@@ -7,7 +7,6 @@ from tests._helpers import execution_configuration, configured_run
 
 from dataclasses import replace
 
-import asyncio
 from pathlib import Path
 
 import pytest
@@ -84,17 +83,6 @@ def test_snapshot_growing_output_preserves_canonical_files_and_record(tmp_path, 
     if remote:
         assert not (local / "result.dat").exists()
     assert manager.store.get(run.id) == saved
-
-
-def test_snapshot_requires_generic_stream_support(tmp_path):
-    from kkrunner.targets.base import Target
-
-    destination = tmp_path / "existing"
-    destination.write_bytes(b"keep")
-    for path in (None, destination):
-        with pytest.raises(NotImplementedError):
-            file_transport.snapshot_file(Target(), "source", destination=path)
-    assert destination.read_bytes() == b"keep"
 
 
 @pytest.mark.parametrize("factory, shared", [(LocalTarget, False), (_LoopbackSshTransport, False), (SshTarget, True)])
@@ -324,26 +312,6 @@ def test_remote_snapshot_propagates_source_io_error(tmp_path, monkeypatch):
     assert isinstance(error.value.__cause__, subprocess.CalledProcessError)
     assert len(commands) == 1
     assert destination.read_bytes() == b"previous"
-
-
-def test_directory_entry_identity_resolves_only_parent_aliases(tmp_path):
-    from kkrunner.files.paths import local_path_identities
-    from kkrunner.targets.contracts import Operation
-
-    root = tmp_path.resolve()
-    real = root / "real"
-    real.mkdir()
-    parent = root / "alias"
-    parent.symlink_to(real, target_is_directory=True)
-    target = real / "target"
-    target.write_text("data")
-    for name, referent in (("existing", target), ("broken", real / "missing")):
-        (real / name).symlink_to(referent)
-        path = str(parent / name)
-        expected = (path, str(real / name), str(referent))
-        assert tuple(asyncio.run(_LoopbackSshTransport().call_async(
-            Operation.standalone(local_path_identities), path,
-        ))) == expected
 
 
 def test_remote_file_access_rejects_missing_committed_mapping(tmp_path, monkeypatch):

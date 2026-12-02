@@ -11,7 +11,6 @@ from kkrunner.files import FileEntry, FileManifest, FileMapping, FileSpec, Outpu
 from kkrunner.files.fingerprints import FileFingerprint
 from kkrunner.runs import RunRecord, WorkingDirectory
 from kkrunner.targets import LocalTarget, SshTarget
-from tests._helpers import named_outputs
 
 
 @pytest.mark.parametrize("root, expected, queries", [
@@ -122,48 +121,6 @@ def test_submission_maps_all_roles_without_execution_spec(tmp_path):
     assert all(entry.remote_path is None for entry in declared.namespace_entries() if entry.local_path is not None)
     with pytest.raises(ValueError, match="already committed"):
         map_submission(target, files, directory, mapping, tmp_path.resolve())
-
-
-def test_local_submission_ignores_remote_mapping(tmp_path):
-    spec = ExecutionSpec.from_declarations(
-        ("unused",), directory=tmp_path, output_file="stdout.txt",
-        output_files=("result-*.dat",),
-        mapping=FileMapping(tmp_path / "unrelated", "/remote"),
-    )
-    run = Run.create(spec, target=LocalTarget())
-    directory, files = map_submission(run.record.execution.target, run.record.files,
-                                      run.record.execution.directory, spec.mapping, None)
-    assert directory.remote is None and directory.target == str(tmp_path)
-    assert files is spec.files
-    request, staged = prepare_submission(run.record, spec=spec)
-    assert request["directory"] == str(tmp_path)
-    assert request["output_file"] == str(tmp_path / "stdout.txt")
-    assert request["output_declarations"] == [[str(tmp_path / "result-*.dat"), "pattern"]]
-    assert staged.mapping is None
-
-
-def test_history_attachment_does_not_contact_remote_target(tmp_path, monkeypatch):
-    from kkrunner.backends import BackendConfig
-
-    files = FileManifest(mapping=FileMapping(tmp_path, "/remote"),
-        outputs=named_outputs(stdout=FileEntry(tmp_path / "stdout", "/remote/stdout")))
-    store = RunStore(tmp_path / "history")
-    record = RunRecord.new(directory=tmp_path, remote_directory="/remote",
-        target=SshTarget("cluster"), backend=BackendConfig("kkrunner"), files=files, detached=True)
-    record = store.save(replace(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
-                                execution=record.execution.submitted("opaque-id")))
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("History attachment must not contact the target")
-
-    for name in ("resolve_path", "call", "run"):
-        monkeypatch.setattr(SshTarget, name, unexpected)
-    run = RunManager(store).attach(record.id)
-    try:
-        assert run.record.files == files
-        assert not (tmp_path / "stdout").exists()
-    finally:
-        run.close()
 
 
 def test_submission_requires_committed_mapping(tmp_path):

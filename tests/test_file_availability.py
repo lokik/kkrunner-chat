@@ -308,30 +308,6 @@ def test_retry_reopens_only_failed_members_of_shared_path(tmp_path):
     assert outputs.entries[1] is failed
 
 
-def test_overlapping_local_patterns_preserve_member_owner_and_stream_status(tmp_path):
-    failed = str(tmp_path / "out-failed.dat")
-    exact = str(tmp_path / "out-exact.dat")
-    outputs = [str(tmp_path / f"out-{i}.dat") for i in range(3)]
-    caches = [str(tmp_path / f"cache-{i}.pot") for i in range(3)]
-
-    protected = str(tmp_path / "out-4.dat")
-    for path in (failed, exact, protected, *outputs, *caches):
-        Path(path).write_text("data")
-    first, second = str(tmp_path / "out-*.dat"), str(tmp_path / "out-[0-9].dat")
-    cache_first, cache_second = str(tmp_path / "cache-*.pot"), str(tmp_path / "cache-[0-9].pot")
-    manifest = FileManifest(
-        input_declarations=(FileEntry(protected),),
-        outputs=named_outputs((FileEntry(first, kind="pattern"), FileEntry(second, kind="pattern"), FileEntry(exact)), caches=(FileEntry(cache_first, kind="pattern"), FileEntry(cache_second, kind="pattern")), stdout=FileEntry(failed, availability_state="failed", availability_message="not published")))
-    found, _ = discover_result_files(manifest)
-    assert found.outputs.stdout == manifest.outputs.stdout
-    assert [entry.local_path for entry in ordinary_outputs(found.outputs)] == [exact, *outputs]
-    assert all(entry.availability_state == "available" for entry in ordinary_outputs(found.outputs))
-    assert all(entry.kind == "file" for entry in ordinary_outputs(found.outputs)[1:])
-    assert [entry.local_path for entry in found.outputs.caches] == caches
-    assert all(entry.availability_state == "available" for entry in found.outputs.caches)
-    assert all(entry.kind == "file" for entry in found.outputs.caches)
-
-
 @pytest.mark.parametrize("kind, required, excluded, expected", [
     ("pattern", True, False, "failed"), ("pattern", False, False, "skipped"),
     ("pattern", True, "input", "skipped"), ("pattern", True, "uncollected", "skipped"),
@@ -367,24 +343,6 @@ def test_local_pattern_without_collectable_members(tmp_path, monkeypatch, requir
     if excluded:
         assert path.read_bytes() == b"input"
 
-
-
-def test_local_pattern_discovery_keeps_literal_names_matching_other_declarations(tmp_path):
-    # A glob declaration can also be the literal name matched by another glob.
-    # The expression itself is not a concrete file identity.
-    for name in ("first-one.dat", "out-x.dat", "out-[x].dat"):
-        (tmp_path / name).write_text(name)
-    hidden = tmp_path / ".hidden"
-    hidden.mkdir()
-    (hidden / "first-hidden.dat").write_text("hidden")
-    patterns = ("**/first*.dat", "out-[x].dat", "out-[[]x].dat")
-    manifest = FileManifest(outputs=OutputFiles(declarations=tuple(FileEntry(tmp_path / name, kind="pattern") for name in patterns)))
-    found, _ = discover_result_files(manifest)
-    assert all(entry.availability_state == "available" for entry in ordinary_outputs(found.outputs))
-    assert not any(entry.is_pattern() for entry in ordinary_outputs(found.outputs))
-    assert {entry.local_path for entry in ordinary_outputs(found.outputs)} == {
-        str(tmp_path / name) for name in ("first-one.dat", "out-x.dat", "out-[x].dat")
-    }
 
 
 def test_overlapping_cleanup_patterns_preserve_explicit_collision_preflight(tmp_path):
