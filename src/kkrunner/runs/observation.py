@@ -159,8 +159,7 @@ def _refresh_owned(record, *, retrieve_ended):
                 if latest.file_state == RunFileState.PREPROCESSING:
                     return latest._with_files(**latest.collection_fields(
                         skip=True,
-                        preprocessing_error="Client preprocessing was interrupted before submission"
-                        if latest.state != RunState.CANCELLED else None,
+                        collection_error="Client preprocessing was interrupted before submission",
                     ))
                 return latest
             latest = record._update(settle) if owned is not None else resolve_record(record, store)
