@@ -491,7 +491,7 @@ def test_cleanup_freezes_inputs_but_protects_current_cache(tmp_path):
     assert initial.read_text() == "input"
     assert late_cache.exists()
     assert not late_input.exists()
-    excluded = output_exclusion(captured)
+    excluded = output_exclusion(captured, captured.inputs)
     assert excluded(str(initial))
     assert excluded(str(late_cache))
     assert not excluded(str(late_input))
