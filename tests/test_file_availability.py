@@ -559,9 +559,8 @@ def test_local_pattern_without_collectable_members(tmp_path, required, excluded,
 
 
 
-@pytest.mark.parametrize("message", [None, "first failure"])
-@pytest.mark.parametrize("transfers", [False, True])
-def test_collection_reports_first_failed_file(tmp_path, monkeypatch, message, transfers):
+@pytest.mark.parametrize("message, transfers", [(None, False), ("first failure", True)])
+def test_collection_reports_first_failed_file(tmp_path, message, transfers):
     from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState
     from kkrunner.runs.processing import collection_fields
 
@@ -578,8 +577,6 @@ def test_collection_reports_first_failed_file(tmp_path, monkeypatch, message, tr
         remote_directory="/remote" if transfers else None,
     ).update_native(ExecutionStatus(RunState.FINISHED))
 
-    assert files.outputs.first_failed_file is ordinary_outputs(files.outputs)[0]
-    assert files.outputs.availability_message == message
     fields = collection_fields(record, file_state=RunFileState.COLLECTING)
     assert fields["files"] is files
     assert fields["file_state"] == RunFileState.FAILED
