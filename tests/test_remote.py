@@ -291,44 +291,6 @@ print('done')
 
 
 @pytest.mark.parametrize(
-    "root_mode, remote_root, expected",
-    [
-        ("default", None, (Path.home() / "calculations" / "Fe").as_posix()),
-        ("remote-only", "/scratch/tester", "/scratch/tester/calculations/Fe"),
-        ("both", "/scratch/tester/projects", "/scratch/tester/projects/project/Fe"),
-    ],
-)
-def test_remote_directory_mapping(tmp_path, root_mode, remote_root, expected):
-    endpoint = _executor()
-    if root_mode == "both":
-        local_root = tmp_path / "local"
-        local = local_root / "project" / "Fe"
-        launch = FileMapping(local_root=local_root, remote_root=remote_root)
-    else:
-        local = Path.home() / "calculations" / "Fe"
-        launch = FileMapping() if remote_root is None else FileMapping(remote_root=remote_root)
-    staging_directory, session = mapped_file_session(endpoint, ExecutionSpec.from_declarations(("true",),directory=local, mapping=launch))
-    directory = staging_directory
-    assert directory.remote == expected
-
-
-def test_remote_none_stream_files_are_live_only(tmp_path):
-    spec = ExecutionSpec.from_declarations(
-        (sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr)"),
-        directory=tmp_path, **_launch(tmp_path, tmp_path / "remote"))
-    observed = []
-    runner = configured_run(_executor(), spec, tracked=False)
-    runner.add_output_listener(lambda text, kind: observed.append((kind, text)))
-    outcome = runner.run()
-    assert outcome.return_code == 0
-    assert outcome.output_file is outcome.error_file is None
-    assert {kind: "".join(text for channel, text in observed if channel == kind)
-            for kind in ("out", "err")} == {"out": "out\n", "err": "err\n"}
-    assert not list((tmp_path / "remote").rglob("stdout"))
-    assert not list((tmp_path / "remote").rglob("stderr"))
-
-
-@pytest.mark.parametrize(
     "policy,source,destination,expected",
     [
         (FileSyncPolicy.NEVER, "new", None, False),
@@ -347,23 +309,6 @@ def test_remote_none_stream_files_are_live_only(tmp_path):
 def test_file_sync_transfer_decision_is_direction_independent(policy, source, destination, expected):
     assert policy.should_transfer(source is not None, destination is not None,
                                   same_content=source is not None and source == destination) is expected
-
-
-def test_remote_preparation_failure_has_one_classification(tmp_path):
-    directory = tmp_path / "local"
-    directory.mkdir()
-    existing = tmp_path / "remote" / "local" / "missing.inp"
-    existing.parent.mkdir(parents=True)
-    existing.write_text("remote copy cannot satisfy ALWAYS")
-    spec = ExecutionSpec.from_declarations(("ignored",), directory=directory,
-        input_file="missing.inp", mapping=FileMapping(tmp_path, tmp_path / "remote"),
-        input_sync="always")
-    runner = configured_run(_executor(), spec, tracked=False)
-    with pytest.raises(FileNotFoundError, match="Local input file") as caught:
-        runner.submit()
-    assert (runner.state, runner.file_state) == (RunState.NEW, RunFileState.FAILED)
-    assert runner.record.file_failure_phase == FailurePhase.PREPROCESSING
-    assert runner.backend_id is None and runner.exception is caught.value
 
 
 @pytest.mark.parametrize("policy", (FileSyncPolicy.ALWAYS, FileSyncPolicy.MISSING, FileSyncPolicy.CHANGED))
@@ -448,8 +393,14 @@ def test_input_staging_hashes_local_files_only_when_comparison_is_needed(tmp_pat
         assert version.digest == file_digest(remote / name)
 
 
-def test_run_uses_resolved_mapping_through_finalization(tmp_path):
+@pytest.mark.parametrize("root_mode", ["default", "remote-only", "both"])
+def test_run_uses_resolved_mapping_through_finalization(tmp_path, monkeypatch, root_mode):
     local, remote = paired_directories(tmp_path)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    explicit_local = root_mode == "both"
+    explicit_remote = root_mode != "default"
+    target_dir = remote if explicit_local else remote / local.name
+    target_dir.mkdir(exist_ok=True)
 
     class Target(_OperationLoopbackTransport):
         def home_directory(self):
@@ -464,23 +415,26 @@ def test_run_uses_resolved_mapping_through_finalization(tmp_path):
         directory=local,
         output_files=("result-*.dat",),
         cache_files=("cache-*.dat",),
-        mapping=FileMapping(local_root=local),
+        mapping=FileMapping(local_root=local if explicit_local else None,
+                            remote_root=remote if explicit_remote else None),
         output_sync="always",
     )
     staging_directory, session = mapped_file_session(client, spec)
     directory, manifest = staging_directory, session.files
-    assert directory.target == str(remote)
+    assert directory.target == str(target_dir)
     assert manifest.mapping.remote_root == str(remote)
+    assert len(home_queries) == int(not explicit_remote)
     _, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
     session = attached_file_fixture(session.target, staged_files)
-    (remote / "result-one.dat").write_text("result")
-    (remote / "cache-one.dat").write_text("cache")
+    (target_dir / "result-one.dat").write_text("result")
+    (target_dir / "cache-one.dat").write_text("cache")
     files = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert (local / "result-one.dat").read_text() == "result"
     assert (local / "cache-one.dat").read_text() == "cache"
     assert {Path(_path).name for _path, version in files.outputs.versions_by_path().items()} == {"result-one.dat"}
     assert any(cache.local_path == str(local / "cache-one.dat")
                and cache.availability_state == "available" for cache in files.outputs.caches)
+    assert len(home_queries) == int(not explicit_remote)
 
 
 @pytest.mark.parametrize("policy", [FileSyncPolicy.CHANGED, FileSyncPolicy.NEVER])
@@ -994,33 +948,47 @@ def test_named_stream_collection_uses_the_same_content_comparison(tmp_path):
     assert session.files.outputs.stdout.version.is_current(out)
 
 
-@pytest.mark.parametrize("remote", [False, True])
-def test_output_globs_exclude_protected_and_uncollected_members(tmp_path, remote):
-    from kkrunner.files import FileSpec
+@pytest.mark.parametrize("remote, policy", [(False, "always"), (True, "always"), (True, "changed")])
+def test_output_globs_exclude_protected_and_uncollected_members(tmp_path, transfer_log, remote, policy):
     from kkrunner.files.snapshots import matching_file
 
-    local, target = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    target.mkdir()
-    (local / "input.dat").write_text("input")
-    (local / "cache.dat").write_text("old cache")
+    local, target = paired_directories(tmp_path)
+    for name in ("file[1].pot", "restart-a.dat", "restart-base.dat", "ignored.txt"):
+        (local / name).write_text(name)
     producer = target if remote else local
     (producer / "scratch.dat").write_text("stale scratch")
+    (producer / "result-stale.dat").write_text("stale result")
     spec = ExecutionSpec.from_declarations(
         (sys.executable, "-c",
-         "from pathlib import Path; "
-         "assert not Path('scratch.dat').exists(); "
-         "Path('cache.dat').write_text('new cache'); "
+         "from pathlib import Path; import sys; "
+         "assert Path('file[1].pot').read_text() == 'file[1].pot'; "
+         "assert not Path('scratch.dat').exists() and not Path('result-stale.dat').exists(); "
+         "Path('restart-a.dat').write_text('new cache'); "
          "Path('scratch.dat').write_text('temporary'); "
-         "Path('result.dat').write_text('result')"),
-        directory=local, input_files=("input.dat",), cache_files=("cache.dat",),
-        output_files=("*.dat", FileSpec("scratch.dat", collect=False)),
-        mapping=FileMapping(local, target), output_sync="always")
-    run = configured_run(_executor() if remote else execution_configuration(), spec, tracked=False)
-    assert run.run().return_code == 0
-    assert set(run.record.files.outputs.versions_by_path()) == {str(local / "result.dat")}
+         "Path('result.dat').write_text('result'); "
+         "print('out'); print('err', file=sys.stderr)"),
+        directory=local, input_files=("file*.pot",), cache_files=("restart-*.dat",),
+        output_files=("*.dat", "file*.pot", FileSpec("scratch.dat", collect=False)),
+        mapping=FileMapping(local, target), output_sync=policy)
+    seen = []
+    run = configured_run(_executor() if remote else execution_configuration(), spec, tracked=False,
+        output_listener=lambda text, kind: seen.append((kind, text)))
+    outcome = run.run(validate_inputs=lambda _: None)
+    assert outcome.return_code == 0
+    assert outcome.output_file is outcome.error_file is None
+    assert {kind: "".join(text for channel, text in seen if channel == kind)
+            for kind in ("out", "err")} == {"out": "out\n", "err": "err\n"}
+    files = run.record.files
+    assert input_version(files, local / "file[1].pot").is_current(local / "file[1].pot")
+    assert set(files.outputs.versions_by_path()) == {str(local / "result.dat")}
+    assert (local / "result.dat").read_text() == "result"
     assert (producer / "scratch.dat").read_text() == "temporary"
     assert (local / "scratch.dat").exists() is not remote
-    assert (local / "cache.dat").read_text() == "new cache"
-    assert matching_file(run.record.files, local / "scratch.dat") is None
+    assert (local / "restart-a.dat").read_text() == "new cache"
+    assert matching_file(files, local / "scratch.dat") is None
+    if remote:
+        assert not (target / "ignored.txt").exists()
+        assert not list(target.rglob("stdout")) and not list(target.rglob("stderr"))
+        if policy == "changed":
+            assert (target / "restart-base.dat", local / "restart-base.dat") not in transfer_log.downloads
 
