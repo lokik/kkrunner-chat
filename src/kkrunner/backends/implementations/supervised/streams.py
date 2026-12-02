@@ -140,7 +140,7 @@ class SupervisorStreams:
         connection.enabled = output
         connection.writer.write(STREAM_MAGIC)
 
-    async def attach_initial(self, connection, *, owner, output=True, remote_id=None):
+    async def attach_initial(self, connection, *, owner, output=True):
         """Install the inherited connection before the calculation can launch."""
         try:
             # Before handing the socket to asyncio, detect a peer that has
@@ -155,7 +155,7 @@ class SupervisorStreams:
                 self.request_stop()
             return
         reader, writer = await asyncio.open_unix_connection(sock=connection)
-        follower = _Connection(writer, owner=owner, pending_id=remote_id)
+        follower = _Connection(writer, owner=owner)
         try:
             self._register_follower(follower, output=output)
             self._start_connection(reader, writer, connection=follower)
@@ -299,15 +299,6 @@ class SupervisorStreams:
         if self._server is not None:
             await self._server.wait_closed()
         _close_distinct(self._spools.values())
-
-
-def reject_initial(fd, reply):
-    """Deliver rejection before an observer has been installed."""
-    with socket.socket(fileno=fd) as connection:
-        try:
-            connection.sendall(STREAM_MAGIC + encode_frame("terminal", reply))
-        except OSError:
-            pass
 
 
 async def relay_observation(path, offsets, write, *, connection=None, output=True, control=None):
