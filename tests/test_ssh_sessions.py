@@ -294,63 +294,31 @@ def test_session_close_reaps_worker_that_does_not_exit_on_eof(monkeypatch):
 @pytest.mark.parametrize("failure, error, message", [
     ("spawn", OSError, "SSH unavailable"),
     ("eof", ConnectionError, "startup failure"),
+    ("cancel", asyncio.CancelledError, ""),
 ])
 def test_failed_session_start_reaps_worker_and_allows_retry(loopback, monkeypatch, failure, error, message):
-    processes = []
-    original_popen = sessions.subprocess.Popen
-    def start_process(*args, **kwargs):
-        if failure == "spawn":
-            raise OSError("SSH unavailable")
-        process = original_popen(*args, **kwargs)
-        processes.append((process, kwargs["stderr"]))
-        return process
-
-    operation = Operation.standalone(_remote_pid)
-    try:
-        with monkeypatch.context() as patch:
-            patch.setattr(sessions.subprocess, "Popen", start_process)
-            patch.setattr(sessions, "WORKER_SOURCE",
-                          "import sys; sys.stdin.readline(); "
-                          "print('x'*65536 + 'startup failure', file=sys.stderr)")
-            with pytest.raises(error, match=message) as caught:
-                loopback.call(operation, rpc_timeout=5)
-            if failure == "eof":
-                assert len(str(caught.value)) < 65700
-            asyncio.run(_until(lambda: _registered(loopback) is None))
-            assert len(processes) == int(failure != "spawn")
-            for process, diagnostic in processes:
-                assert process.poll() is not None
-                assert all(stream.closed for stream in (process.stdin, process.stdout, diagnostic))
-        assert isinstance(loopback.call(operation, rpc_timeout=5), int)
-    finally:
-        loopback.close()
-        for process, _ in processes:
-            if process.poll() is None:
-                process.kill()
-                process.wait()
-
-
-def test_cancelled_startup_reaps_worker(loopback, monkeypatch):
     from threading import Event
 
     spawned, release = Event(), Event()
     processes = []
     original_popen = sessions.subprocess.Popen
 
-    def start(*args, **kwargs):
+    def start_process(*args, **kwargs):
+        if failure == "spawn":
+            raise OSError("SSH unavailable")
         process = original_popen(*args, **kwargs)
         processes.append((process, kwargs["stderr"]))
         spawned.set()
-        if not release.wait(5):
+        if failure == "cancel" and not release.wait(5):
             process.kill()
             process.wait()
             raise AssertionError("Test did not release process startup")
         return process
 
-    monkeypatch.setattr(sessions.subprocess, "Popen", start)
+    operation = Operation.standalone(_remote_pid)
 
-    async def cancel():
-        task = asyncio.create_task(loopback.call_async(Operation.standalone(_remote_pid)))
+    async def cancel_startup():
+        task = asyncio.create_task(loopback.call_async(operation))
         try:
             await _until(spawned.is_set)
             task.cancel()
@@ -361,12 +329,34 @@ def test_cancelled_startup_reaps_worker(loopback, monkeypatch):
             if not task.done():
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
-        process, diagnostic = processes[0]
-        await _until(lambda: process.poll() is not None and all(
-            stream.closed for stream in (process.stdin, process.stdout, diagnostic)))
-        await _until(lambda: _registered(loopback) is None)
 
-    asyncio.run(cancel())
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(sessions.subprocess, "Popen", start_process)
+            if failure == "eof":
+                patch.setattr(sessions, "WORKER_SOURCE",
+                              "import sys; sys.stdin.readline(); "
+                              "print('x'*65536 + 'startup failure', file=sys.stderr)")
+            if failure == "cancel":
+                asyncio.run(cancel_startup())
+            else:
+                with pytest.raises(error, match=message) as caught:
+                    loopback.call(operation, rpc_timeout=5)
+                if failure == "eof":
+                    assert len(str(caught.value)) < 65700
+            asyncio.run(_until(lambda: _registered(loopback) is None))
+            assert len(processes) == int(failure != "spawn")
+            for process, diagnostic in processes:
+                asyncio.run(_until(lambda: process.poll() is not None and all(
+                    stream.closed for stream in (process.stdin, process.stdout, diagnostic))))
+        assert isinstance(loopback.call(operation, rpc_timeout=5), int)
+    finally:
+        release.set()
+        loopback.close()
+        for process, _ in processes:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
 
 
 def test_ssh_calls_share_session_and_reply_contract(loopback, monkeypatch):

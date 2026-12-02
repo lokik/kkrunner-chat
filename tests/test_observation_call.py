@@ -267,31 +267,8 @@ def test_cancelled_wait_does_not_retire_invocation(acceptance_wait):
     asyncio.run(exercise())
 
 
-def test_local_close_retires_owned_task_without_control_write():
-    from kkrunner.targets import LocalTarget
-    from kkrunner.targets.contracts import Operation
-
-    async def exercise():
-        entered, released = asyncio.Event(), asyncio.Event()
-
-        async def invoke(request, *, emit, **options):
-            entered.set()
-            try:
-                await asyncio.Future()
-            finally:
-                released.set()
-
-        call = await LocalTarget().open_call(Operation.standalone(invoke), {}, lambda *_: None)
-        await entered.wait()
-        await call.close()
-        assert released.is_set()
-        assert call._task.cancelled()
-
-    asyncio.run(exercise())
-
-
-@pytest.mark.parametrize("graceful", [False, True])
-def test_ssh_close_gives_control_eof_before_retiring_task(monkeypatch, graceful):
+@pytest.mark.parametrize("transport, graceful", [("local", False), ("ssh", False), ("ssh", True)])
+def test_close_retires_owned_task(monkeypatch, transport, graceful):
     from types import SimpleNamespace
     from kkrunner.targets.implementations.ssh import follow
 
@@ -308,12 +285,21 @@ def test_ssh_close_gives_control_eof_before_retiring_task(monkeypatch, graceful)
             finally:
                 released.set()
 
-        process = SimpleNamespace(stdin=SimpleNamespace(is_closing=eof.is_set, close=eof.set))
-        monkeypatch.setattr(follow, "follow_framed_command", invoke)
-        from tempfile import TemporaryFile
-        call = follow.open_framed_call(process, lambda *_: None, diagnostics=TemporaryFile())
+        if transport == "local":
+            from kkrunner.targets import LocalTarget
+            from kkrunner.targets.contracts import Operation
+
+            async def local_invoke(request, *, emit, **options):
+                await invoke(None, emit, None)
+
+            call = await LocalTarget().open_call(Operation.standalone(local_invoke), {}, lambda *_: None)
+        else:
+            process = SimpleNamespace(stdin=SimpleNamespace(is_closing=eof.is_set, close=eof.set))
+            monkeypatch.setattr(follow, "follow_framed_command", invoke)
+            from tempfile import TemporaryFile
+            call = follow.open_framed_call(process, lambda *_: None, diagnostics=TemporaryFile())
         await entered.wait()
-        if not graceful:
+        if transport == "ssh" and not graceful:
             original = asyncio.wait
 
             async def short_grace(tasks, *, timeout):
@@ -323,7 +309,7 @@ def test_ssh_close_gives_control_eof_before_retiring_task(monkeypatch, graceful)
 
             monkeypatch.setattr(asyncio, "wait", short_grace)
         await call.close()
-        assert eof.is_set()
+        assert eof.is_set() is (transport == "ssh")
         assert released.is_set()
         assert call._task.done()
         if graceful:
