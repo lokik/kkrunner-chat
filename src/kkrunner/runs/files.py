@@ -39,6 +39,7 @@ def acknowledge_receipt(record):
 def _historical_files(files, *, include_outputs=True):
     """Select literal restoration requests and their recorded content evidence."""
     captured = files.outputs.captured_at is not None
+    restore_captured = captured and include_outputs
     paths, versions = {}, files.outputs.versions_by_path()
     result_paths, existing, directories = set(), set(), {}
 
@@ -51,25 +52,23 @@ def _historical_files(files, *, include_outputs=True):
                      for entry in files.inputs if entry.kind == "file" and entry.local_path is not None)
 
     outputs = (entry for entry in files.outputs.entries if entry.local_path is not None)
-    if captured and include_outputs:
+    if restore_captured:
         # Keep inputs in their original positions; append outputs in path order.
         outputs = sorted(outputs, key=lambda entry: Path(entry.local_path))
     for entry in outputs:
         path = entry.local_path
         unconfirmed = entry.availability_state in ("pending", "failed")
-        if entry.kind == "directory" and captured and include_outputs:
-            if unconfirmed or (entry.availability_state == "available"
-                               and directory_state(path) is FileState.MISSING):
-                directories[path] = None
-            continue
-        if entry.kind != "file":
-            continue
-        result_paths.add(path)
-        if include_outputs and (not captured or entry.version is not None):
-            paths[path] = entry.remote_path, not captured
-        if (captured and include_outputs and unconfirmed
-                and (version := versions.get(path)) is not None and version.digest is not None):
-            existing.add(path)
+        if entry.kind == "file":
+            result_paths.add(path)
+            if include_outputs and (not captured or entry.version is not None):
+                paths[path] = entry.remote_path, not captured
+            if (restore_captured and unconfirmed
+                    and (version := versions.get(path)) is not None and version.digest is not None):
+                existing.add(path)
+        elif entry.kind == "directory" and restore_captured and (
+                unconfirmed or entry.availability_state == "available"
+                and directory_state(path) is FileState.MISSING):
+            directories[path] = None
 
     missing = {}
     for path, (remote, declared) in paths.items():
@@ -134,7 +133,7 @@ def retrieve_result_files(record, *, reserve):
             raise
         transfers, errors = {}, dict.fromkeys((*missing, *existing), exc)
     for path in directories:
-        Path(path).relative_to(record.files.mapping.local_root)
+        Path(path).relative_to(mapping.local_root)
     updates = {path: {"availability": ("failed", str(error))}
                for path, error in errors.items() if path in result_paths}
 
@@ -154,18 +153,17 @@ def retrieve_result_files(record, *, reserve):
             # Restore only recorded literal directories; never walk the target.
             for path in directories:
                 try:
-                    ensure_directories((path,), root=record.files.mapping.local_root)
+                    ensure_directories((path,), root=mapping.local_root)
                 except (OSError, ValueError) as exc:
                     mark(path, "failed", str(exc))
                 else:
                     mark(path, "available")
-            if transfers:
-                download_result_files(
-                    record.execution.target, transfers,
-                    source_directory=record.files.mapping.remote_root,
-                    destination_directory=Path(record.files.mapping.local_root),
-                    overwrite=False, best_effort=True, digest=False, mark=mark,
-                )
+            download_result_files(
+                record.execution.target, transfers,
+                source_directory=mapping.remote_root,
+                destination_directory=mapping.local_root,
+                overwrite=False, best_effort=True, digest=False, mark=mark,
+            )
         finally:
             # Commit confirmed publications before releasing file ownership,
             # even if a later member interrupted the transfer.
