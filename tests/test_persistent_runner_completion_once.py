@@ -67,7 +67,9 @@ def test_observation_recovery_preserves_delivered_results_and_confirmed_history(
         current = second.record
         assert delivered == [(saved, result), (current, new_result)]
     assert current == manager.store.get(record.id)
-    assert current.observed_status() == decode_reply(terminal)[0]
+    expected, _ = decode_reply(terminal)
+    assert (current.state, current.return_code, current.failure_phase, current.message) == (
+        expected.state, expected.return_code, expected.failure_phase, expected.message)
     assert current.files.outputs.captured_at is not None
     assert acknowledgements == ["backend-job"]
     assert first.result is result and result.state == RunState.UNKNOWN
