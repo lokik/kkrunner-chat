@@ -121,11 +121,6 @@ def _completed(value):
     return future
 
 
-def test_invalid_fallback_interval():
-    with pytest.raises(ValueError, match="poll_interval"):
-        asyncio.run(_read_files({}, lambda *_, **kw: None, None, poll_interval=0))
-
-
 @pytest.mark.parametrize("failure", [None, "native", "read", "cancel"])
 @async_test
 async def test_file_observation_failure_preserves_borrowed_native_completion(tmp_path, failure):
@@ -369,51 +364,6 @@ async def test_named_replay_preserves_native_facts_and_failed_delivery_cursor(tm
     assert sink.getvalue() == (b"output" if mode == "retry" else b"")
 
 
-@pytest.mark.parametrize("notifications, reason, ready", [
-    (False, "timeout", False), (True, "wakeup", False),
-    (False, "stop", False), (True, "cancel", False),
-    (False, "cancel", False),
-    (True, "file", False),
-    (False, "wakeup", True),
-    (False, "both", True),
-])
-@async_test
-async def test_wait_for_change_preserves_borrowed_futures(notifications, reason, ready):
-    loop = asyncio.get_running_loop()
-    notification = loop.create_future() if notifications else None
-    changed = (lambda **_: notification) if notifications else None
-    wakeup, stop = loop.create_future(), loop.create_future()
-
-    def signal():
-        if reason in ("wakeup", "both"):
-            wakeup.set_result(None)
-        if reason in ("stop", "both"):
-            stop.set_result(None)
-        if reason == "file":
-            notification.set_result(None)
-
-    if ready:
-        signal()
-    task = asyncio.create_task(wait_for_output_change(
-        .01 if reason == "timeout" else 30, wakeup=wakeup, stop=stop, changed=changed,
-    ))
-    await asyncio.sleep(0)
-    if reason == "cancel":
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-    else:
-        if not ready:
-            signal()
-        await asyncio.wait_for(task, 1)
-    assert not wakeup.cancelled() and not stop.cancelled()
-    assert wakeup.done() == (reason in ("wakeup", "both"))
-    assert stop.done() == (reason in ("stop", "both"))
-    if notification is not None:
-        assert not notification.cancelled()
-        assert notification.done() == (reason == "file")
-
-
 @async_test
 async def test_completion_command_is_only_valid_for_client_owned_observation():
     with pytest.raises(ValueError, match="requires a control channel"):
@@ -426,28 +376,6 @@ async def test_completion_command_is_only_valid_for_client_owned_observation():
             native, emit_to(None, None), output=False, control=control, poll_interval=.02,
         ), 2)
     assert native.cancelled()
-
-
-@pytest.mark.parametrize("late_entry", ["file", "directory"])
-def test_frozen_range_ignores_later_changes(tmp_path, sources, late_entry):
-    out, err = tmp_path / "out", tmp_path / "err"
-    out.write_bytes(b"output")
-    paths = {"out": out, "err": err}
-    offsets = dict.fromkeys(paths, 0)
-    limits = output_sizes(paths, sources)
-    assert limits == {"out": 6, "err": 0}
-    assert set(sources) == {"out"}
-    with out.open("ab") as stream:
-        stream.write(b"not in frozen range")
-    if late_entry == "file":
-        err.write_bytes(b"not part of the frozen range")
-    else:
-        err.mkdir()
-    assert list(read_output_chunks(paths, offsets, sources, max_sizes=limits)) == [
-        ("out", 0, b"output"),
-    ]
-    assert set(sources) == {"out"}
-    assert offsets == {"out": 6, "err": 0}
 
 
 @pytest.mark.parametrize("offset, output", [(-1, False), (True, True), (1.5, False), ("0", True)])

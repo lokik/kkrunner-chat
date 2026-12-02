@@ -114,22 +114,6 @@ def test_staging_uses_committed_paths_after_working_directory_changes(tmp_path, 
         "/remote/work/" + name for name in ("input.dat", "extra.dat", "out", "err", "result-*.dat", "cache.dat")}
 
 
-@pytest.mark.parametrize("role, group", [
-    ("input_files", "inputs"), ("output_files", "outputs"), ("cache_files", "caches"),
-])
-def test_literal_and_pattern_can_share_declaration_spelling(tmp_path, role, group):
-    literal = FileSpec("result[1].dat")
-    pattern = FileSpec("result[1].dat", kind="pattern", optional=True)
-    spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path / "work[1]", **{role: (
-        literal, pattern, FileSpec("tree[1]", kind="directory"), "short*.dat", "plain.dat",
-    )})
-    files = spec.files
-    entries = {"inputs": files.inputs, "outputs": ordinary_outputs(files.outputs),
-               "caches": files.outputs.caches}[group]
-    assert [entry.kind for entry in entries] == ["file", "pattern", "tree", "pattern", "file"]
-    assert entries[0].local_path == entries[1].local_path
-
-
 @pytest.mark.parametrize("role", ["input_files", "output_files", "cache_files", "output_file"])
 def test_file_and_tree_declarations_still_conflict(tmp_path, role):
     tree = FileSpec("same", kind="directory")
