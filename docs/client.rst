@@ -47,6 +47,8 @@ it is not a client shutdown operation. Set ``pool_size=0`` to select one-shot
 RPC, including in custom SSH transports. A custom target which adds
 execution-context settings must include them in its ``connection_key``.
 Slurm batches status requests by connection, not file or pool policy.
+An active SSH pool is process-owned; continuing in a multithreaded
+forked child without exec is not supported. Use spawn or exec instead.
 Streaming operations and file transfers keep their own processes and stream handles.
 
 The Run owns application streams and calls synchronous staging and collection
