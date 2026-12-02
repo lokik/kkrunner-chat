@@ -171,8 +171,8 @@ def test_cancel_reads_complete_ack_and_reobserves_status(tmp_path, monkeypatch, 
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("failure", ["publish", "sync", "publish_and_native_receipt",
-                                     "terminal_receipt", "native_oserror", "native_runtimeerror"])
+@pytest.mark.parametrize("failure", ["publish", "sync", "publish_and_native_receipt", "publish_and_sync",
+                                     "terminal_receipt", "progress_oserror", "native_runtimeerror"])
 def test_supervisor_persists_file_diagnosis_separately_from_exit(tmp_path, monkeypatch, failure, _spec):
     from kkrunner.backends.implementations.supervised.streams import SupervisorStreams
     from kkrunner.backends.implementations.supervised.mailbox import read_receipt
@@ -192,14 +192,15 @@ def test_supervisor_persists_file_diagnosis_separately_from_exit(tmp_path, monke
         raise OSError("cannot fsync output")
 
     def publish_state(receipt_id, facts, remote_id):
-        if facts.get("output_pending") and failure in ("publish_and_native_receipt", "native_oserror", "native_runtimeerror"):
+        if (failure == "progress_oserror" and facts["state"] == "running"
+                or facts.get("output_pending") and failure in ("publish_and_native_receipt", "progress_oserror", "native_runtimeerror")):
             error_type = RuntimeError if failure == "native_runtimeerror" else OSError
             raise error_type("cannot publish native state")
         original(receipt_id, facts, remote_id)
 
     monkeypatch.setattr(remote_process_worker, "publish_state", publish_state)
     monkeypatch.setattr(SupervisorStreams, "finish", record_finish)
-    if failure == "sync":
+    if failure in ("sync", "publish_and_sync"):
         monkeypatch.setattr(SupervisorStreams, "sync", fail_sync)
     if failure.startswith("publish"):
         monkeypatch.setattr(SupervisorStreams, "publish", fail_output)
@@ -210,7 +211,7 @@ def test_supervisor_persists_file_diagnosis_separately_from_exit(tmp_path, monke
 
     async def check():
         rd, wr = submission_pair()
-        program = ("raise SystemExit(7)" if failure.startswith("native_") else
+        program = ("raise SystemExit(7)" if failure in ("progress_oserror", "native_runtimeerror") else
                    "import time; print('payload', flush=True); time.sleep(20)" if failure.startswith("publish") else
                    "print('payload', flush=True)")
         spec = _spec(tmp_path, wr, detached=True, argv=[sys.executable, "-c", program])
