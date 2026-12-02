@@ -17,6 +17,7 @@ from kkrunner.targets.contracts import Operation
 from ...base import Target
 from ...rpc import operation_payload
 from .rpc import live_payload, operation_command
+from .diagnostics import diagnostic_file, diagnostic_tail
 
 
 @contextmanager
@@ -61,14 +62,22 @@ class SshTarget(Target):
         options["output"] = output
         command = operation_command(operation, python=self.python_command)
         payload = live_payload((argument,), options)
-        process = await self._start_command(command)
+        diagnostics = diagnostic_file()
+        process = None
         try:
+            process = await asyncio.create_subprocess_exec(
+                *self._command(command), stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE, stderr=diagnostics,
+            )
             process.stdin.write(payload)
-            return open_framed_call(process, on_output, output=output, submitting=submitting, decode=decode)
+            return open_framed_call(process, on_output, diagnostics=diagnostics,
+                                    output=output, submitting=submitting, decode=decode)
         except BaseException:
-            with suppress(ProcessLookupError):
-                process.kill()
-            await process.communicate()
+            diagnostics.close()
+            if process is not None:
+                with suppress(ProcessLookupError):
+                    process.kill()
+                await process.communicate()
             raise
 
     def call(self, operation: Operation, *args, rpc_timeout=None, **kwargs):
@@ -129,14 +138,6 @@ class SshTarget(Target):
             command = "cd {} && exec {}".format(shlex.quote(os.fspath(cwd)), command)
         return [self.ssh, *self.options, self.host, command]
 
-    async def _start_command(self, argv):
-        return await asyncio.create_subprocess_exec(
-            *self._command(argv),
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-
     def run(self, argv, *, cwd=None, input=None, check=True, timeout=None):
         return subprocess.run(tuple(self._command(argv, cwd)), input=input,
                               capture_output=True, check=check, timeout=timeout)
@@ -165,7 +166,7 @@ class SshTarget(Target):
 
     def _exchange_stream(self, command, local, *, upload, payload=None):
         """Use the SSH data pipe directly; non-stream results need no reader."""
-        with TemporaryFile() as diagnostics, (TemporaryFile() if upload else nullcontext()) as response:
+        with diagnostic_file() as diagnostics, (TemporaryFile() if upload else nullcontext()) as response:
             with subprocess.Popen(
                 command,
                 stdin=subprocess.PIPE if upload or payload is not None else subprocess.DEVNULL,
@@ -176,9 +177,7 @@ class SshTarget(Target):
 
                 def wait():
                     if code := process.wait():
-                        size = os.fstat(diagnostics.fileno()).st_size
-                        diagnostics.seek(0)
-                        raise subprocess.CalledProcessError(code, command, stderr=diagnostics.read(size))
+                        raise subprocess.CalledProcessError(code, command, stderr=diagnostic_tail(diagnostics))
 
                 try:
                     if not upload:

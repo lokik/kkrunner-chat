@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import os
 import subprocess
 import threading
 import time
@@ -20,36 +21,25 @@ from kkrunner.targets.implementations.ssh.worker import WORKER_SOURCE
 
 from ...rpc import RemoteOperationError, decode_operation_reply, operation_payload, operation_reply_value
 from .source import operation_bundle
+from .diagnostics import DIAGNOSTIC_LIMIT, diagnostic_file, diagnostic_tail
 
 
 class _Session:
     def __init__(self, transport):
         self.loaded = set()
-        self.diagnostics = bytearray()
-        self.process = subprocess.Popen(
-            transport._command((*transport.python_command, "-u", "-c", WORKER_SOURCE)),
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        )
-        self._stderr_reader = threading.Thread(target=self._drain_stderr, daemon=True)
+        self.diagnostics = diagnostic_file()
         try:
-            self._stderr_reader.start()
+            self.process = subprocess.Popen(
+                transport._command((*transport.python_command, "-u", "-c", WORKER_SOURCE)),
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.diagnostics,
+            )
         except BaseException:
-            self.abort()
-            self.close()
+            self.diagnostics.close()
             raise
-
-    def _drain_stderr(self):
-        try:
-            while chunk := self.process.stderr.read1(16384):
-                self.diagnostics.extend(chunk)
-                if len(self.diagnostics) > 65536:
-                    del self.diagnostics[:-65536]
-        except (OSError, ValueError):
-            pass
 
     @property
     def closed(self):
-        return self.process.stderr.closed
+        return self.diagnostics.closed
 
     def invoke(self, bundle, args, kwargs):
         """Encode and exchange one request; retire an interrupted or failed exchange."""
@@ -65,15 +55,23 @@ class _Session:
             if not line:
                 raise EOFError("Remote Python session closed")
             reply = decode_operation_reply(line)
-            self.loaded.update(missing)
-            return reply
         except BaseException as exc:
             self.abort()
-            self.close()
-            if not isinstance(exc, (OSError, EOFError, RemoteOperationError)):
-                raise
-            detail = self.diagnostics.decode("utf8", errors="replace").strip()
-            raise ConnectionError(f"SSH RPC failed: {exc}" + (f": {detail}" if detail else "")) from exc
+            try:
+                if not isinstance(exc, (OSError, EOFError, RemoteOperationError)):
+                    raise
+                self.process.wait()
+                detail = diagnostic_tail(self.diagnostics).decode("utf8", errors="replace").strip()
+                raise ConnectionError(f"SSH RPC failed: {exc}" + (f": {detail}" if detail else "")) from exc
+            finally:
+                self.close()
+        # Diagnostics affect only reuse, never the completed operation.
+        with suppress(OSError):
+            if os.fstat(self.diagnostics.fileno()).st_size <= DIAGNOSTIC_LIMIT:
+                self.loaded.update(missing)
+                return reply
+        self.close()
+        return reply
 
     def abort(self):
         """Interrupt a blocked request; never reuse this interpreter."""
@@ -82,20 +80,14 @@ class _Session:
 
     def close(self):
         process = self.process
-        with suppress(OSError, ValueError):
-            process.stdin.close()
-        try:
-            process.wait(timeout=0.5)
-        except subprocess.TimeoutExpired:
-            self.abort()
-            process.wait()
-        finally:
-            # Wait for the sole reader after the SSH process has exited.
-            if self._stderr_reader.ident is not None:
-                self._stderr_reader.join()
-            for stream in (process.stdout, process.stderr):
-                with suppress(OSError, ValueError):
-                    stream.close()
+        with self.diagnostics, process.stdout:
+            with suppress(OSError, ValueError):
+                process.stdin.close()
+            try:
+                process.wait(timeout=0.5)
+            except subprocess.TimeoutExpired:
+                self.abort()
+                process.wait()
 
 
 class SshSessionPool:
