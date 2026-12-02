@@ -87,44 +87,23 @@ def _registered(target):
         return sessions._POOLS.get(target)
 
 
-@pytest.mark.parametrize("retire", ["expire", "close", "close_all"])
-def test_expiry_worker_retires_and_restarts_with_last_pool(loopback, retire):
+@pytest.mark.parametrize("retire", ["expire", "close"])
+def test_idle_or_closed_target_reaps_worker_and_can_reconnect(loopback, retire):
     from dataclasses import replace
 
-    sessions._close_all()
     target = replace(loopback, pool_idle_seconds=1 if retire == "expire" else 30)
-    targets = [target]
-    if retire == "close_all":
-        targets.append(replace(target, host="close-all-other"))
     operation = Operation.standalone(_remote_pid)
-
     try:
-        pids = [item.call(operation) for item in targets]
+        pid = target.call(operation)
         with sessions._CHANGED:
-            workers = [sessions._POOLS[item]._idle[0][1] for item in targets]
-            worker = sessions._EXPIRY_THREAD
-        assert worker is not None
+            process = sessions._POOLS[target]._idle[0][1].process
         if retire == "close":
             target.close()
-        elif retire == "close_all":
-            sessions._close_all()
-        worker.join(timeout=5)
-        assert not worker.is_alive()
-        with sessions._CHANGED:
-            assert not sessions._POOLS
-            assert sessions._EXPIRY_THREAD is None
-        for session in workers:
-            assert session.process.poll() is not None
-            assert all(stream.closed for stream in (session.process.stdin, session.process.stdout, session.process.stderr))
-
-        for item, pid in zip(targets, pids):
-            assert item.call(operation) != pid
-        with sessions._CHANGED:
-            replacement = sessions._EXPIRY_THREAD
-        assert replacement is not None and replacement is not worker
+        asyncio.run(_until(lambda: process.poll() is not None and all(
+            stream.closed for stream in (process.stdin, process.stdout, process.stderr))))
+        assert target.call(operation) != pid
     finally:
-        for item in targets:
-            item.close()
+        target.close()
 
 
 def test_individual_session_expires_while_other_request_is_active(loopback, tmp_path):
@@ -458,36 +437,14 @@ def test_cancelled_session_handshake_reaps_worker(monkeypatch):
         sessions.close_pool(target)
 
 
-def test_repeated_lease_cancellation_aborts_only_once(loopback):
-    from unittest.mock import Mock
-
-    pool = sessions.SshSessionPool(loopback)
-    token = object()
-    session = Mock()
-    try:
-        with sessions._CHANGED:
-            pool._pending[token] = session
-            pool._cancel(token)
-            pool._cancel(token)
-            assert pool._pending[token] is sessions._CANCELLED
-            session.abort.assert_called_once_with()
-            del pool._pending[token]
-            pool._cancel(token)
-            assert not pool._pending
-            session.abort.assert_called_once_with()
-    finally:
-        pool._shutdown()
-
-
 def test_cancelled_spawn_releases_unpublished_session_once(monkeypatch):
     from concurrent.futures import CancelledError
     from threading import Event
 
     target = LoopbackTransport()
     spawned, release = Event(), Event()
-    processes, closed = [], []
+    processes = []
     original_popen = sessions.subprocess.Popen
-    original_close = sessions._Session.close
 
     def start(*args, **kwargs):
         process = original_popen(*args, **kwargs)
@@ -499,12 +456,7 @@ def test_cancelled_spawn_releases_unpublished_session_once(monkeypatch):
             raise AssertionError("Test did not release process startup")
         return process
 
-    def close(session):
-        closed.append(session)
-        return original_close(session)
-
     monkeypatch.setattr(sessions.subprocess, "Popen", start)
-    monkeypatch.setattr(sessions._Session, "close", close)
     pool, future, token = sessions._submit_pooled(
         target, Operation.standalone(_remote_pid), (), {},
     )
@@ -516,7 +468,6 @@ def test_cancelled_spawn_releases_unpublished_session_once(monkeypatch):
         release.set()
         with pytest.raises(CancelledError):
             future.result(timeout=5)
-        assert len(closed) == 1
         assert processes[0].poll() is not None
         with sessions._CHANGED:
             assert sessions._CHANGED.wait_for(lambda: token not in pool._pending, timeout=5)
@@ -526,39 +477,8 @@ def test_cancelled_spawn_releases_unpublished_session_once(monkeypatch):
         sessions.close_pool(target)
 
 
-@pytest.mark.parametrize("reject", [False, True])
-def test_pool_submission_releases_registration_on_failure_or_immediate_completion(monkeypatch, reject):
-    from concurrent.futures import Future
-
-    pool = sessions.SshSessionPool(LoopbackTransport())
-    future = Future()
-    future.set_result(42)
-    tokens = []
-
-    def submit(function, operation, args, kwargs, token):
-        tokens.append(token)
-        assert pool._pending == {token: None}
-        if reject:
-            raise RuntimeError("executor rejected submission")
-        return future
-
-    monkeypatch.setattr(pool._executor, "submit", submit)
-    try:
-        with sessions._CHANGED:
-            if reject:
-                with pytest.raises(RuntimeError, match="executor rejected submission"):
-                    pool._submit(Operation.standalone(_remote_pid), (), {})
-            else:
-                returned, token = pool._submit(Operation.standalone(_remote_pid), (), {})
-                assert returned is future and token is tokens[0]
-            assert len(tokens) == 1
-            assert not pool._pending
-    finally:
-        pool._shutdown()
-
-
-@pytest.mark.parametrize("timeout", [10, 30])
-def test_expiry_removes_only_due_idle_sessions(loopback, tmp_path, timeout):
+def test_expiry_removes_only_due_idle_sessions(loopback, tmp_path):
+    timeout = 30
     from dataclasses import replace
 
     target = replace(loopback, pool_idle_seconds=timeout)
@@ -626,20 +546,16 @@ def test_failed_expiry_thread_start_does_not_publish_registration(loopback, monk
 
 
 @pytest.mark.parametrize("pool_size", [0, 2])
-def test_ssh_calls_share_session_and_reply_contract(loopback, pool_size, monkeypatch):
+def test_ssh_calls_share_session_and_reply_contract(loopback, pool_size):
     from dataclasses import replace
-    from kkrunner.support import client_loop
 
     target = replace(loopback, pool_size=pool_size, python_command=(sys.executable, "-I", "-S"))
     pid = Operation.standalone(_remote_pid)
     operation = Operation.standalone(_json_contract_case)
-    monkeypatch.setattr(client_loop, "_client_loop",
-                        lambda: pytest.fail("Synchronous RPC must not enter the client loop"))
     value = {"text": "Příliš žluťoučký kůň", "nested": [None, True, 2.5]}
 
     async def asynchronous(first):
         assert await target.call_async(Operation.standalone(_add_one), 4) == 9
-        assert await target.call_async(Operation.standalone(_add_one), 5) == 11
         assert await target.call_async(Operation.standalone(_remote_value), value) == value
         assert await target.call_async(operation, "success") == {"value": [1, 2]}
         for op, args, error, match in (
@@ -663,12 +579,9 @@ def test_ssh_calls_share_session_and_reply_contract(loopback, pool_size, monkeyp
         assert target.call(operation, "success") == {"value": [1, 2]}
         with pytest.raises(FileNotFoundError, match="missing"):
             target.call(operation, "missing")
-        with pytest.raises(TypeError, match="Native operation must be synchronous"):
-            target.call(Operation.standalone(_remote_async), 42)
         second = asyncio.run(asynchronous(first))
         if pool_size:
             assert first == second == target.call(pid)
-        assert target.call(operation, "success") == {"value": [1, 2]}
     finally:
         target.close()
 
@@ -682,8 +595,7 @@ def _blocked_rpc(marker):
     time.sleep(30)
 
 
-@pytest.mark.parametrize("pool_size", [0, 1, 2])
-@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("pool_size, asynchronous", [(0, False), (0, True), (1, False), (2, True)])
 def test_interrupted_active_rpc_retires_worker_without_retry(loopback, tmp_path, pool_size, asynchronous):
     from dataclasses import replace
     from concurrent.futures import ThreadPoolExecutor

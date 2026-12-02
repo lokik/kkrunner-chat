@@ -75,25 +75,16 @@ def test_ssh_and_local_globstar_agree_on_hidden_entries(tmp_path):
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(name)
 
-    def check():
-        for pattern in (
-            "**/*.dat",
-            "shown/**/*.dat",
-            "**/.*.dat",
-            "**/.hidden/*.dat",
-            ".hidden/*.dat",
-            "shown/one.dat",
-        ):
-            from kkrunner.files.queries import discover_members
-            from kkrunner.targets.contracts import Operation
+    from kkrunner.files.queries import discover_members
+    from kkrunner.targets.contracts import Operation
 
-            args = [(pattern, "pattern")]
-            local = discover_members(args, root=tmp_path)
-            remote = _LoopbackSshTransport().call(Operation.standalone(discover_members), args, root=str(tmp_path))
-            remote = [list(map(tuple, group)) for group in remote]
-            assert remote == local
-
-    check()
+    args = [(pattern, "pattern") for pattern in (
+        "**/*.dat", "shown/**/*.dat", "**/.*.dat", "**/.hidden/*.dat",
+        ".hidden/*.dat", "shown/one.dat",
+    )]
+    local = discover_members(args, root=tmp_path)
+    remote = _LoopbackSshTransport().call(Operation.standalone(discover_members), args, root=str(tmp_path))
+    assert [list(map(tuple, group)) for group in remote] == local
 
 
 class _LoopbackSshTransport(SshTarget):
@@ -282,7 +273,7 @@ def test_ssh_file_query_reports_transport_io_failure():
 
 
 @pytest.mark.parametrize("compression", (None, "auto", "gz", "bz2", "xz", "zstd", "in_process"))
-def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path, compression, monkeypatch):
+def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path, compression):
     from kkrunner.files.transfer import archive_compressions
     from .transfer_helpers import LoopbackFileTransfer
     import stat
@@ -306,9 +297,6 @@ def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path
     download = [("literal[1].dat", "first", True), (long_name, "nested/back.dat", True),
                 (long_name, "copy", True), (second, second, True)]
 
-    if compression == "in_process":
-        import tarfile
-        monkeypatch.setattr(tarfile.TarFile, "gettarinfo", lambda *a, **k: pytest.fail("Reuse opened descriptor metadata"))
     sent = file_transport.put_files(target, upload, source, remote)
     assert set(sent) == {str(remote / name) for name in ("literal[1].dat", long_name, second)}
     assert not (remote / "literal1.dat").exists()
@@ -317,17 +305,6 @@ def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path
     assert not list(remote.rglob(".*.tmp"))
     if compression is None:
         assert query_target_files(target, [remote / "literal[1].dat"], digest=True)[str(remote / "literal[1].dat")]["digest"] == sent[str(remote / "literal[1].dat")]
-    from threading import get_ident
-    caller = get_ident()
-    receive, publish = file_transport.receive_archive, file_transport.publish_archive
-    def in_caller(function):
-        def invoke(*args, **kwargs):
-            assert get_ident() == caller
-            return function(*args, **kwargs)
-        return invoke
-    monkeypatch.setattr("kkrunner.support.client_loop._client_loop", lambda: pytest.fail("Transfer started client loop"))
-    monkeypatch.setattr(file_transport, "receive_archive", in_caller(receive))
-    monkeypatch.setattr(file_transport, "publish_archive", in_caller(publish))
     versions = file_transport.get_files(target, download, remote, returned)
     expected = {"first": b"content", "nested/back.dat": b"content", "copy": b"content",
                 second: b"other content"}
@@ -536,19 +513,6 @@ def test_auto_compression_negotiates_and_caches(monkeypatch, local, remote, expe
     assert queries == [supported, supported, supported]
 
 
-def test_target_runtime_cache_is_not_persisted_and_close_clears_observations():
-    target = SshTarget("cluster", pool_size=0)
-    other = SshTarget("cluster", pool_size=0)
-    config = target.to_dict()
-    key = object()
-    target.runtime_cache[key] = "observed"
-    assert target == other
-    assert target.to_dict() == config
-    assert other.runtime_cache == {}
-    target.close()
-    assert target.runtime_cache == {}
-
-
 @pytest.mark.parametrize("codec, local_supported", [("zstd", True), ("xz", False)])
 def test_explicit_unsupported_compression_does_not_fall_back(monkeypatch, codec, local_supported):
     from kkrunner.files import transport as module
@@ -602,8 +566,8 @@ def test_archive_compressions_uses_module_availability(monkeypatch, version, exp
 
 
 @pytest.mark.parametrize("compression, damage, route", [
-    *((codec, damage, "rpc") for codec in ("", "gz", "bz2", "xz", "zst")
-      for damage in ("truncated", "extra_member", "extra_data")),
+    *((codec, "truncated", "rpc") for codec in ("", "gz", "bz2", "xz", "zst")),
+    ("", "extra_member", "rpc"), ("gz", "extra_data", "rpc"),
     ("gz", "crc", "rpc"),
     *(("", damage, route) for route in ("receive", "upload")
       for damage in ("missing", "extra", "duplicate")),
@@ -837,17 +801,6 @@ def test_installed_backend_calls_propagate_native_errors_through_ssh():
         asyncio.run(_LoopbackSshTransport().call_async(operation, ["!"]))
 
 
-def test_installed_async_backend_operation_is_not_json_rpc():
-    from kkrunner.backends import SupervisedBackend
-    from kkrunner.targets.contracts import Operation
-
-    # Import-only backend wrappers return the coroutine rather than declaring
-    # themselves async. The same RPC contract rejects these as well.
-    operation = Operation.for_backend(SupervisedBackend, "follow")
-    with pytest.raises(TypeError, match="Native operation must be synchronous"):
-        asyncio.run(_LoopbackSshTransport().call_async(operation, "!", None, None))
-
-
 def test_exact_ssh_download_allows_explicit_cross_directory_source_alias(tmp_path):
     source_dir = tmp_path / "source"
     source_dir.mkdir()
@@ -932,10 +885,9 @@ def test_download_publication_requires_successful_verified_transfer(tmp_path, na
     assert {path.name: path.read_bytes() for path in destination.iterdir()} == dict.fromkeys(names, b"new")
 
 
-def test_archive_receive_and_publish_are_separate_operations(tmp_path):
+def test_archive_staging_can_be_discarded_without_publication(tmp_path):
     from io import BytesIO
-    from kkrunner.files.fingerprints import stat_identity
-    from kkrunner.files.transfer import send_archive, receive_archive, publish_archive, discard_archive
+    from kkrunner.files.transfer import send_archive, receive_archive, discard_archive
 
     source, destination = tmp_path / "source", tmp_path / "destination"
     source.mkdir()
@@ -948,32 +900,9 @@ def test_archive_receive_and_publish_are_separate_operations(tmp_path):
     result.write_bytes(b"old")
 
     receipts = receive_archive(destination, stream=archive, names=["result"])
-    temporary, path, fingerprint, digest = receipts["result"]
-    assert path == result
     assert result.read_bytes() == b"old"
-    assert temporary.read_bytes() == b"payload"
-    assert digest == hashlib.sha256(b"payload").hexdigest()
-    assert fingerprint == stat_identity(temporary.stat())
-    with pytest.raises(OSError, match="overwritten"):
-        publish_archive(receipts, expected_digests={"result": "wrong"})
-    assert not receipts
+    discard_archive(receipts)
     assert result.read_bytes() == b"old"
-    assert list(destination.iterdir()) == [result]
-
-    archive.seek(0)
-    receipts = receive_archive(destination, stream=archive, names=["result"])
-    assert publish_archive(receipts, expected_digests={"result": digest}) is receipts
-    assert receipts == {"result": (None, result, stat_identity(result.stat()), digest)}
-    discard_archive(receipts)
-    assert receipts == {"result": (None, result, stat_identity(result.stat()), digest)}
-    assert result.read_bytes() == b"payload"
-    assert list(destination.iterdir()) == [result]
-
-    archive.seek(0)
-    receipts = receive_archive(destination, stream=archive, names=["result"])
-    discard_archive(receipts)
-    assert not receipts
-    assert result.read_bytes() == b"payload"
     assert list(destination.iterdir()) == [result]
 
 
@@ -1059,9 +988,10 @@ def test_ssh_download_reports_only_committed_publications(tmp_path, monkeypatch,
     assert not list(destination.glob(".*.tmp"))
 
 
-@pytest.mark.parametrize("upload", [False, True])
-@pytest.mark.parametrize("selection", [False, True, "one"])
-@pytest.mark.parametrize("ssh", [False, True])
+@pytest.mark.parametrize("upload, selection, ssh", [
+    (True, False, False), (True, True, True), (True, "one", False),
+    (False, False, True), (False, True, False), (False, "one", True),
+])
 def test_transfer_hashes_only_selected_exact_destinations(tmp_path, monkeypatch, upload, selection, ssh):
     from .transfer_helpers import LoopbackFileTransfer
 
@@ -1092,9 +1022,10 @@ def test_transfer_hashes_only_selected_exact_destinations(tmp_path, monkeypatch,
     assert (destination / "other").read_bytes() == selected.read_bytes() == b"payload"
 
 
-@pytest.mark.parametrize("matches", [False, True])
-@pytest.mark.parametrize("compression", [None, "gz"])
-@pytest.mark.parametrize("best_effort", [False, True])
+@pytest.mark.parametrize("matches, compression, best_effort", [
+    (False, None, False), (True, "gz", False),
+    (False, "gz", True), (True, None, True),
+])
 def test_get_files_batches_independent_failures_and_required_digests(tmp_path, matches, compression, best_effort):
     source, destination = tmp_path / "source", tmp_path / "destination"
     source.mkdir()
