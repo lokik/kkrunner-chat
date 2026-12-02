@@ -57,20 +57,15 @@ def test_conflicting_dependency_names_are_rejected():
     def second(value):
         return helper(value)
 
-    @portable
-    @depends_on(first, second)
-    def combined(value):
-        return first(value) + second(value)
-
     with pytest.raises(TypeError, match="Conflicting"):
-        portable_bundle(combined)
+        portable_bundle(first, second)
 
 
 def test_portable_output_notifications_wake_without_polling(tmp_path):
     from kkrunner.support.growing_file_tail import output_notifications
 
     # Execute the actual bundled watcher without imports from KKRunner.
-    entrypoint, definitions = portable_bundle(output_notifications)
+    (entrypoint,), definitions = portable_bundle(output_notifications)
     script = "\n".join(source for _, source in definitions) + f"""
 import asyncio
 from pathlib import Path

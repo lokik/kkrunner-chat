@@ -80,7 +80,7 @@ class _Session:
             reply = decode_operation_reply(line)
         except RemoteOperationError as exc:
             raise ConnectionError("Invalid remote Python session response") from exc
-        self.loaded.update(name for name, _ in missing)
+        self.loaded.update(missing)
         return reply
 
     def abort(self):
@@ -124,7 +124,7 @@ class SshSessionPool:
         session = None
         reusable = False
         try:
-            symbol, definitions = operation_bundle(operation)
+            (symbol,), definitions = operation_bundle(operation)
             with _CHANGED:
                 _CHANGED.wait_for(lambda: token not in self._pending
                                   or len(self._active) < self.target.pool_size)
@@ -155,8 +155,10 @@ class SshSessionPool:
                     raise CancelledError()
             # Local encoding failure leaves the interpreter usable.
             reusable = True
-            missing = [(name, source) for name, source in definitions if name not in session.loaded]
-            message = operation_payload(args, kwargs, definitions=missing, function=symbol).encode("utf8") + b"\n"
+            missing = {name: source for name, source in definitions if name not in session.loaded}
+            message = operation_payload(
+                args, kwargs, definitions=list(missing.values()), function=symbol,
+            ).encode("utf8") + b"\n"
             reusable = False
             reply = session.invoke(message, missing)
             reusable = True

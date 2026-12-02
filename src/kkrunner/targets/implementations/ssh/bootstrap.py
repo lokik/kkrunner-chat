@@ -20,9 +20,7 @@ def _json_reply(raw, function=None, *, namespace=None):
     with redirect_stdout(sys.stderr):
         # A partial installation invalidates the interpreter, not the operation.
         if namespace is not None:
-            for name, source in payload["definitions"]:
-                if not name.startswith("_kkrunner_"):
-                    raise ValueError("Invalid portable function identity")
+            for source in payload["definitions"]:
                 exec(source, namespace, namespace)
             function = namespace[payload["function"]]
         try:

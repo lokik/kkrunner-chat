@@ -8,7 +8,7 @@ from .bootstrap import _json_reply
 from .source import portable_bundle
 
 
-_entrypoint, _definitions = portable_bundle(_json_reply)
+(_entrypoint,), _definitions = portable_bundle(_json_reply)
 WORKER_SOURCE = "".join(source for _, source in _definitions) + f'''
 import sys
 

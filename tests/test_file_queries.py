@@ -750,7 +750,7 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
     reply, evidence = target.call(operation, requests, root=str(root), digest={str(tree / "a.dat"): None})
     if factory is _LoopbackSshTransport:
         from kkrunner.targets.implementations.ssh.source import portable_bundle
-        symbol, _ = portable_bundle(queries.discover_members)
+        (symbol,), _ = portable_bundle(queries.discover_members)
         assert len(calls) == 1 and calls[0][1] == "-c"
         assert f"def {symbol}(" in calls[0][2]
     async_reply = asyncio.run(target.call_async(operation, requests, root=str(root)))
