@@ -196,7 +196,7 @@ def test_working_directory_owns_local_normalization(tmp_path, monkeypatch):
     from kkrunner.runs.records import RunRecord
 
     monkeypatch.chdir(tmp_path)
-    directory = WorkingDirectory("work/../case", "/scratch/case")
+    directory = WorkingDirectory.from_path("work/../case", "/scratch/case")
     assert directory.local == str(tmp_path / "case")
     assert directory.remote == "/scratch/case"
     record = RunRecord.new(directory=directory, target=SshTarget("cluster"))

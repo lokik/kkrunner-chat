@@ -214,7 +214,7 @@ def test_always_inputs_observe_only_unavailable_optional_sources(tmp_path, monke
     monkeypatch.setattr(transport, "query_target_files", observe)
     monkeypatch.setattr(transport, "put_files", upload)
     session = file_fixture(SshTarget("cluster"),
-                          FileManifest(mapping=FileMapping(local, remote), input_sync="always"))
+                          FileManifest(mapping=FileMapping(local, remote), input_sync=FileSyncPolicy.ALWAYS))
     digests = dict.fromkeys(group)
     original_group = group.copy()
     file_session_module._stage_regular_inputs(session.target, session.files, group, digests)
@@ -334,7 +334,7 @@ def test_remote_input_capture_uses_each_target_receipt(tmp_path):
             second: FileEntry(source, second),
             cache: FileEntry(local / "cache", cache)}
     files = FileManifest(input_declarations=(plan[first], plan[second]), mapping=FileMapping(local, remote),
-                         input_sync="missing")
+                         input_sync=FileSyncPolicy.MISSING)
     calls = []
 
     class Target(_OperationLoopbackTransport):
@@ -370,7 +370,7 @@ def test_collection_returns_verified_receipts_after_partial_transfer(tmp_path, m
     for entry in entries:
         Path(entry.remote_path).write_text(entry.remote_path)
     files = FileManifest(outputs=OutputFiles(declarations=None,members=entries), mapping=FileMapping(local, remote),
-                         output_sync="always")
+                         output_sync=FileSyncPolicy.ALWAYS)
     failure = error_type("partial transfer")
 
     def get_files(target, pairs, *, results, **kwargs):
@@ -535,7 +535,7 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
                       availability_state="available" if previous else "pending"),
             FileEntry(second, other_source),
         )), mapping=FileMapping(local, remote),
-        output_sync="changed" if case in ("retained", "conflict") else "always",
+        output_sync=FileSyncPolicy.CHANGED if case in ("retained", "conflict") else FileSyncPolicy.ALWAYS,
     )
     original = transport.query_target_files
     calls = []

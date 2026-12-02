@@ -177,7 +177,7 @@ def test_status_batches_native_identities_without_observer_or_file_io(monkeypatc
         identities = [handle("1"), handle("2")]
     else:
         identities = ["first", "second"]
-    first, second = (ExecutionMetadata(client.target, WorkingDirectory(tmp_path), backend_id=identity,
+    first, second = (ExecutionMetadata(client.target, WorkingDirectory(str(tmp_path)), backend_id=identity,
                                       backend=client.backend) for identity in identities)
     if backend == "psij":
         second = replace(second, backend=BackendConfig("psij", {"executor_name": "pbs"}))

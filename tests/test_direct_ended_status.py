@@ -199,7 +199,7 @@ def test_direct_status_recovers_liveness_but_not_exit_code(process, tmp_path, ss
 
     ref = _linux_ref(process.pid)
     target = ssh_loopback if remote else LocalTarget()
-    execution = ExecutionMetadata(target, WorkingDirectory(tmp_path, tmp_path if remote else None),
+    execution = ExecutionMetadata(target, WorkingDirectory(str(tmp_path), str(tmp_path) if remote else None),
                                   ref, backend=BackendConfig("direct"))
     kind, platform, pid, tick, boot = ref.split(":")
     recycled = replace(execution, backend_id=f"{kind}:{platform}:{pid}:{int(tick) + 1}:{boot}")

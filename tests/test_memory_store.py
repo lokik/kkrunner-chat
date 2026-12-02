@@ -487,7 +487,7 @@ def test_foreign_history_operations_use_record_owner_and_durability(tmp_path, mo
     source, output = tmp_path / "input", tmp_path / "out"
     source.write_text("input")
     output.write_text("finished")
-    files = FileManifest(input_path=source, input_declarations=None,
+    files = FileManifest(input_path=str(source), input_declarations=None,
         input_members=(FileEntry(source, version=FileVersion.capture(source)),),
         outputs=OutputFiles(declarations=(FileEntry(output),), stdout_index=0))
     record = owner.save(RunRecord.new(store=owner, directory=tmp_path, run_id=dated_id("same"),

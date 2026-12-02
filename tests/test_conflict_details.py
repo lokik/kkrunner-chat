@@ -6,6 +6,7 @@ import pytest
 
 from kkrunner import ExecutionSpec, RunManager, RunStore
 from kkrunner.files import FileEntry, FileManifest, OutputFiles
+from kkrunner.files.manifest import FileSyncPolicy
 from kkrunner.runs.conflicts import FileReference, conflicting_files, file_reference_overlaps, submission_conflicts
 
 
@@ -76,7 +77,7 @@ def test_conflict_decision_details_share_access_rules(tmp_path, first_write, sec
         entry = FileEntry((root if remote else tmp_path / "shared") / name,
                           "/work/" + name if remote else None)
         files = FileManifest(input_declarations=() if write else (entry,), outputs=OutputFiles(declarations=(entry,) if write else ()),
-                             mapping=FileMapping(root, "/work") if remote else None, input_sync="never")
+                             mapping=FileMapping(root, "/work") if remote else None, input_sync=FileSyncPolicy.NEVER)
         records.append(RunRecord.new(directory=root, files=files,
                                     target=SshTarget("cluster") if remote else None,
                                     remote_directory="/work" if remote else None))
