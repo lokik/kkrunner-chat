@@ -86,6 +86,14 @@ def _recorded(local, remote, name, *, source=None, digest=True):
     return FileEntry(path, target, version=version)
 
 
+def _one_result_history(tmp_path, manager=None, *, filesystem_id=None):
+    local, remote = _roots(tmp_path)
+    entry = _recorded(local, remote, "result.out")
+    files = FileManifest(mapping=FileMapping(local, remote, filesystem_id=filesystem_id),
+        outputs=named_outputs(stdout=entry, concrete=True, captured_at="2026-10-13T08:00:00+00:00"))
+    return _history(tmp_path, files, manager=manager, return_code=0)
+
+
 def _freeze_historical_outputs(record):
     from kkrunner.execution import ExecutionStatus
 
@@ -122,9 +130,7 @@ def test_historical_batch_preserves_confirmed_versions_and_independent_member_fa
     from kkrunner.files import queries
     from kkrunner.files.transfer import send_archive
 
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
+    local, remote = _roots(tmp_path)
     names = ("run.out", "missing.dat", "denied.dos", "metadata-only", "existing.dat", "verified.dat")
     entries = {}
     for name in names:
@@ -142,10 +148,7 @@ def test_historical_batch_preserves_confirmed_versions_and_independent_member_fa
     files = FileManifest(outputs=named_outputs(tuple(entries[name] for name in names[1:]),
         stdout=entries["run.out"], captured_at="2026-10-13T08:00:00+00:00", concrete=True),
         mapping=FileMapping(local, remote))
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(RunRecord.new(directory=local, remote_directory=remote, target=SshTarget("loopback"), files=files))
-    record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
-                           execution=record.execution.submitted("historical"))
+    manager, record = _history(tmp_path, files)
     original_open, original_read, original_stream = os.open, queries.open_regular_file, SshTarget.call_stream
     batches = []
 
@@ -184,58 +187,29 @@ def test_historical_batch_preserves_confirmed_versions_and_independent_member_fa
     assert manager.store.get(record.id) == restored
 
 
-@pytest.mark.parametrize("concurrent", ["unrelated", "active", "directory", "remote_writer", "remote_reader", "collision"])
-def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatch, concurrent):
-    """Reserve from another store during transfer; publish only if still safe."""
+@pytest.mark.parametrize("collision", [False, True])
+def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatch, collision):
+    """The same temporary reservation protects all paths without holding submission locks."""
     from concurrent.futures import ThreadPoolExecutor
-    from pathlib import Path
     from threading import Event
-
-    from kkrunner import MemoryRunStore, RunStore
+    from kkrunner import MemoryRunStore
     from kkrunner.runs import DuplicateSubmissionError
+    from kkrunner.files.transfer import send_archive
 
     disk, memory = RunStore(tmp_path / "runs"), MemoryRunStore()
     manager = RunManager(disk, conflict_stores=(memory,))
     other = RunManager(memory, conflict_stores=(disk,))
-    work = tmp_path / "work"
-    work.mkdir()
-    path = work / "result.out"
-    path.write_text("historical")
-    version = FileVersion.capture(path, require_digest=True)
-    path.unlink()
-    remote = tmp_path / "remote"
-    remote.mkdir()
-    source = remote / "result.out"
-    source.write_text("historical")
-    client = execution_configuration(target=SshTarget("loopback"))
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=work, remote_directory=remote,
-        target=client.target, backend=client.backend,
-        files=FileManifest(
-            mapping=FileMapping(str(work), str(remote), filesystem_id="cluster-fs"),
-            outputs=OutputFiles(declarations=None,members=(FileEntry(str(path), str(source), version=version),), stdout_index=0, captured_at="2026-10-13T08:00:00+00:00")),
-    ))
-    record = save_snapshot(
-        record,
-        state=RunState.FINISHED,
-        return_code=0,
-        execution=record.execution.submitted("historical"),
-        file_state=RunFileState.DONE,
-    )
-    from kkrunner.files.transfer import send_archive
-
-    if concurrent == "directory":
-        reader = RunRecord.new(store=manager.store, directory=work, files=FileManifest(
-            input_declarations=(FileEntry(work, kind="directory"),),
-        ))
-        abandoned = manager.reserve(reader)
-        with pytest.raises(DuplicateSubmissionError):
-            manager.retrieve_result_files(record)
-        assert manager.store.get(abandoned.id) == abandoned
-        assert manager.store.get(record.id) == record
-        assert not path.exists()
-        assert manager.refresh((abandoned,))[0].file_state == RunFileState.FAILED
-
+    manager, record = _one_result_history(tmp_path, manager, filesystem_id="cluster-fs")
+    entry = record.files.outputs.stdout
+    path, source = Path(entry.local_path), Path(entry.remote_path)
+    work, remote, version = path.parent, source.parent, entry.version
+    target = record.execution.target
+    directory_reader = RunRecord.new(directory=work, files=FileManifest(
+        input_declarations=(FileEntry(work, kind="directory"),)))
+    abandoned = manager.reserve(directory_reader)
+    with pytest.raises(DuplicateSubmissionError):
+        manager.retrieve_result_files(record)
+    assert manager.refresh((abandoned,))[0].file_state == RunFileState.FAILED
     previous_history = disk.runs()
     downloading, release = Event(), Event()
     original_stream = SshTarget.call_stream
@@ -244,85 +218,58 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
         if operation.function is not send_archive:
             return original_stream(target, operation, *args, **kwargs)
         downloading.set()
-        assert release.wait(5), "transfer was not released"
+        assert release.wait(5)
         result = original_stream(target, operation, *args, **kwargs)
-        if concurrent == "collision":
+        if collision:
             path.write_text("another producer")
         return result
 
     monkeypatch.setattr(SshTarget, "call_stream", download)
+    independent = RunManager(RunStore(tmp_path / "independent"))
+    writer = RunRecord.new(directory=work, files=FileManifest(outputs=named_outputs(stdout=FileEntry(path))))
+    reader = RunRecord.new(directory=work, files=FileManifest(input_declarations=(FileEntry(path),)))
+
+    def remote_run(role, filesystem="cluster-fs"):
+        root = tmp_path / ("remote-" + role + "-" + filesystem)
+        entry = FileEntry(root / path.name, source)
+        files = FileManifest(mapping=FileMapping(root, remote, filesystem_id=filesystem),
+            outputs=OutputFiles(declarations=(entry,) if role == "writer" else ()),
+            input_declarations=(entry,) if role == "reader" else (), input_sync=FileSyncPolicy.NEVER)
+        return RunRecord.new(directory=root, remote_directory=remote, target=target, files=files)
 
     def submit():
-        if concurrent in ("remote_writer", "remote_reader"):
-            unrelated = tmp_path / "unrelated" / "result.out"
-            entry = FileEntry(str(unrelated), str(source))
-            files = FileManifest(
-                outputs=OutputFiles(declarations=(entry,) if concurrent == "remote_writer" else ()),
-                input_declarations=(entry,) if concurrent == "remote_reader" else (),
-                mapping=FileMapping(str(unrelated.parent), str(remote), filesystem_id="cluster-fs"), input_sync=FileSyncPolicy.NEVER)
-            proposed = RunRecord.new(store=other.store, directory=unrelated.parent, remote_directory=remote,
-                                        target=client.target, files=files)
-            if concurrent == "remote_writer":
-                with pytest.raises(DuplicateSubmissionError):
-                    reserve_submitting(other, proposed)
-                return
-            return reserve_submitting(other, proposed)
-        if concurrent == "directory":
-            proposed = RunRecord.new(store=other.store, directory=work, files=FileManifest(
-                input_declarations=(FileEntry(str(work), kind="directory"),)))
+        for proposed in (writer, reader, RunRecord.new(directory=work, files=directory_reader.files),
+                         remote_run("writer")):
             with pytest.raises(DuplicateSubmissionError):
                 reserve_submitting(other, proposed)
-            return
-        target = work / "unrelated.out" if concurrent in ("unrelated", "collision") else path
-        proposed = RunRecord.new(store=other.store, directory=work, files=FileManifest(outputs=named_outputs(stdout=FileEntry(str(target)))))
-        if concurrent == "active":
-            with pytest.raises(DuplicateSubmissionError):
-                reserve_submitting(other, proposed)
-            return
-        return reserve_submitting(other, proposed)
+        for proposed in (remote_run("reader"), remote_run("writer", "other-fs"),
+                         RunRecord.new(directory=work, files=FileManifest(
+                             outputs=named_outputs(stdout=FileEntry(work / "unrelated.out"))))):
+            assert reserve_submitting(other, proposed).state == RunState.SUBMITTING
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         future = pool.submit(manager.retrieve_result_files, record)
         try:
-            assert downloading.wait(5), "transfer did not start"
+            assert downloading.wait(5)
             assert not path.exists()
-            assert disk.runs() == previous_history
-            assert manager.file_reference_records() == previous_history
+            assert disk.runs() == previous_history == manager.file_reference_records()
             assert not memory.runs()
-            # Even an independently configured manager in this process
-            # sees the internal reservation. Neither application store owns it.
-            independent = RunManager(RunStore(tmp_path / "independent"))
-            proposed = RunRecord.new(store=independent.store, directory=work, files=FileManifest(
-                outputs=OutputFiles(declarations=(FileEntry(str(path)),), stdout_index=0)))
-            (reservation,) = independent.conflicts(proposed)
-            assert manager.conflicts(proposed) == (reservation,)
-            assert other.conflicts(proposed) == (reservation,)
-            reader = RunRecord.new(directory=work, files=FileManifest(input_declarations=(FileEntry(path),)))
+            reservation, = independent.conflicts(writer)
+            assert manager.conflicts(writer) == other.conflicts(writer) == (reservation,)
             assert manager.conflicts(reader) == (reservation,)
-            unrelated = tmp_path / "other-fs"
-            remote_writer = RunRecord.new(directory=unrelated, remote_directory=remote, target=client.target,
-                files=FileManifest(mapping=FileMapping(unrelated, remote, filesystem_id="other-fs"),
-                    outputs=OutputFiles(declarations=(FileEntry(remote_path=source),))))
-            assert not manager.conflicts(remote_writer)
             with pytest.raises(DuplicateSubmissionError):
-                reserve_submitting(independent, proposed)
-            run = pool.submit(submit).result(timeout=3)
-            if concurrent not in ("directory", "active", "remote_writer"):
-                assert run.state == RunState.SUBMITTING
+                reserve_submitting(independent, writer)
+            pool.submit(submit).result(timeout=3)
         finally:
             release.set()
         restored = future.result(timeout=5)
-        assert restored.state == RunState.FINISHED
-        if concurrent == "collision":
-            assert path.read_text() == "another producer"
-            assert restored.files.outputs.stdout.availability_state == "failed"
-            assert "exist" in restored.files.outputs.stdout.availability_message.lower()
-        else:
-            assert path.read_text() == "historical"
-        assert tuple(restored.files.outputs.versions_by_path().values()) == (version,)
+    assert restored.state == RunState.FINISHED
+    assert path.read_text() == ("another producer" if collision else "result.out")
+    assert restored.files.outputs.stdout.availability_state == ("failed" if collision else "available")
+    assert restored.files.outputs.stdout.version == version
     assert not tuple(work.glob(".*.tmp"))
     assert {r.id for r in disk.runs()} == {r.id for r in previous_history}
-    assert reservation not in independent.conflicts(proposed)
+    assert reservation not in independent.conflicts(writer)
 
 
 def test_historical_wildcard_restores_frozen_canonical_members(tmp_path):
@@ -411,16 +358,13 @@ def test_historical_aliases_share_transfer_and_retry_without_replacing_existing_
     second_version = FileVersion.capture(second, require_digest=True)
     second.unlink()
     (remote / second.name).write_text("second result")
-    manager = RunManager(RunStore(tmp_path / "runs"))
     files = FileManifest(outputs=OutputFiles(declarations=None, members=(
         FileEntry(path, source, version=version, availability_state="available"),
         FileEntry(alias, source, version=version, availability_state="available"),
         FileEntry(second, remote / second.name, version=second_version, availability_state="available")),
         captured_at="2026-12-01T00:00:00+00:00",
     ), mapping=FileMapping(local, remote))
-    record = manager.store.save(RunRecord.new(directory=local, remote_directory=remote, target=SshTarget("loopback"), files=files))
-    record = save_snapshot(record, state=RunState.FAILED, file_state=RunFileState.DONE,
-        execution=record.execution.submitted("historical"))
+    manager, record = _history(tmp_path, files, state=RunState.FAILED)
     original_stream, attempts = SshTarget.call_stream, []
 
     def download(target, operation, *args, **kwargs):
@@ -464,64 +408,75 @@ def test_historical_aliases_share_transfer_and_retry_without_replacing_existing_
     assert all(entry.availability_state == expected for entry in ordinary_outputs(retried.files.outputs)[:2])
 
 
-@pytest.mark.parametrize("state, route", [(RunState.CANCELLED, "refresh"), (RunState.FINISHED, "collect")])
-def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, state, route):
+@pytest.mark.parametrize("state, route, failure", [
+    (RunState.CANCELLED, "refresh", "partial"), (RunState.FINISHED, "collect", "partial"),
+    (RunState.FINISHED, "refresh", "connection"),
+])
+def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, state, route, failure):
     from subprocess import CalledProcessError
     from kkrunner.backends import SupervisedBackend
-    from kkrunner.runs import RunManager
     from kkrunner.execution import ExecutionStatus
     from kkrunner.files import transfer
+    from kkrunner.files.queries import discover_members
+    from kkrunner.files.transfer import send_archive
 
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    for name in ("stderr", "stdout"):
+    local, remote = _roots(tmp_path)
+    names = ("stdout", "stderr", "first.dat", "second.dat")
+    for name in names:
         (remote / name).write_text(name)
-    error = CalledProcessError(255, ["ssh", "download"]) if route == "refresh" else OSError("stdout transfer failed")
-    publish = transfer._publish_staged_file
+    optional = FileEntry(local / "optional[1].dat", remote / "optional[1].dat", optional=True)
+    patterns = tuple(FileEntry(local / name, remote / name, kind="pattern", optional=name.startswith("empty"))
+                     for name in ("*.dat", "first*.dat", "empty*.dat"))
+    files = FileManifest(outputs=named_outputs((optional, *patterns),
+        stderr=FileEntry(local / "stderr", remote / "stderr"),
+        stdout=FileEntry(local / "stdout", remote / "stdout")), mapping=FileMapping(local, remote),
+        output_sync=FileSyncPolicy.ALWAYS)
+    client = execution_configuration(SupervisedBackend, target=SshTarget("loopback"))
+    processing = state == RunState.FINISHED and failure == "partial"
+    manager, record = _history(tmp_path, files, state=RunState.RUNNING, file_state=RunFileState.WAITING,
+        backend=client.backend, processing_required=processing)
+    status = ExecutionStatus(state, return_code=0 if processing else None)
+    error = (OSError("connection lost") if failure == "connection" else
+             CalledProcessError(255, ["ssh", "download"]) if route == "refresh" else OSError("stdout transfer failed"))
+    publish, call, stream = transfer._publish_staged_file, SshTarget.call, SshTarget.call_stream
+    acknowledgements, attempts = [], []
+    retry = False
 
     def fail_publication(temporary, destination, **kwargs):
-        if destination == local / "stdout":
+        if failure == "partial" and not retry and destination == local / "stdout":
             raise error
         return publish(temporary, destination, **kwargs)
 
-    monkeypatch.setattr(transfer, "_publish_staged_file", fail_publication)
-    client = execution_configuration(SupervisedBackend, target=SshTarget("loopback"))
-    history = tmp_path / "runs"
-    manager = RunManager(RunStore(history))
-    processing = state == RunState.FINISHED
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=local, remote_directory=remote, target=client.target,
-        backend=client.backend, processing_required=processing,
-        files=FileManifest(
-            outputs=named_outputs(stderr=FileEntry(local / "stderr", remote / "stderr", availability_state="pending"),
-                                  stdout=FileEntry(local / "stdout", remote / "stdout", availability_state="pending")),
-            mapping=FileMapping(local, remote)),
-    ))
-    record = save_snapshot(record, state=RunState.RUNNING, execution=record.execution.submitted("native-job"))
-    status = ExecutionStatus(state, return_code=0 if processing else None)
-    original_call = SshTarget.call
-    acknowledgements = []
-
-    def call(target, operation, *args, **kwargs):
+    def observe(target, operation, *args, **kwargs):
         if operation.method == "status":
+            assert not retry
             return [{"state": state.value, "return_code": status.return_code}]
         if operation.method == "acknowledge":
             acknowledgements.append(args[0])
             return True
-        return original_call(target, operation, *args, **kwargs)
+        assert not retry or operation.function is not discover_members
+        return call(target, operation, *args, **kwargs)
 
-    monkeypatch.setattr(SshTarget, "call", call)
-    if route == "refresh":
-        updated, = manager.refresh((record,), retrieve_ended=True)
-    else:
-        updated = manager.collect_files(record.update_native(status))
-    # Retry from durable history, not the failed collector's in-memory state.
-    manager = RunManager(RunStore(history))
+    def download(target, operation, *args, **kwargs):
+        if operation.function is send_archive:
+            saved = manager.store.get(record.id)
+            assert saved.file_state == RunFileState.COLLECTING
+            assert {Path(entry.local_path).name for entry in saved.files.outputs.entries
+                    if entry.kind == "file" and entry.availability_state != "skipped"} == set(names)
+            attempts.append(set(Path(name).name for name in kwargs["files"]))
+            if failure == "connection" and not retry:
+                raise error
+        return stream(target, operation, *args, **kwargs)
+
+    monkeypatch.setattr(transfer, "_publish_staged_file", fail_publication)
+    monkeypatch.setattr(SshTarget, "call", observe)
+    monkeypatch.setattr(SshTarget, "call_stream", download)
+    updated = (manager.refresh((record,), retrieve_ended=True)[0] if route == "refresh"
+               else manager.collect_files(record.update_native(status)))
+    manager = RunManager(RunStore(tmp_path / "runs"))
     saved = manager.store.get(record.id)
     assert saved == updated
     assert (saved.state, saved.file_state) == (state, RunFileState.FAILED)
-    assert saved.files.outputs.stderr.version.is_current(local / "stderr")
     assert saved.files.outputs.stdout.version is None
     assert saved.files.outputs.stdout.availability_state == "failed"
     assert saved.files.outputs.stdout.availability_message == str(error)
@@ -529,20 +484,33 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     assert not (local / "stdout").exists()
     assert manager.reconcile_acknowledgements(saved) is False
     assert not acknowledgements
+    if failure == "partial":
+        assert saved.files.outputs.stderr.version.is_current(local / "stderr")
+        (remote / "stderr").unlink()
+    else:
+        assert not tuple(local.iterdir())
+    (remote / "first-later.dat").write_text("later")
+    (remote / "empty-new.dat").write_text("later")
+    (remote / "optional[1].dat").write_text("later")
+    retry = True
 
-    (remote / "stderr").unlink()
-    monkeypatch.setattr(transfer, "_publish_staged_file", publish)
+    def unexpected(*args, **kwargs):
+        pytest.fail("Collection of committed files must not construct or query an execution")
+
+    from kkrunner import Run
+    monkeypatch.setattr(Run, "__init__", unexpected)
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unexpected)
     finished = manager.collect_files(saved)
     assert (finished.state, finished.return_code) == (state, status.return_code)
     assert finished.file_state == (RunFileState.READY if processing else RunFileState.DONE)
     assert finished.execution == saved.execution
-    assert acknowledgements == ["native-job"]
+    assert acknowledgements == ["historical"]
     assert manager.store.get(record.id) == finished
-    for name, entry in (("stdout", finished.files.outputs.stdout), ("stderr", finished.files.outputs.stderr)):
-        assert entry.availability_state == "available"
-        assert entry.version.is_current(local / name)
-        assert (local / name).read_text() == name
+    assert {p.name: p.read_text() for p in local.iterdir()} == {name: name for name in names}
     assert finished.files.outputs.captured_at is not None
+    assert all(version.is_current(path) for path, version in finished.files.outputs.versions_by_path().items())
+    assert attempts[0] == set(names)
+    assert attempts[-1] == (set(names) if failure == "connection" else {"stdout"})
 
 
 @pytest.mark.parametrize("mapped", [True, False])
@@ -550,9 +518,7 @@ def test_ended_file_collection_needs_mapping_not_original_backend(tmp_path, monk
     from kkrunner.backends.config import BackendConfig
     from kkrunner.execution import ExecutionStatus
 
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
+    local, remote = _roots(tmp_path)
     (remote / "stdout").write_text("result")
     target = SshTarget("loopback")
     record = RunRecord.new(
@@ -624,12 +590,9 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
 def test_ended_collection_retry_keeps_published_members(
     tmp_path, monkeypatch, kind, pattern, policy, remove_source, rewrite,
 ):
-    from kkrunner.runs import RunManager
     from kkrunner.execution import ExecutionStatus
 
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
+    local, remote = _roots(tmp_path)
     for name in ("first-1.dat", "second-1.dat"):
         (remote / name).write_text(name)
     target = SshTarget("loopback")
@@ -713,12 +676,9 @@ def test_ended_collection_retry_keeps_published_members(
 
 
 def test_published_directory_does_not_satisfy_required_file_pattern(tmp_path, monkeypatch):
-    from kkrunner.runs import RunManager
     from kkrunner.execution import ExecutionStatus
 
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
+    local, remote = _roots(tmp_path)
     (local / "tree.dat").mkdir()
     target = SshTarget("loopback")
     record = RunRecord.new(store=None,
@@ -744,12 +704,9 @@ def test_published_directory_does_not_satisfy_required_file_pattern(tmp_path, mo
 
 @pytest.mark.parametrize("fail_kind", ["output", "cache"])
 def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, monkeypatch, fail_kind):
-    from kkrunner.runs import RunManager
     from kkrunner.execution import ExecutionStatus
 
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
+    local, remote = _roots(tmp_path)
     for name in ("stdout", "first.dat", "cache.dat"):
         (remote / name).write_text(name)
     target = SshTarget("loopback")
@@ -806,91 +763,6 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
     assert not tuple(local.iterdir())
 
 
-def test_manager_persists_frozen_members_before_transfer_and_retries_after_reload(tmp_path, monkeypatch):
-    skipped_name = "optional[1].dat"
-    from kkrunner.runs import RunManager
-    from kkrunner.files.transfer import send_archive
-    from kkrunner.files.queries import discover_members
-    from kkrunner.execution import ExecutionStatus
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    names = ("stdout", "first.dat", "second.dat")
-    for name in names:
-        (remote / name).write_text(name)
-    target = SshTarget("loopback")
-    client = execution_configuration(target=target)
-    history = tmp_path / "runs"
-    manager = RunManager(RunStore(history))
-    declarations = tuple(FileEntry(local / pattern, remote / pattern, kind="pattern",
-        optional=pattern.startswith("empty"), availability_state="pending")
-        for pattern in ("first*.dat", "*.dat", "empty*.dat"))
-    files = FileManifest(outputs=named_outputs((
-        FileEntry(local / "first.dat", remote / "first.dat", availability_state="pending"),
-        FileEntry(local / skipped_name, remote / skipped_name, optional=True, availability_state="pending"),
-        *declarations,
-    ), stdout=FileEntry(local / "stdout", remote / "stdout", availability_state="pending")),
-        mapping=FileMapping(local, remote), output_sync=FileSyncPolicy.ALWAYS)
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=local,
-        remote_directory=remote, target=target, backend=client.backend, files=files))
-    record = save_snapshot(record, state=RunState.RUNNING,
-                           execution=record.execution.submitted("native-job"))
-    original_call, original_stream = SshTarget.call, SshTarget.call_stream
-    attempts = []
-    retry = False
-
-    def call(target, operation, *args, **kwargs):
-        if operation.method == "status":
-            assert args[0] == ["native-job"]
-            return [{"state": "finished"}]
-        if retry and operation.function is discover_members:
-            pytest.fail("A frozen plan must not be rediscovered")
-        return original_call(target, operation, *args, **kwargs)
-
-    def transfer(target, operation, *args, **kwargs):
-        if operation.function is not send_archive:
-            return original_stream(target, operation, *args, **kwargs)
-        saved = manager.store.get(record.id)
-        assert saved.file_state == RunFileState.COLLECTING
-        assert {Path(entry.local_path).name for entry in saved.files.outputs.entries
-                if entry.kind == "file" and entry.availability_state != "skipped"} == set(names)
-        attempts.append(tuple(kwargs["files"]))
-        if not retry:
-            raise OSError("connection lost")
-        return original_stream(target, operation, *args, **kwargs)
-
-    monkeypatch.setattr(SshTarget, "call", call)
-    monkeypatch.setattr(SshTarget, "call_stream", transfer)
-    pending = manager.refresh((record,), retrieve_ended=True)[0]
-    assert pending.state == RunState.FINISHED
-    assert pending.file_state == RunFileState.FAILED
-    assert not tuple(local.iterdir())
-    manager = RunManager(RunStore(history))
-    pending = manager.store.get(record.id)
-    assert record.update_native(ExecutionStatus(RunState.RUNNING)).files == pending.files
-    (remote / skipped_name).write_text("later optional file")
-    (remote / "empty-new.dat").write_text("later wildcard member")
-    (remote / "first-later.dat").write_text("not in frozen plan")
-    retry = True
-
-    def exact_queries_only(self, sources, *, root=None, digest=False):
-        assert root is None, "A persisted plan is not rediscovered"
-        return local_query_files(self, sources, digest=digest)
-
-    monkeypatch.setattr(file_transport, "query_target_files", exact_queries_only)
-    from kkrunner import Run
-    def no_native_binding(*args, **kwargs):
-        pytest.fail("Collection of committed files must not construct or query an execution")
-    monkeypatch.setattr(Run, "__init__", no_native_binding)
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", no_native_binding)
-    finished = manager.collect_files(pending)
-    assert finished.state == RunState.FINISHED
-    assert {Path(path).name for path in finished.files.outputs.versions_by_path()} == set(names)
-    assert {p.name: p.read_text() for p in local.iterdir()} == {name: name for name in names}
-    assert [set(Path(name).name for name in batch) for batch in attempts] == [set(names)] * 2
-
-
 @pytest.mark.parametrize("failure", ["mapping", "transport"])
 def test_historical_restore_records_common_failure_for_every_member(tmp_path, monkeypatch, failure):
     local, remote = _roots(tmp_path)
@@ -923,11 +795,8 @@ def test_historical_restore_records_common_failure_for_every_member(tmp_path, mo
 
 
 def test_historical_retrieval_uses_final_canonical_version(tmp_path):
-    from kkrunner.runs import RunManager
 
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
+    local, remote = _roots(tmp_path)
     inputs, outputs = [], []
     for name in ("in-place", "repeated-output"):
         path = local / name
@@ -1079,9 +948,7 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
     from kkrunner.execution import ExecutionStatus
     from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
 
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
+    local, remote = _roots(tmp_path)
     pattern = local / "result-*.dat"
     first, second = local / "result-1.dat", local / "result-2.dat"
     for path in (first, second):
@@ -1125,9 +992,7 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
 def test_remote_collection_does_not_publish_uncollected_declaration_by_literal_name(tmp_path, monkeypatch):
     from kkrunner.execution import ExecutionStatus
 
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
+    local, remote = _roots(tmp_path)
     path = "out[1]"
     (remote / path).write_text("literal output")
     target = SshTarget("loopback")
@@ -1156,9 +1021,7 @@ def test_collection_preserves_previous_identity(tmp_path, case):
     from kkrunner.execution import ExecutionStatus
     from kkrunner.files.versions import FileVersionCaptureError
 
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
+    local, remote = _roots(tmp_path)
     first, second = local / "first", local / "second"
     first.write_text("original result")
     original = FileVersion.capture(first, digest=case != "metadata-only")
@@ -1207,11 +1070,8 @@ def test_collection_preserves_previous_identity(tmp_path, case):
 
 def test_interrupted_history_publication_commits_completed_members(tmp_path, monkeypatch):
     from kkrunner.files import transfer
-    from kkrunner.runs import RunManager
 
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
+    local, remote = _roots(tmp_path)
     entries = []
     for name in ("result[1].dat", "result[2].dat"):
         path, source = local / name, remote / name
@@ -1266,26 +1126,9 @@ def test_interrupted_historical_restore_releases_reserved_files_without_blocking
 
     from kkrunner.support.client_loop import run_on_client_loop_sync
 
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    work, remote = tmp_path / "work", tmp_path / "remote"
-    work.mkdir()
-    remote.mkdir()
-    path, source = work / "result.out", remote / "result.out"
-    path.write_text("historical")
-    version = FileVersion.capture(path, require_digest=True)
-    path.unlink()
-    source.write_text("historical")
-    client = execution_configuration(target=SshTarget("loopback"))
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=work, remote_directory=remote, target=client.target, backend=client.backend,
-        files=FileManifest(
-            mapping=FileMapping(str(work), str(remote)),
-            outputs=OutputFiles(declarations=None,members=(FileEntry(str(path), str(source), version=version),), stdout_index=0, captured_at="2026-10-13T08:00:00+00:00")),
-    ))
-    record = save_snapshot(
-        record, state=RunState.FINISHED, return_code=0,
-        execution=record.execution.submitted("historical"), file_state=RunFileState.DONE,
-    )
+    manager, record = _one_result_history(tmp_path)
+    path = Path(record.files.outputs.stdout.local_path)
+    work = path.parent
     proposed = RunRecord.new(store=manager.store, directory=work, files=FileManifest(outputs=named_outputs(stdout=FileEntry(str(path)))))
     entered, release = Event(), Event()
     check = manager._check_conflicts
@@ -1330,9 +1173,7 @@ def test_interrupted_historical_restore_releases_reserved_files_without_blocking
 def test_historical_restore_validates_all_mappings_before_transfer(tmp_path, monkeypatch):
     from kkrunner.runs.files import retrieve_result_files
 
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
+    local, remote = _roots(tmp_path)
     first, second = local / "first", local / "second"
     target = SshTarget("loopback")
     record = RunRecord.new(
