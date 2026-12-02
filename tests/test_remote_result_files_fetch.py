@@ -842,7 +842,8 @@ def test_historical_publication_preserves_completed_members(tmp_path, monkeypatc
             patch.setattr(transfer, "_publish_staged_file", interrupt_second)
         else:
             patch.setattr(manager.store, "_update", fail_history_write)
-        with pytest.raises(KeyboardInterrupt if failure == "transfer" else OSError):
+        with pytest.raises(KeyboardInterrupt if failure == "transfer" else OSError,
+                           match=None if failure == "transfer" else "history is read-only"):
             reader.retrieve_result_files(record)
     current = manager.store.get(record.id)
     if failure == "history":
