@@ -266,36 +266,67 @@ def test_detached_direct_accepts_identity_of_already_exited_child(tmp_path, monk
         run.close()
 
 
-@pytest.mark.parametrize("operation", ["run", "submit"])
-def test_detached_direct_cancel_during_acceptance_preserves_native_outcome(tmp_path, operation):
+@pytest.mark.parametrize("operation, queued", [("run", False), ("submit", False), ("run", True)])
+def test_detached_direct_cancel_during_acceptance_preserves_native_outcome(tmp_path, monkeypatch, operation, queued):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
     if operation == "submit" and sys.platform not in ("linux", "darwin"):
         pytest.skip("Explicit wait requires a verifiable process identity")
+    run = configured_run(execution_configuration(DirectBackend),
+        ExecutionSpec.from_declarations(
+            (sys.executable, "-c", "import time; time.sleep(20)"), directory=tmp_path),
+        detached=True,
+    )
+    entered, release, waiting = Event(), Event(), Event()
+    requests, calls = [], []
+    submit, cancel, wait_for = run._submit_native, run._cancel_native, run._control_lock.wait_for
 
-    async def scenario():
-        run = configured_run(execution_configuration(DirectBackend), 
-            ExecutionSpec.from_declarations(
-                (sys.executable, "-c", "import time; time.sleep(20)"),directory=tmp_path),
-            detached=True,
-        )
-        requests = []
-        try:
-            def accepted(current):
-                requests.append(current.cancel())
+    def delayed_submit(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        return submit(*args, **kwargs)
 
+    def observe_gate(*args, **kwargs):
+        waiting.set()
+        return wait_for(*args, **kwargs)
+
+    def cancel_native(*args, **kwargs):
+        calls.append(True)
+        return cancel(*args, **kwargs)
+
+    if queued:
+        monkeypatch.setattr(run, "_submit_native", delayed_submit)
+        monkeypatch.setattr(run._control_lock, "wait_for", observe_gate)
+    monkeypatch.setattr(run, "_cancel_native", cancel_native)
+
+    def accepted(current):
+        assert current.backend_id is not None
+        requests.append(current.cancel())
+        assert current.state == RunState.CANCELLED
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            future = pool.submit(getattr(run, operation), on_submitted=accepted)
+            cancellation = None
+            try:
+                if queued:
+                    assert entered.wait(5)
+                    cancellation = pool.submit(run.cancel)
+                    assert waiting.wait(5) and not cancellation.done()
+            finally:
+                release.set()
+            result = future.result(timeout=5)
             if operation == "submit":
-                await asyncio.wait_for(asyncio.to_thread(run.submit, on_submitted=accepted), 5)
-                result = await asyncio.wait_for(asyncio.to_thread(run.wait), 5)
-            else:
-                result = await asyncio.wait_for(asyncio.to_thread(run.run, on_submitted=accepted), 5)
-            assert len(requests) == 1
-            reply = requests[0]
-            assert reply.state == RunState.CANCELLED
-            assert run.state == RunState.CANCELLED
-            assert result.return_code == reply.return_code
-        finally:
-            if (sys.platform.startswith("linux") and run.backend_id is not None
-                    and DirectBackend.status([run.backend_id])[0]["state"] == "running"):
-                await asyncio.to_thread(DirectBackend.cancel, run.backend_id)
-            run.close()
-
-    asyncio.run(scenario())
+                result = pool.submit(run.wait).result(timeout=5)
+            reply = cancellation.result(timeout=5) if queued else requests[0]
+        assert len(requests) == len(calls) == 1
+        assert requests[0] in (None, reply)
+        assert reply.state == run.state == RunState.CANCELLED
+        assert result.return_code == reply.return_code
+        assert run._native_scope is None
+    finally:
+        if (sys.platform.startswith("linux") and run.backend_id is not None
+                and DirectBackend.status([run.backend_id])[0]["state"] == "running"):
+            DirectBackend.cancel(run.backend_id)
+        run.close()
