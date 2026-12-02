@@ -259,33 +259,53 @@ def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_p
             configured_run(execution_configuration(backend, target=SshTarget("cluster")), spec)
 
 
-@pytest.mark.parametrize("explicit_first", [False, True])
-def test_overlapping_input_declarations_materialize_and_observe_members_once(tmp_path, monkeypatch, explicit_first):
-    first, second = tmp_path / "part-a.dat", tmp_path / "part-b.dat"
-    for path in (first, second):
-        path.write_text("input")
-    declarations = (FileSpec("part-*.dat", kind="pattern", optional=True),
-                    "part-a*.dat", FileSpec(first, write=True),
-                    "missing-*", FileSpec("missing.dat", optional=True))
-    spec = ExecutionSpec.from_declarations(
-        ("program",), directory=tmp_path,
-        input_files=declarations[::-1] if explicit_first else declarations)
+@pytest.mark.parametrize("mode", ["overlap", "reverse", "named", "missing_named", "missing_optional"])
+def test_input_materialization_keeps_members_and_shared_roles(tmp_path, monkeypatch, mode):
+    from dataclasses import asdict
+
+    first, second = tmp_path / "part-a[1].dat", tmp_path / "part-b.dat"
+    overlap = mode in ("overlap", "reverse")
+    present = overlap or mode == "named"
+    named = mode in ("named", "missing_named")
+    if present:
+        first.write_text("input")
+    if overlap:
+        second.write_text("input")
+    declarations = (FileSpec("part-*.dat", kind="pattern", optional=True), "part-a*.dat",
+                    FileSpec(first, write=True), "missing-*", FileSpec("missing.dat", optional=True))
+    options = dict(input_files=declarations[::-1] if mode == "reverse" else declarations) if overlap else dict(
+        input_file=FileSpec(first, write=True) if named else None,
+        stdin=FileSpec(first, optional=True) if named else None,
+        input_files=(FileSpec(first, optional=not named),))
+    spec = ExecutionSpec.from_declarations(("program",), directory=tmp_path, **options)
     _, session = mapped_file_session(execution_configuration(target=LocalTarget()), spec)
-    calls = []
-    original = os.lstat
+    calls, original = [], os.lstat
 
     def observe(path, *args, **kwargs):
         if os.fspath(path) in (str(first), str(second)):
             calls.append(os.fspath(path))
         return original(path, *args, **kwargs)
 
-    with monkeypatch.context() as patch:
-        patch.setattr(os, "lstat", observe)
-        plan, input_targets, observed = materialize_inputs(session.files)
-    assert tuple(plan) == input_targets and set(plan) == {str(first), str(second)}
-    assert sorted(calls) == sorted(plan) == sorted(observed)
-    assert not plan[str(first)].optional and plan[str(first)].write
-    assert plan[str(second)].optional
+    if overlap:
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "lstat", observe)
+            plan, input_targets, observed = materialize_inputs(session.files)
+        assert tuple(plan) == input_targets and sorted(calls) == sorted(plan) == sorted(observed) == sorted(map(str, (first, second)))
+    request, files = file_session_module.prepare_submission(session.record, spec=spec, sync=False)
+    assert files.input_declarations is None
+    assert request["stdin"] == files.input_path == files.stdin_path == (str(first) if named else None)
+    if present:
+        member = next(entry for entry in files.inputs if entry.local_path == str(first))
+        assert member.write and not member.optional and not member.is_pattern() and member.version is not None
+        if named:
+            assert files.input is files.stdin is member
+        if overlap:
+            assert len(files.inputs) == 2 and next(entry for entry in files.inputs if entry.local_path == str(second)).optional
+    else:
+        assert not files.inputs and files.input is files.stdin is None
+    encoded = asdict(files)
+    assert "input" not in encoded and "stdin" not in encoded
+    assert FileManifest.from_dict(json.loads(json.dumps(encoded, default=str))) == files
 
 
 @pytest.mark.parametrize("role, matched", [
@@ -338,37 +358,6 @@ def test_literal_and_pattern_cleanup_and_discovery_keep_distinct_roles(tmp_path,
             assert found.outputs.first_failed_file is output
             assert found.outputs.availability_state == "failed"
             assert found.outputs.availability_message == output.availability_message
-
-
-@pytest.mark.parametrize("present, named", [(False, False), (False, True), (True, True)])
-def test_shared_named_input_roles_survive_materialization(tmp_path, present, named):
-    from dataclasses import asdict
-    from kkrunner.files import FileManifest
-
-
-    source = tmp_path / "shared[1].dat"
-    if present:
-        source.write_text("input")
-    spec = ExecutionSpec.from_declarations(("unused",),
-        directory=tmp_path, input_file=FileSpec(source, write=True) if named else None, stdin=FileSpec(source, optional=True) if named else None,
-        input_files=(source if named else FileSpec(source, optional=True),),
-    )
-    _, session = mapped_file_session(execution_configuration(target=LocalTarget()), spec)
-    request, files = file_session_module.prepare_submission(session.record, spec=spec, sync=False)
-    assert request["stdin"] == (str(source) if named else None)
-    assert files.input_declarations is None
-    assert files.input_path == files.stdin_path == (str(source) if named else None)
-    if present:
-        member, = files.inputs
-        assert files.input is files.stdin is member
-        assert member.write and not member.optional and not member.is_pattern()
-        assert files.input.version is not None
-    else:
-        assert not files.inputs
-        assert files.input is files.stdin is None
-    encoded = asdict(files)
-    assert "input" not in encoded and "stdin" not in encoded
-    assert FileManifest.from_dict(json.loads(json.dumps(encoded, default=str))) == files
 
 
 def test_cleanup_freezes_inputs_but_protects_current_cache(tmp_path):
