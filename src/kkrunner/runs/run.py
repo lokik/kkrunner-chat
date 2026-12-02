@@ -267,7 +267,7 @@ class Run:
             # errors, but stream closure alone must not hide an existing error.
             if file_error is not None and (
                     error is None or close_error is None
-                    or (record.file_completion_pending and record.file_state.is_finalizing)):
+                    or receipt is not None):
                 error = file_error
 
             if confirmed.file_state == RunFileState.DONE:
@@ -293,26 +293,23 @@ class Run:
             # leave the committed file checkpoint recoverable.
             error = exc
         finally:
-            self._settle(receipt, result=result, error=error, pending=pending)
-
-    def _settle(self, receipt, *, result, error, pending):
-        try:
-            self._release_observation()
-            # Receipt cleanup must not hold file ownership.
-            if receipt is not None:
-                acknowledge_receipts(receipt, result=True)
-        except BaseException as exc:
-            if error is None:
-                error = exc
-        # An operational failure takes precedence over an unavailable result.
-        self.result = result
-        self._exception = pending if error is None else error
-        self._settled = True
-        try:
-            if self.callback is not None:
-                self.callback(result)
-        except Exception:
-            _logger.exception("Completion observer failed")
+            try:
+                self._release_observation()
+                # Receipt cleanup must not hold file ownership.
+                if receipt is not None:
+                    acknowledge_receipts(receipt, result=True)
+            except BaseException as exc:
+                if error is None:
+                    error = exc
+            # An operational failure takes precedence over an unavailable result.
+            self.result = result
+            self._exception = pending if error is None else error
+            self._settled = True
+            try:
+                if self.callback is not None:
+                    self.callback(result)
+            except Exception:
+                _logger.exception("Completion observer failed")
 
     def submit(self, *, validate_inputs=None, on_submitted=None):
         """Launch independently; do not start an observer."""
@@ -387,8 +384,6 @@ class Run:
                 raise SubmissionNotStarted(str(exc)) from exc
             if validate_inputs is not None:
                 validate_inputs(self._record.files)
-                if self.state == RunState.CANCELLED:
-                    raise asyncio.CancelledError("Run was cancelled before submission")
 
             def confirmed():
                 nonlocal accepted
