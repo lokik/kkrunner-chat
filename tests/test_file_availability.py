@@ -550,7 +550,8 @@ def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp
     (tmp_path / "stdout1.log").write_text("unrelated")
     discovered = discover_result_files(files)
     assert discovered.outputs.stdout.availability_state == "available"
-    assert ordinary_outputs(discovered.outputs)[0].availability_state == "available"
+    assert next(entry for entry in ordinary_outputs(discovered.outputs)
+                if entry.local_path == str(output)).availability_state == "available"
     assert discovered.outputs.uncollected[0].availability_state == "pending"
     assert discovered.outputs.caches[0].availability_state == "available"
     (tmp_path / "out1.dat").write_text("appeared after discovery")
