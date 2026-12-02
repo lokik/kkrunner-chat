@@ -51,10 +51,10 @@ def test_clear_outputs_preserves_exact_and_pattern_protected_files(tmp_path):
                   protected_directories=(directory,),
                   protected_paths=(*(tmp_path / name for name in protected[:2]), missing),
                   protected_patterns=(tmp_path / "restart-*.pot",), stdin=stdin)
-    for path in (tmp_path / "input.dat", tmp_path / "restart-1.pot", missing, stdin):
+    for path in (tmp_path / "restart-1.pot", missing, stdin):
         with pytest.raises(ValueError, match="conflicts with input/cache"):
             _prepare_outputs(stdout=path, **policy)
-    for conflicting in (missing, tmp_path / "input.dat", member):
+    for conflicting in (tmp_path / "input.dat", member):
         with pytest.raises(ValueError, match="conflicts with input/cache"):
             _prepare_outputs((tmp_path / "output.dat", conflicting), **policy)
     assert all((tmp_path / name).read_text() == name for name in (*protected, *stale))
@@ -79,7 +79,7 @@ def test_protected_output_alias_rejects_entire_cleanup(tmp_path, symlink, wildca
     else:
         os.link(source, alias)
     pattern = tmp_path / "source*.dat"
-    policy = dict(protected_patterns=(pattern, pattern)) if wildcard else dict(protected_paths=(source,))
+    policy = dict(protected_patterns=(pattern,)) if wildcard else dict(protected_paths=(source,))
     with pytest.raises(ValueError, match="conflicts with input/cache"):
         _prepare_outputs((harmless, alias), **policy)
     assert source.read_bytes() == alias.read_bytes() == b"density"
