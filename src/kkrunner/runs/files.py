@@ -67,7 +67,7 @@ def _historical_files(files, *, include_outputs=True):
         elif entry.kind == "directory" and restore_captured and (
                 unconfirmed or entry.availability_state == "available"
                 and directory_state(path) is FileState.MISSING):
-            directories[path] = None
+            directories[path] = entry
 
     requests = []
     for path, (entry, declared) in paths.items():
@@ -134,9 +134,9 @@ def retrieve_result_files(record, *, reserve):
     updates = {path: {"availability": ("failed", str(error))}
                for path, error in errors.items() if path in result_paths}
 
-    def mark(path, state, message=None, *, version=None):
-        if path in result_paths:
-            updates[path] = {"availability": (state, message)}
+    def mark(members, state, message=None, *, version=None):
+        facts = {"availability": (state, message)}
+        updates.update((member.local_path, facts) for member in members if member.local_path in result_paths)
 
     reservation = FileReservation(
         local=(frozenset(FileReference(path) for path, (remote, _, _) in transfers.items() if remote is None),
@@ -148,13 +148,13 @@ def retrieve_result_files(record, *, reserve):
     with reserve(reservation, owner=record.store):
         try:
             # Restore only recorded literal directories; never walk the target.
-            for path in directories:
+            for path, entry in directories.items():
                 try:
                     ensure_directories((path,), root=mapping.local_root)
                 except (OSError, ValueError) as exc:
-                    mark(path, "failed", str(exc))
+                    mark((entry,), "failed", str(exc))
                 else:
-                    mark(path, "available")
+                    mark((entry,), "available")
             download_result_files(
                 record.execution.target, transfers,
                 source_directory=mapping.remote_root,

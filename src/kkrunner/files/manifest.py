@@ -239,39 +239,36 @@ class OutputFiles:
         settling = pending is not None and self.declarations is not None
         diagnostics = []
 
-        def mapped(entry, role):
-            if entry.local_path is not None:
-                facts = {} if entry.kind in ("pattern", "tree") else updates.get(entry.local_path, {})
-                state, message = entry.availability_state, entry.availability_message
-                if retry_failed and state == "failed":
-                    state, message = "pending", None
-                state, message = facts.get("availability", (state, message))
-                version = entry.version
-                if role == "output" and entry.kind == "file":
-                    if "version" in facts:
-                        version = facts["version"]
-                        if version is not None:
-                            unmatched.discard(entry.local_path)
-                    elif captured_at is not None:
-                        version = None
-                if pending is not None and state == "pending":
-                    state, message = pending
-                if (state, message) != (entry.availability_state, entry.availability_message) or version is not entry.version:
-                    entry = replace(entry, availability_state=state, availability_message=message, version=version)
-            if settling and entry.kind in ("pattern", "tree"):
-                if entry.availability_state == "failed":
-                    diagnostics.append(entry)
-                return None
-            return entry
-
         def mapped_collection(entries, role):
             transformed = []
             changed = False
-            for entry in entries:
-                member = mapped(entry, role)
-                changed |= member is not entry
-                if member is not None:
-                    transformed.append(member)
+            for original in entries:
+                entry = original
+                if entry.local_path is not None:
+                    facts = {} if entry.kind in ("pattern", "tree") else updates.get(entry.local_path, {})
+                    state, message = entry.availability_state, entry.availability_message
+                    if retry_failed and state == "failed":
+                        state, message = "pending", None
+                    state, message = facts.get("availability", (state, message))
+                    version = entry.version
+                    if role == "output" and entry.kind == "file":
+                        if "version" in facts:
+                            version = facts["version"]
+                            if version is not None:
+                                unmatched.discard(entry.local_path)
+                        elif captured_at is not None:
+                            version = None
+                    if pending is not None and state == "pending":
+                        state, message = pending
+                    if (state, message) != (entry.availability_state, entry.availability_message) or version is not entry.version:
+                        entry = replace(entry, availability_state=state, availability_message=message, version=version)
+                if settling and entry.kind in ("pattern", "tree"):
+                    if entry.availability_state == "failed":
+                        diagnostics.append(entry)
+                    entry = None
+                changed |= entry is not original
+                if entry is not None:
+                    transformed.append(entry)
             return tuple(transformed) if changed else entries
 
         entries = mapped_collection(self.entries, "output")

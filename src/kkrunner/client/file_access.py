@@ -86,8 +86,7 @@ def download_result_files(target, transfers, *, source_directory, destination_di
             result = received.get(destination, batch_error)
             version = result if isinstance(result, FileVersion) else None
             state, message = ("available", None) if version is not None else ("failed", result)
-            for member in transfers[destination][2]:
-                mark(member.local_path, state, message, version=version)
+            mark(transfers[destination][2], state, message, version=version)
             if version is None and not best_effort and error is None:
                 error = OSError(result)
     if error is not None:
