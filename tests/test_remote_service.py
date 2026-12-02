@@ -181,18 +181,13 @@ def test_status_distinguishes_launch_and_execution_failure(tmp_path, monkeypatch
 
 @pytest.mark.parametrize("pending", [False, True])
 def test_cancel_after_natural_completion_keeps_backend_outcome(tmp_path, monkeypatch, pending):
-    _, remote_id, _ = _process_handle(tmp_path)
+    handle, _, _ = _process_handle(tmp_path)
+    handle["socket_path"] = str(tmp_path / "retired.sock")
+    remote_id = encode_handle("kkrunner", handle)
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
-    facts = messages.status_reply(RunState.FINISHED, 0)
-    if pending:
-        facts["output_pending"] = True
+    facts = messages.status_reply(RunState.FINISHED, 0, output_pending=pending)
     remote_mailbox.publish_state("a" * 32, facts, remote_id)
     monkeypatch.setattr(process_operations.ProcessIdentity, "is_running", lambda self: True)
-
-    def forbidden(*args):
-        raise AssertionError("Terminal process must not receive cancellation")
-
-    monkeypatch.setattr(process_operations.socket, "socket", forbidden)
     assert process_operations.SupervisedBackend.cancel(remote_id) == facts
 
 

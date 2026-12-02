@@ -140,7 +140,7 @@ def test_cancel_reads_complete_ack_and_reobserves_status(tmp_path, monkeypatch, 
 
     async def check():
         path = str(tmp_path / "socket")
-        statuses = iter([{"state": "running"}, {"state": final_state}])
+        statuses = iter([{"state": final_state}])
         monkeypatch.setattr(backend, "decode_supervised_handle", lambda *args, **kwargs: {"socket_path": path})
         monkeypatch.setattr(backend, "_status", lambda handle, remote_id: next(statuses))
         closed = asyncio.Event()
@@ -283,7 +283,7 @@ def test_supervisor_pumps_native_binary_channels(tmp_path, monkeypatch, merged, 
     assert reported[0]["state"] == "finished"
 
 
-@pytest.mark.parametrize("action", ["run", "interrupt", "cancel"])
+@pytest.mark.parametrize("action", ["run", "interrupt", "cancel", "cancel_corrupt"])
 def test_supervisor_is_recoverable_and_cancellable_before_spawn(tmp_path, monkeypatch, _spec, action):
     from kkrunner.backends.implementations.supervised.mailbox import read_receipt
 
@@ -300,7 +300,7 @@ def test_supervisor_is_recoverable_and_cancellable_before_spawn(tmp_path, monkey
         monkeypatch.setattr(remote_process_worker, "start_piped_process", wait_before_spawn)
         _mock_terminal_publication(monkeypatch, lambda *args: observed.append(args))
         rd, wr = submission_pair()
-        program = "import time; time.sleep(20)" if action == "cancel" else "pass"
+        program = "import time; time.sleep(20)" if action.startswith("cancel") else "pass"
         spec = _spec(tmp_path, wr, detached=True, argv=[sys.executable, "-c", program])
         task = asyncio.create_task(remote_process_worker._run(spec))
         try:
@@ -314,12 +314,16 @@ def test_supervisor_is_recoverable_and_cancellable_before_spawn(tmp_path, monkey
                     await asyncio.wait_for(task, 2)
                 assert observed == []
             else:
-                if action == "cancel":
+                if action.startswith("cancel"):
                     from kkrunner.backends import SupervisedBackend
-                    status = await asyncio.wait_for(asyncio.to_thread(
-                        SupervisedBackend.cancel, _remote_id(spec),
-                    ), 2)
-                    assert status["state"] == "queued"
+                    remote_id = _remote_id(spec)
+                    if action == "cancel_corrupt":
+                        mailbox._path(spec["receipt_id"]).write_text("{")
+                        with pytest.raises(OSError, match="Invalid supervisor state"):
+                            await asyncio.wait_for(asyncio.to_thread(SupervisedBackend.cancel, remote_id), 2)
+                    else:
+                        status = await asyncio.wait_for(asyncio.to_thread(SupervisedBackend.cancel, remote_id), 2)
+                        assert status["state"] == "queued"
                 release.set()
                 code = await asyncio.wait_for(task, 5)
                 assert (code == 0) == (action == "run")
@@ -327,7 +331,7 @@ def test_supervisor_is_recoverable_and_cancellable_before_spawn(tmp_path, monkey
                     reply = _read_submission(pipe)
                 assert reply["state"] == "running"
                 assert reply["remote_id"] == _remote_id(spec)
-                assert observed[0][1]["state"] == ("cancelled" if action == "cancel" else "finished")
+                assert observed[0][1]["state"] == ("finished" if action == "run" else "cancelled")
             assert not Path(_socket_path(spec)).exists()
         finally:
             if not task.done():
@@ -444,7 +448,7 @@ def test_supervisor_resumes_named_cursors_but_not_unrecorded_bytes(tmp_path, own
     from tests._helpers import read_frames as receive
 
     async def check(path):
-        streams = SupervisorStreams({"out": str(tmp_path / "out"), "err": None})
+        streams = SupervisorStreams({"out": str(tmp_path / "out"), "err": None}, can_cancel=lambda: True)
         client, supervisor = socket.socketpair()
         with client, supervisor:
             await streams.start(path)
@@ -662,7 +666,8 @@ def test_exited_process_with_open_output_pipe_reports_native_exit_and_pending_ou
             "from pathlib import Path; import time; "
             "deadline = time.monotonic() + 8\n"
             "while not Path('release').exists() and time.monotonic() < deadline: "
-            "time.sleep(.01)"
+            "time.sleep(.01)\n"
+            "Path('descendant-finished').touch()"
         )
         rd, wr = submission_pair()
         spec = _spec(tmp_path, wr, detached=True, argv=[
@@ -689,9 +694,10 @@ def test_exited_process_with_open_output_pipe_reports_native_exit_and_pending_ou
             assert facts["failure_phase"] == expected_phase
             assert facts["output_pending"] is True
             assert not task.done()
-            assert mailbox.read_receipt(spec["receipt_id"])["status"]["output_pending"] is True
+            assert await asyncio.wait_for(asyncio.to_thread(SupervisedBackend.cancel, remote_id), 2) == facts
             release.touch()
             assert await asyncio.wait_for(task, 5) == exit_code
+            assert (tmp_path / "descendant-finished").exists()
             receipt = SupervisedBackend.status([remote_id])[0]
             assert receipt == {key: value for key, value in facts.items() if key != "output_pending"}
         finally:

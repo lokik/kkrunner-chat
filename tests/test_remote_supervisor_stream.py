@@ -49,7 +49,7 @@ async def collect_socket(path, offsets, stdout, stderr, *, paths, connection=Non
 def _streams(stdout=None, stderr=None):
     return SupervisorStreams(select_stream_paths(
         {"out": stdout, "err": stderr}, include_unnamed=True,
-    ))
+    ), can_cancel=lambda: True)
 
 
 @pytest.fixture
