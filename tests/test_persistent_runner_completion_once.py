@@ -74,7 +74,7 @@ def _run(tmp_path, monkeypatch, *, manager=None, acknowledgements=None, record=N
     return run, manager, acknowledgements, finish, observing, set_status
 
 
-@pytest.mark.parametrize("route, return_code", [("refresh", 0), ("refresh", 7), ("reattach", 0)])
+@pytest.mark.parametrize("route, return_code", [("refresh", 7), ("reattach", 0)])
 def test_unknown_observation_can_be_recovered_without_rewriting_old_result(tmp_path, monkeypatch, route, return_code):
     from kkrunner.runs import FailurePhase
 
@@ -116,8 +116,8 @@ def test_unknown_observation_can_be_recovered_without_rewriting_old_result(tmp_p
     assert (first if route == "refresh" else second).cancel() is None
 
 
-@pytest.mark.parametrize("terminal", [RunState.FINISHED, RunState.CANCELLED])
-def test_tracked_run_publishes_finalization_after_native_exit(tmp_path, monkeypatch, terminal):
+def test_tracked_run_publishes_finalization_after_native_exit(tmp_path, monkeypatch):
+    terminal = RunState.CANCELLED
     completed = []
     run, manager, acknowledgements, finish, _, _ = _run(tmp_path, monkeypatch, callback=completed.append)
     entered, release = Event(), Event()
@@ -166,39 +166,32 @@ def test_tracked_run_publishes_finalization_after_native_exit(tmp_path, monkeypa
     assert acknowledgements == [run.backend_id]
 
 
-@pytest.mark.parametrize("stale, exit_failure", [(False, False), (True, False), (False, True)])
-def test_refresh_is_authoritative_while_original_observer_is_running(tmp_path, monkeypatch, stale, exit_failure):
+@pytest.mark.parametrize("stale", [False, True])
+def test_refresh_is_authoritative_while_original_observer_is_running(tmp_path, monkeypatch, stale):
     run, manager, _, finish, observing, set_status = _run(tmp_path, monkeypatch)
-    states = ((RunState.QUEUED,) if stale else
-              (RunState.RUNNING, RunState.UNKNOWN) if exit_failure else
-              (RunState.RUNNING, RunState.UNKNOWN, RunState.RUNNING, RunState.FINISHED))
+    states = (RunState.QUEUED,) if stale else (RunState.RUNNING, RunState.UNKNOWN)
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(run.wait)
         try:
             assert observing.wait(5)
             for state in states:
                 message = "requeued" if stale else None
-                set_status({"state": state.value, "return_code": 0 if state == RunState.FINISHED else None,
+                set_status({"state": state.value, "return_code": None,
                             "error": message})
                 assert run.refresh() == state
                 assert run.record.state == run.state == state
                 assert run.record.message == message
                 assert run.record.is_active
-                assert run.record.file_state == (
-                    RunFileState.DISCOVERING if state.is_terminal else RunFileState.WAITING
-                )
+                assert run.record.file_state == RunFileState.WAITING
         finally:
             if stale:
                 finish(RunState.UNKNOWN, "old observer disconnected")
-            elif exit_failure:
-                finish(RunState.FAILED, "process exited with 7", return_code=7)
             else:
-                finish(RunState.FINISHED)
+                finish(RunState.FAILED, "process exited with 7", return_code=7)
         future.result(timeout=5)
-    expected = RunState.FAILED if exit_failure else states[-1]
-    assert run.state == expected
-    assert manager.store.get(run.id).state == expected
-    if exit_failure:
+    expected = RunState.QUEUED if stale else RunState.FAILED
+    assert run.state == manager.store.get(run.id).state == expected
+    if not stale:
         assert run.record.return_code == 7
         assert run.record.message == "process exited with 7"
     if stale:

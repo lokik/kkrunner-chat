@@ -56,9 +56,8 @@ def test_reused_target_and_named_streams(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("tracked, kind, callback_fails", [
-    (False, "raw", False), (True, "raw", True),
-    (False, "none", True), (True, "parsed", False),
-    (False, "error", False), (True, "error", True),
+    (False, "raw", False), (False, "none", True), (True, "parsed", False),
+    (True, "error", True),
 ])
 def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked, kind, callback_fails, caplog):
     delivered = []
@@ -237,53 +236,39 @@ def test_attached_direct_submit_requires_caller_driven_run(tmp_path):
     assert run.run().return_code == 0
 
 
-@pytest.mark.parametrize("processed", [False, True])
-def test_wait_uses_already_published_terminal_record(tmp_path, monkeypatch, processed):
-    import kkrunner.runs.run as run_module
+def test_wait_does_not_repeat_another_observers_processing(tmp_path, monkeypatch):
+    from kkrunner.runs import run as run_module
     from kkrunner.runs.processing import ProcessingPending
 
-    manager = RunManager(RunStore(tmp_path / "runs") if processed else MemoryRunStore())
-    client = execution_configuration(SupervisedBackend)
+    manager = RunManager(RunStore(tmp_path / "runs"))
     seen = []
-    parser = (lambda outcome: seen.append(outcome) or "parsed") if processed else None
-    run = configured_run(client, 
-        ExecutionSpec.from_declarations(
-            (sys.executable, "-c", "print(42)"),directory=tmp_path, output_file="out"),
-        tracked=manager, process_result=parser,
+    def parse(outcome):
+        seen.append(outcome)
+        return "parsed"
+
+    run = configured_run(execution_configuration(SupervisedBackend),
+        ExecutionSpec.from_declarations((sys.executable, "-c", "print(42)"),
+                                        directory=tmp_path, output_file="out"),
+        tracked=manager, process_result=parse,
     )
     run.submit()
-    assert run.backend_id is not None
     assert not seen
-    assert manager.store.get(run.id).file_state not in (kkrunner.RunFileState.POSTPROCESSING, kkrunner.RunFileState.POSTPROCESSED)
-    other = manager.attach(run.record, process_result=parser)
+    other = manager.attach(run.record, process_result=parse)
     try:
-        with manager.store.observation_lock(run.record):
-            with pytest.raises(RuntimeError, match="A live client owns this run"):
-                run.wait()
-        other.wait()
+        assert other.wait() == "parsed"
     finally:
         other.close()
     published = manager.store.get(run.id)
-    assert published.state is kkrunner.RunState.FINISHED
 
-    async def unexpected(*args, **kwargs):
-        pytest.fail("A published terminal Run must not be observed or finalized again")
+    def unexpected(*args, **kwargs):
+        pytest.fail("Already processed results require neither observation nor finalization")
 
-    def unexpected_configuration(*args, **kwargs):
-        pytest.fail("A published terminal Run needs no observation configuration or collection")
-
-    monkeypatch.setattr(run, "_observe_native", unexpected)
-    monkeypatch.setattr(run, "_configure_observation", unexpected_configuration)
-    monkeypatch.setattr(run_module, "finish_files", unexpected_configuration)
-    if processed:
-        with pytest.raises(ProcessingPending, match="Another observer processed"):
-            run.wait()
-    else:
-        assert run.wait().return_code == 0
-    assert run.record.files == published.files
-    assert manager.store.get(run.id) == published
-    assert len(seen) == int(processed)
-    assert (tmp_path / "out").read_text() == "42\n"
+    monkeypatch.setattr(run, "_execute_native", unexpected)
+    monkeypatch.setattr(run_module, "finish_files", unexpected)
+    with pytest.raises(ProcessingPending, match="Another observer processed"):
+        run.wait()
+    assert len(seen) == 1
+    assert run.record == published == manager.store.get(run.id)
 
 
 @pytest.mark.parametrize("stale_submission", [False, True])

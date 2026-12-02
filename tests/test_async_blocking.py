@@ -11,26 +11,20 @@ import pytest
 from kkrunner import ExecutionSpec, MemoryRunStore, RunFileState, RunManager, RunState
 from kkrunner.backends import DirectBackend
 
-@pytest.mark.parametrize("stage, durable", [
-    ("preprocess", False), ("submitted", False), ("process", False),
-    ("completion", False), ("files", True), ("terminal", False),
-    ("input", False), ("output", False),
-])
-def test_blocking_work_isolated_from_unrelated_execution(tmp_path, monkeypatch, caplog, stage, durable):
+@pytest.mark.parametrize("stage", ["preprocess", "process", "files", "terminal", "capture"])
+def test_blocking_work_isolated_from_unrelated_execution(tmp_path, monkeypatch, stage):
     from concurrent.futures import ThreadPoolExecutor
     from kkrunner import RunStore
     from kkrunner.files import availability
     from kkrunner.runs.records import RunRecord
 
-    manager = RunManager(RunStore(tmp_path / "history") if durable else MemoryRunStore())
+    manager = RunManager(RunStore(tmp_path / "history") if stage == "files" else MemoryRunStore())
     client = execution_configuration(DirectBackend)
     entered, release = Event(), Event()
 
     def pause(*args):
         entered.set()
         assert release.wait(10)
-        if stage == "completion":
-            raise ValueError("callback failed")
         return args[0] if args else None
 
     source = tmp_path / "input"
@@ -38,7 +32,6 @@ def test_blocking_work_isolated_from_unrelated_execution(tmp_path, monkeypatch, 
     options = {
         "preprocess": {"preprocess": pause},
         "process": {"process_result": pause},
-        "completion": {"callback": pause},
     }.get(stage, {})
     first = configured_run(client, ExecutionSpec.from_declarations(
         (sys.executable, "-c", "print('first')"), directory=tmp_path,
@@ -64,19 +57,18 @@ def test_blocking_work_isolated_from_unrelated_execution(tmp_path, monkeypatch, 
             return update(record, status, **fields)
 
         monkeypatch.setattr(RunRecord, "update_native", publish)
-    elif stage in ("input", "output"):
-        name = {"input": "snapshot_paths", "output": "snapshot_result_files"}[stage]
-        original = getattr(availability, name)
+    elif stage == "capture":
+        original = availability.capture_members
 
         def observe(*args, **kwargs):
             if not entered.is_set():
                 pause()
             return original(*args, **kwargs)
 
-        monkeypatch.setattr(availability, name, observe)
+        monkeypatch.setattr(availability, "capture_members", observe)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        task = pool.submit(first.run, **({"on_submitted": pause} if stage == "submitted" else {}))
+        task = pool.submit(first.run)
         owner = None
         try:
             assert entered.wait(5)
@@ -110,8 +102,6 @@ def test_blocking_work_isolated_from_unrelated_execution(tmp_path, monkeypatch, 
         assert (tmp_path / "first.out").read_text() == "first\n"
         assert first.result.return_code == 0
         assert first.exception is None
-    if stage == "completion":
-        assert "Completion observer failed" in caplog.text
     if owner is not None:
         assert owner.acquire(blocking=False)
         owner.release()

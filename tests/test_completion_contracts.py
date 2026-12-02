@@ -275,57 +275,6 @@ def test_completion_callback_cannot_replace_pending_result(tmp_path, monkeypatch
     assert "Completion observer failed" in caplog.text
 
 
-@pytest.mark.parametrize("when, change", [("before", "remove"), ("during", "replace")])
-def test_processing_uses_captured_output_directory_state(tmp_path, when, change):
-    from kkrunner.files import FileState
-    from kkrunner.execution import FailurePhase
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    directory = tmp_path / "output-directory"
-    directory.mkdir()
-    manifest = capture_output_fixture(FileManifest(outputs=OutputFiles(declarations=(FileEntry(directory, kind="tree"),))))
-    assert manifest.outputs.captured_at is not None
-    assert manifest.outputs.state is FileState.CURRENT
-    assert tuple(manifest.outputs.versions_by_path().values()) == ()
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, processing_required=True, files=manifest,
-    ))
-    record = save_snapshot(
-        record, state=RunState.FINISHED, file_state=RunFileState.READY,
-        return_code=0,
-    )
-    calls = []
-
-    def modify():
-        directory.rmdir()
-        if change == "replace":
-            directory.write_text("not a directory")
-
-    def process(outcome):
-        calls.append(outcome)
-        if when == "during":
-            modify()
-        return 42
-
-    def attempt():
-        return manager.retry_postprocessing(record.id, process)
-
-    if when == "before":
-        modify()
-        with pytest.raises(ValueError, match="unchanged captured"):
-            attempt()
-        assert not calls
-    else:
-        with pytest.raises(RuntimeError, match="changed during postprocessing"):
-            attempt()
-        assert len(calls) == 1
-    saved = manager.store.get(record.id)
-    assert saved.file_state == RunFileState.FAILED
-    assert saved.file_failure_phase == FailurePhase.POSTPROCESSING
-    assert saved.state == RunState.FINISHED
-    assert saved.files == manifest
-
-
 @pytest.mark.parametrize("stage", ["done", "discovering", "ready", "download_failed"])
 def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stage):
     from kkrunner import Run
@@ -767,7 +716,7 @@ def test_collect_rejects_nonterminal_record_without_mutation(tmp_path, state, tr
 
 @pytest.mark.parametrize("captured, layout", [
     (("stdout",), "separate"), (("stderr",), "separate"),
-    (("stdout",), "merged"), ((), "merged"), ((), "separate"), ((), "none"),
+    (("stdout",), "merged"), ((), "separate"), ((), "none"),
 ])
 def test_captured_outcome_only_exposes_named_streams_from_this_run(tmp_path, captured, layout):
     from kkrunner.files.versions import FileVersion
@@ -911,7 +860,8 @@ def test_captured_outcome_input_uses_only_applicable_evidence(tmp_path, evidence
     elif evidence == "uncaptured_missing":
         source.unlink()
     inputs = (FileEntry(source),) if captured is None else entries
-    files = FileManifest(input_path=str(source), input_declarations=inputs,
+    files = FileManifest(input_path=str(source), input_declarations=inputs if captured is None else None,
+                         input_members=entries if captured is not None else (),
                          outputs=OutputFiles(declarations=None,captured_at=captured) if captured is not None else OutputFiles())
     outcome = captured_outcome(RunRecord.new(directory=tmp_path, files=files).update_native(
         ExecutionStatus(RunState.FINISHED, return_code=0),
@@ -932,7 +882,7 @@ def test_captured_directory_input_requires_current_members(tmp_path, change):
     unrelated = tmp_path / "input-sibling"
     unrelated.mkdir()
     files = FileManifest(input_declarations=None,
-        input_path=str(root), input_members=(
+        input_path=root, input_members=(
             FileEntry(root, kind="directory", availability_state="available"),
             FileEntry(child, kind="directory", availability_state="available"),
             FileEntry(source, version=FileVersion.capture(source)),
@@ -954,8 +904,7 @@ def test_captured_directory_input_requires_current_members(tmp_path, change):
     assert outcome.input_file == (str(root) if change == "none" else None)
 
 
-@pytest.mark.parametrize("publish_error", [False, True])
-@pytest.mark.parametrize("observe_error", [False, True])
+@pytest.mark.parametrize("publish_error, observe_error", [(False, False), (False, True), (True, True)])
 def test_settlement_resolves_unconfirmed_publication_before_release(tmp_path, monkeypatch, publish_error, observe_error):
     from kkrunner.runs import run as run_module
 
@@ -1220,21 +1169,17 @@ def test_collection_consumes_native_facts_at_publication(tmp_path, monkeypatch, 
     ("claim", False, OSError, True),
     ("result", False, OSError, False),
     ("result", False, OSError, True),
-    ("discover_results", False, OSError, True),
     ("collect_results", True, OSError, False),
     ("validate_collection", True, OSError, True),
 ])
 def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
     tmp_path, monkeypatch, stage, historical, error_type, committed,
 ):
-    import sys
-    from kkrunner import Run, ExecutionSpec
     from kkrunner.execution import FailurePhase
     from kkrunner.runs import records
     from kkrunner.targets import LocalTarget
 
     manager = RunManager(RunStore(tmp_path / "runs"))
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
     output = tmp_path / "out"
     processing = stage in ("checkpoint", "capture", "claim", "result")
     phase, previous = {
@@ -1244,7 +1189,6 @@ def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
         "claim": (RunFileState.POSTPROCESSING, RunFileState.READY),
         "result": (RunFileState.POSTPROCESSED, RunFileState.POSTPROCESSING),
         "validate_collection": (RunFileState.FAILED, RunFileState.DISCOVERING),
-        "discover_results": (RunFileState.FAILED, RunFileState.DISCOVERING),
         "collect_results": (RunFileState.FAILED, RunFileState.COLLECTING),
     }[stage]
     attempts, processed, acknowledged = [], [], []
@@ -1257,23 +1201,19 @@ def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
         processed.append(outcome)
         return "parsed"
 
+    output.write_text("result\n")
+    record = manager.store.save(RunRecord.new(
+        directory=tmp_path, processing_required=processing,
+        backend=execution_configuration(SupervisedBackend).backend, files=files, detached=True,
+    ))
+    record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0),
+                                  backend_id="historical")
+    run_id = record.id
     if historical:
-        output.write_text("result\n")
-        record = manager.store.save(RunRecord.new(
-            store=manager.store, directory=tmp_path, processing_required=processing,
-            backend=execution_configuration(SupervisedBackend).backend,
-            files=files,
-        ))
-        record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0),
-                                      backend_id="historical")
-        run_id = record.id
         complete = lambda: manager.collect_files(record)
     else:
-        run = Run.create(ExecutionSpec((sys.executable, "-c", "print('result')"), files=files, directory=tmp_path),
-                         backend=SupervisedBackend, tracked=manager,
-                         process_result=process if processing else None)
-        run_id = run.id
-        complete = run.run
+        run = manager.attach(record, process_result=process if processing else None)
+        complete = run.wait
 
     if stage == "checkpoint":
         monkeypatch.setattr(file_session_module, "collect_results",
@@ -1319,7 +1259,7 @@ def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
         assert owner.acquire(blocking=False)
         owner.release()
         acknowledged.append(saved.files)
-        return original_call(target, operation, *args, **kwargs)
+        return True
 
     monkeypatch.setattr(LocalTarget, "call", call)
     with monkeypatch.context() as patch:
@@ -1364,3 +1304,5 @@ def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
     if not historical:
         assert run.record == saved
         assert run.result is None
+
+

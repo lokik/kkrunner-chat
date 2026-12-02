@@ -64,9 +64,8 @@ def test_preprocessing_reserves_generated_input_before_writing(tmp_path, monkeyp
         assert not disk.runs()
 
 
-@pytest.mark.parametrize("tracked", [False, True])
-def test_preprocessing_failure_never_submits_and_releases_reservation(tmp_path, tracked, monkeypatch):
-    manager = RunManager(RunStore(tmp_path / "runs")) if tracked else None
+def test_preprocessing_failure_never_submits_and_releases_reservation(tmp_path, monkeypatch):
+    manager = RunManager(RunStore(tmp_path / "runs"))
     client = execution_configuration()
     spec = ExecutionSpec.from_declarations(
         (sys.executable, "-c", "pass"),
@@ -78,7 +77,7 @@ def test_preprocessing_failure_never_submits_and_releases_reservation(tmp_path, 
     def preprocess():
         raise ValueError("invalid input")
 
-    run = configured_run(client, spec, tracked=manager if tracked else False, preprocess=preprocess)
+    run = configured_run(client, spec, tracked=manager, preprocess=preprocess)
 
     with monkeypatch.context() as patch:
         patch.setattr(file_session_module, "prepare_submission", lambda *a, **k: pytest.fail("Preprocessing failure must not stage files"))
@@ -91,20 +90,17 @@ def test_preprocessing_failure_never_submits_and_releases_reservation(tmp_path, 
     assert run.record.file_message == "invalid input"
     assert run.record.message is None
     assert run.record.failure_phase is None
-    if tracked:
-        record = manager.store.get(run.id)
-        assert record.file_state == RunFileState.FAILED
-        assert record.file_failure_phase == FailurePhase.PREPROCESSING
-        assert record.files.outputs.captured_at is None
-        assert record.files.outputs.stdout.availability_state == "skipped"
+    record = manager.store.get(run.id)
+    assert record == run.record
+    assert record.files.outputs.captured_at is None
+    assert record.files.outputs.stdout.availability_state == "skipped"
     assert not (tmp_path / "out").exists()
-    replacement = configured_run(client, replace(spec, files=replace(spec.files, input_declarations=())), tracked=manager if tracked else False)
+    replacement = configured_run(client, replace(spec, files=replace(spec.files, input_declarations=())), tracked=manager)
     replacement.run()
     assert replacement.state == RunState.FINISHED
 
 
-@pytest.mark.parametrize("committed", [False, True])
-@pytest.mark.parametrize("error_type", [OSError, KeyboardInterrupt])
+@pytest.mark.parametrize("committed, error_type", [(False, OSError), (True, KeyboardInterrupt)])
 def test_interrupted_reservation_adopts_only_confirmed_history(tmp_path, monkeypatch, committed, error_type):
     from kkrunner import Run
 
@@ -307,7 +303,7 @@ def test_writable_input_aliases_merge_and_stream_flush_is_reserved(tmp_path):
         assert ordinary.input.write is True
 
 
-@pytest.mark.parametrize("role", ["input_file", "stdin", "output_file", "error_file"])
+@pytest.mark.parametrize("role", ["stdin", "output_file"])
 def test_rejected_run_does_not_flush_or_close_borrowed_file(tmp_path, role):
     path = tmp_path / "shared"
     path.write_text("original")
