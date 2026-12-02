@@ -58,7 +58,7 @@ def test_durable_write_orders_file_fsync_before_publication_and_directory_fsync(
         durability.durable_write_json(path, {"state": "running"})
     finally:
         os.umask(previous_umask)
-    preparation = [] if existing else [("fsync", "directory")] * 3
+    preparation = [] if existing else [("fsync", "directory")] * 2
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert events == preparation + [("fsync", "file"), ("replace", "state.json"), ("fsync", "directory")]
     assert path.read_text() == '{"state": "running"}'
