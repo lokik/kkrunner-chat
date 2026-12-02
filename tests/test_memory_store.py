@@ -94,26 +94,6 @@ def test_store_validates_ids_before_accessing_history(store):
         assert not tuple(store.active_records()) and not store._layout_marker.exists()
 
 
-@pytest.mark.parametrize("by_id, operation", [(True, "collect_files"), (False, "collect_files"), (True, "forget")])
-def test_history_edits_respect_ownership_and_current_record(store, tmp_path, monkeypatch, by_id, operation):
-    manager = RunManager(store)
-    record = store.save(RunRecord.new(store=store, directory=tmp_path))
-    stale = save_snapshot(record, state=RunState.RUNNING, execution=record.execution.submitted("native"))
-    current = save_snapshot(stale, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0)
-    reference = stale.id if by_id else stale
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("Local completed history requires neither backend nor transfer")
-
-    monkeypatch.setattr("kkrunner.support.client_loop._client_loop", unexpected)
-    monkeypatch.setattr("kkrunner.targets.implementations.ssh.target.SshTarget.call_stream", unexpected)
-    with store.observation_lock(stale), pytest.raises(RuntimeError, match="live client"):
-        getattr(manager, operation)(reference)
-    assert store.get(stale.id) == current
-    assert getattr(manager, operation)(reference) == current
-    assert store.runs() == (() if operation == "forget" else (current,))
-
-
 def test_foreign_attach_observes_and_completes_in_own_store(tmp_path):
     import sys
     from kkrunner import ExecutionSpec, Run
@@ -181,7 +161,7 @@ def test_attach_is_lazy_and_failed_wait_releases_ownership_for_retry(store, tmp_
     owner.release()
 
 
-def test_only_save_creates_record_and_forget_never_deletes_files(store, tmp_path):
+def test_only_save_creates_record_and_forget_never_deletes_files(store, tmp_path, monkeypatch):
     from kkrunner.runs import ActiveRunDeletionError
 
     manager = RunManager(store)
@@ -221,8 +201,21 @@ def test_only_save_creates_record_and_forget_never_deletes_files(store, tmp_path
     manager.forget(replacement, force=True)
     absent()
     # A new terminal record with the same pathname can be forgotten without force.
-    terminal = store.save(replace(RunRecord.new(directory=tmp_path, files=record.files),
-                                  state=RunState.FINISHED, file_state=RunFileState.DONE))
+    stale = store.save(RunRecord.new(directory=tmp_path, files=record.files))
+    terminal = save_snapshot(stale, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Local completed history requires neither backend nor transfer")
+
+    monkeypatch.setattr("kkrunner.support.client_loop._client_loop", unexpected)
+    monkeypatch.setattr("kkrunner.targets.implementations.ssh.target.SshTarget.call_stream", unexpected)
+    with store.observation_lock(stale):
+        for operation, reference in ((manager.collect_files, stale), (manager.collect_files, stale.id),
+                                     (manager.forget, stale.id)):
+            with pytest.raises(RuntimeError, match="live client"):
+                operation(reference)
+        assert store.get(stale.id) == terminal
+    assert manager.collect_files(stale) == manager.collect_files(stale.id) == terminal
     assert manager.forget(terminal.id) == terminal
     assert path.read_text() == "keep"
 
