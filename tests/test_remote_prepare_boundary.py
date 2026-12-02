@@ -21,7 +21,7 @@ from kkrunner.runs.run import Run
 
 @pytest.mark.parametrize("method, tracked, mode, root", [
     ("submit", False, "cancel", "~"), ("run", True, "cancel", "~"),
-    ("submit", True, "reject", None),
+    ("run", False, "unstarted", "~"), ("submit", True, "reject", None),
     ("submit", True, "reject", "/remote"),
 ])
 def test_remote_mapping_does_not_commit_rejected_or_cancelled_submission(tmp_path, monkeypatch, method, tracked, mode, root):
@@ -30,7 +30,7 @@ def test_remote_mapping_does_not_commit_rejected_or_cancelled_submission(tmp_pat
 
     manager = RunManager(RunStore(tmp_path / "runs")) if tracked else False
     spec = ExecutionSpec.from_declarations(("ignored",), directory=tmp_path, output_file="out",
-        mapping=FileMapping(tmp_path, root))
+        mapping=FileMapping(tmp_path, root, shared_filesystem=mode == "unstarted"))
     target = SshTarget("cluster")
     calls = []
 
@@ -58,10 +58,15 @@ def test_remote_mapping_does_not_commit_rejected_or_cancelled_submission(tmp_pat
         return "/remote"
 
     if mode != "reject":
-        monkeypatch.setattr(SshTarget, "resolve_path", resolve)
+        monkeypatch.setattr(SshTarget, "resolve_path", unexpected if mode == "unstarted" else resolve)
         monkeypatch.setattr(SshTarget, "call", unexpected)
     monkeypatch.setattr(file_session_module, "prepare_submission", unexpected)
     monkeypatch.setattr(run, "_submit_native", unexpected)
+    if mode == "unstarted":
+        assert run.record.files.mapping is None
+        run.cancel()
+        cancelled = run.record
+        assert cancelled.finished_at is not None
     with pytest.raises(DuplicateSubmissionError if mode == "reject" else asyncio.CancelledError):
         getattr(run, method)()
     assert run.state is (RunState.NEW if mode == "reject" else RunState.CANCELLED)
@@ -73,6 +78,8 @@ def test_remote_mapping_does_not_commit_rejected_or_cancelled_submission(tmp_pat
     assert run.record.files.outputs.stdout.availability_state == "skipped"
     if not mapped:
         assert run.record.files.mapping is None
+    if mode == "unstarted":
+        assert run.record is cancelled
     if tracked:
         assert manager.store.runs() == ((reserved,) if reserved else ())
         if reserved:

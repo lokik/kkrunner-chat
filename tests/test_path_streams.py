@@ -1,8 +1,6 @@
 from tests._helpers import wait_until
 """Path-valued specs work without application-owned pre-opened handles."""
 
-from tests._helpers import capture_stream
-
 from tests._helpers import execution_configuration, configured_run
 
 import sys
@@ -180,62 +178,3 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
         assert cursors == [(0, 0), (0, None)]
         assert run.spec is None
         assert "live-after\n" in "".join(text for text, kind in received if kind == "err")
-
-
-def test_detached_direct_restarts_failed_file_reader(tmp_path, monkeypatch):
-    import asyncio
-    import io
-    from kkrunner.support import growing_file_tail
-
-    async def check():
-        failed = asyncio.Event()
-        received = asyncio.Event()
-        original = growing_file_tail.read_output_chunks
-        path = tmp_path / "out"
-        release = tmp_path / "release"
-
-        def read(*args, **kwargs):
-            if not failed.is_set():
-                failed.set()
-                raise PermissionError("cannot read output")
-            return original(*args, **kwargs)
-
-        class Sink(io.BytesIO):
-            def write(self, data):
-                count = super().write(data)
-                received.set()
-                return count
-
-        monkeypatch.setattr(growing_file_tail, "read_output_chunks", read)
-        control = asyncio.StreamReader()
-        out = Sink()
-        task = asyncio.create_task(capture_stream(DirectBackend.stream,
-            {
-                "directory": str(tmp_path),
-                "argv": [sys.executable, "-c",
-                         "from pathlib import Path; import time; print('first', flush=True); "
-                         "exec('while not Path(\\\"release\\\").exists(): time.sleep(.01)'); print('last')"],
-                "detached": True,
-                "output_file": str(path),
-            },
-            stdout=out, stderr=io.BytesIO(), control=control,
-        ))
-        try:
-            await asyncio.wait_for(failed.wait(), 3)
-            assert not task.done()
-            control.feed_data(b"unfollow\nfollow\n")
-            await asyncio.wait_for(received.wait(), 3)
-            assert out.getvalue() == b"first\n"
-            release.touch()
-            facts = await asyncio.wait_for(task, 5)
-            assert facts["state"] == "finished"
-            assert facts["return_code"] == 0
-            assert facts["output_drained"] is True
-            assert facts["output_error"] == "cannot read output"
-            assert out.getvalue() == path.read_bytes() == b"first\nlast\n"
-        finally:
-            release.touch()
-            if not task.done():
-                await asyncio.wait_for(task, 5)
-
-    asyncio.run(check())

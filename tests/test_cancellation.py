@@ -103,20 +103,15 @@ def _controlled_job(*, fail_submit=False, already_running=False, prepare=True, d
     return job, execution, request
 
 
-@pytest.mark.parametrize("backend, detached, remote", [
-    ("direct", False, False), ("kkrunner", True, False), ("kkrunner", True, True),
-])
-def test_prelaunch_cancellation_preserves_application_input(tmp_path, monkeypatch, backend, detached, remote):
-    from kkrunner.files import FileMapping
-    from kkrunner.targets import SshTarget
+@pytest.mark.parametrize("backend, detached", [("direct", False), ("kkrunner", True)])
+def test_prelaunch_cancellation_preserves_application_input(tmp_path, monkeypatch, backend, detached):
     path = tmp_path / "input"
     path.write_text("data")
     previous = tmp_path / "out"
     previous.write_text("previous output")
-    run = configured_run(execution_configuration(backend, target=SshTarget("cluster") if remote else None),
+    run = configured_run(execution_configuration(backend), 
         ExecutionSpec.from_declarations(("true",),
             directory=tmp_path, input_file=path, output_file=previous, output_files=("missing.out", "*.result"),
-            mapping=FileMapping(tmp_path, "~", shared_filesystem=True) if remote else None,
         ),
         detached=detached,
         process_result=lambda outcome: pytest.fail("A cancelled Run cannot process results"),
@@ -126,10 +121,6 @@ def test_prelaunch_cancellation_preserves_application_input(tmp_path, monkeypatc
 
     monkeypatch.setattr(run, "_submit_native", unexpected)
     monkeypatch.setattr(run, "_cancel_native", unexpected)
-    if remote:
-        monkeypatch.setattr(SshTarget, "resolve_path", unexpected)
-        monkeypatch.setattr(SshTarget, "call", unexpected)
-        assert run.record.files.mapping is None
     assert run.cancel() is None
     assert run.backend_id is None
     assert run.record.return_code is None
@@ -145,10 +136,6 @@ def test_prelaunch_cancellation_preserves_application_input(tmp_path, monkeypatc
         with pytest.raises(asyncio.CancelledError):
             start()
     assert run.record == cancelled
-    if remote:
-        assert run.record is cancelled
-        assert run.record.store is run.record.files.mapping is run.record.execution.directory.remote is None
-        assert run.record.files.outputs.stdout.remote_path is None
     run.close()
     assert path.read_text() == "data" and previous.read_text() == "previous output"
     assert cancelled.files.outputs.stdout.availability_state == "skipped"

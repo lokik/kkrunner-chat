@@ -268,25 +268,32 @@ async def test_subscription_retains_cursor_and_open_source(tmp_path, notificatio
             await asyncio.gather(task, return_exceptions=True)
 
 
-@pytest.mark.parametrize("mode", ["uncontrolled", "controlled", "empty", "retry"])
+@pytest.mark.parametrize("mode", ["uncontrolled", "controlled", "empty", "retry", "read_retry"])
 @async_test
-async def test_named_replay_preserves_native_facts_and_failed_delivery_cursor(tmp_path, mode):
+async def test_named_replay_preserves_native_facts_and_failed_delivery_cursor(tmp_path, monkeypatch, mode):
     path = tmp_path / "out"
     path.write_bytes(b"output")
     facts = {"state": "finished", "return_code": 0}
     controlled = mode != "uncontrolled"
     control = asyncio.StreamReader() if controlled else None
-    completion = asyncio.get_running_loop().create_future() if mode == "retry" else _completed(facts)
+    retry = mode in ("retry", "read_retry")
+    completion = asyncio.get_running_loop().create_future() if retry else _completed(facts)
     attempts = []
+    if mode == "read_retry":
+        def fail_once(*args, **kwargs):
+            monkeypatch.setattr("kkrunner.support.growing_file_tail.read_output_chunks", read_output_chunks)
+            control.feed_data(b"unfollow\nfollow\n")
+            raise PermissionError("cannot read output")
+        monkeypatch.setattr("kkrunner.support.growing_file_tail.read_output_chunks", fail_once)
 
     class Sink(io.BytesIO):
         async def write(self, data):
             attempts.append(data)
-            if len(attempts) == 1:
+            if len(attempts) == 1 and mode != "read_retry":
                 if mode == "retry":
                     control.feed_data(b"unfollow\nfollow\n")
                 raise OSError() if mode == "empty" else OSError("receiver unavailable")
-            assert mode == "retry"
+            assert retry
             result = super().write(data)
             completion.set_result(facts)
             return result
@@ -295,13 +302,13 @@ async def test_named_replay_preserves_native_facts_and_failed_delivery_cursor(tm
     reply = await asyncio.wait_for(controlled_named_files(
         completion, emit_to(sink, None), stdout_path=path, control=control,
     ), 2)
-    expected = dict(facts, output_error="OSError" if mode == "empty" else "receiver unavailable")
+    expected = dict(facts, output_error={"empty": "OSError", "read_retry": "cannot read output"}.get(mode, "receiver unavailable"))
     if controlled:
-        expected["output_drained"] = mode == "retry"
+        expected["output_drained"] = retry
     assert reply == expected
     assert facts == {"state": "finished", "return_code": 0}
     assert attempts == [b"output"] * (2 if mode == "retry" else 1)
-    assert sink.getvalue() == (b"output" if mode == "retry" else b"")
+    assert sink.getvalue() == (b"output" if retry else b"")
 
 
 @pytest.mark.parametrize("invalid, offset, output, message", [
