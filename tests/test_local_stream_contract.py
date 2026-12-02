@@ -352,6 +352,7 @@ def test_attached_direct_acceptance_failure_retires_owned_process(tmp_path, monk
         child, exited = children[0]
         assert facts["state"] == "failed"
         assert facts["error"] == "acceptance failed"
+        assert facts["remote_id"]
         assert exited.done()
         assert child.returncode is not None
         with pytest.raises(ProcessLookupError):
@@ -418,6 +419,7 @@ def test_direct_retires_only_owned_launch_descriptors(tmp_path, monkeypatch, det
             ), 5)
             assert facts["state"] == "finished", facts
             assert facts["return_code"] == 0
+            assert "remote_id" not in facts and "mpi_warning" not in facts
             assert stdout.getvalue() == b"payload"
             if borrowed:
                 assert not stdin.closed and not output.closed
