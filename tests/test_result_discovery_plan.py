@@ -81,25 +81,6 @@ def test_result_discovery_rejects_kind_conflict_with_known_literal(tmp_path, rem
     assert ordinary_outputs(files.outputs) == (tree, literal)
 
 
-@pytest.mark.parametrize("remote", [False, True])
-def test_result_discovery_promotes_known_member_without_replacing_identity(tmp_path, remote):
-    local, target = tmp_path / "local", tmp_path / "remote"
-    declaration = FileEntry(local / "part*", target / "part*" if remote else None, kind="pattern")
-    known = FileEntry(local / "part-one", target / "part-one" if remote else None, optional=True,
-                      availability_state="available", write=True)
-    files = FileManifest(outputs=OutputFiles(declarations=(known, declaration)))
-    match = str((target if remote else local) / "part-one")
-    mapping = (lambda path: local / Path(path).name) if remote else None
-    result = materialize_results(files, [("output", declaration, [(match, "file")])],
-                                    remote_to_local=mapping)
-    member, = ordinary_outputs(result.outputs)
-    assert member.local_path == known.local_path
-    assert member.remote_path == known.remote_path
-    assert member.write
-    assert member.availability_state == "available"
-    assert not member.optional
-
-
 @pytest.mark.parametrize("kind", ["empty", "uncollected", "remote_only", "output", "cache", "failed"])
 def test_collection_mapping_validation_uses_result_membership(tmp_path, kind):
     from kkrunner.client.file_session import validate_collection
@@ -183,14 +164,16 @@ def test_overlapping_expansions_keep_member_order_roles_and_requirements(tmp_pat
     root = target if remote else local
     explicit = FileEntry(local / "explicit", target / "explicit",
                          availability_state="available")
+    known = FileEntry(local / "part-d", target / "part-d" if remote else None,
+                      optional=True, write=True, availability_state="available")
     optional = FileEntry(local / "part-*", target / "part-*", kind="pattern", optional=True)
-    required = FileEntry(local / "part-[ab]", target / "part-[ab]", kind="pattern")
+    required = FileEntry(local / "part-[abd]", target / "part-[abd]", kind="pattern")
     cache = FileEntry(local / "cache-*", target / "cache-*", kind="pattern")
     declarations = (required, optional) if required_first else (optional, required)
-    files = FileManifest(outputs=OutputFiles(declarations=(explicit, *declarations), caches=(cache,)))
+    files = FileManifest(outputs=OutputFiles(declarations=(explicit, known, *declarations), caches=(cache,)))
     matches = {
-        optional: [(str(root / name), "file") for name in ("part-b", "part-a", "part-c")],
-        required: [(str(root / name), "file") for name in ("part-a", "part-b")],
+        optional: [(str(root / name), "file") for name in ("part-b", "part-a", "part-c", "part-d")],
+        required: [(str(root / name), "file") for name in ("part-a", "part-b", "part-d")],
         cache: [(str(root / "cache-one"), "file")],
     }
     observations = [("output", declarations[0], matches[declarations[0]]),
@@ -200,9 +183,12 @@ def test_overlapping_expansions_keep_member_order_roles_and_requirements(tmp_pat
     result = materialize_results(files, observations, remote_to_local=mapping)
     members = ordinary_outputs(result.outputs)
     order = ("part-a", "part-b", "part-c") if required_first else ("part-b", "part-a", "part-c")
-    assert [entry.local_path for entry in members] == [explicit.local_path, *(str(local / name) for name in order)]
+    assert [entry.local_path for entry in members] == [explicit.local_path, known.local_path,
+                                                       *(str(local / name) for name in order)]
     assert members[0] is explicit
-    assert [entry.optional for entry in members[1:]] == [False, False, True]
+    assert members[1].remote_path == known.remote_path and members[1].write
+    assert members[1].availability_state == "available"
+    assert [entry.optional for entry in members[1:]] == [False, False, False, True]
     cache_member, = result.outputs.caches
     assert cache_member.local_path == str(local / "cache-one")
     assert cache_member.optional
@@ -219,6 +205,7 @@ def test_missing_remote_literal_uses_frozen_output_requirement(tmp_path, return_
     from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
 
     local, remote = tmp_path / "local.out", tmp_path / "remote.out"
+    local.write_text("previous result")
     files = FileManifest(
         mapping=FileMapping(tmp_path, tmp_path),
         outputs=OutputFiles(declarations=(FileEntry(local, remote, optional=optional, availability_state="pending"),)))
@@ -233,7 +220,7 @@ def test_missing_remote_literal_uses_frozen_output_requirement(tmp_path, return_
     else:
         collect_fixture(session)
     assert ordinary_outputs(session.files.outputs)[0].availability_state == ("failed" if required else "skipped")
-    assert not local.exists()
+    assert local.read_text() == "previous result"
 
 
 @pytest.mark.parametrize("shared", [False, True])

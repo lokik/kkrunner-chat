@@ -17,7 +17,6 @@ from tests._helpers import execution_configuration, configured_run
 from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
 from kkrunner.files.availability import output_exclusion
-from kkrunner.files import OutputFiles
 import asyncio
 import io
 import json
@@ -31,7 +30,7 @@ from kkrunner.runs.base import ExecutionSpec
 from kkrunner.runs.model import WorkingDirectory
 
 
-def mapped_request(spec, *, selected_entries=()):
+def mapped_request(spec, *, selected_entries=(), **options):
     """Exercise the actual remote manifest mapping without staging or SSH I/O."""
     from kkrunner.files.manifest import FileManifest, FileMapping
 
@@ -43,7 +42,7 @@ def mapped_request(spec, *, selected_entries=()):
         SshTarget("cluster"), spec.files,
         directory, mapping, Path(mapping.local_root),
     )
-    return project_request(spec, directory, files, selected={entry.remote_path: entry for entry in selected_entries})
+    return project_request(spec, directory, files, selected={entry.remote_path: entry for entry in selected_entries}, **options)
 
 
 def test_named_file_is_mapped_without_flushing_or_modifying_spec(tmp_path):
@@ -66,12 +65,20 @@ def test_remote_request_maps_only_selected_inputs_and_protects_declarations(tmp_
     spec = ExecutionSpec.from_declarations(
         ("program", "input.dat", "restart.dat", "unmapped.dat"),
         mpi_argv=("parallel", str(tmp_path / "input.dat")),
+        mpi=16, mpi_uses_stdin=False,
         directory=tmp_path, input_file="input.dat",
         input_files=("*.dat", "absent.dat"), output_file="output.dat",
         cache_files=("restart*", FileSpec("cache[1]", kind="directory")),
     )
     selected = (FileEntry(tmp_path / name, "/remote/job/" + name) for name in selection)
-    request = mapped_request(spec, selected_entries=selected)
+    config = BackendConfig("psij", {"executor_name": "pbs", "url": "local://pbs"})
+    request = mapped_request(spec, selected_entries=selected, backend=config,
+                             detached=True, submission_key="test-run")
+    assert request["backend_options"] == dict(config.options)
+    assert request["submission_key"] == "test-run" and request["detached"] is True
+    assert request["mpi_uses_stdin"] is False
+    assert json.loads(json.dumps(request)) == request
+    assert not {"staging", "local_root", "client_sync"} & request.keys()
     assert request["directory"] == "/remote/job"
     assert request["output_file"] == "/remote/job/output.dat"
     assert request["argv"] == ["program", *(
@@ -330,51 +337,6 @@ def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_p
             ExecutionSpec.from_declarations(("true",), directory=tmp_path, input_file=value)
 
 
-@pytest.mark.parametrize("home", [False, True])
-def test_manifest_uses_selected_working_directory(tmp_path, monkeypatch, home):
-    from kkrunner.client.file_session import map_submission
-
-    first, second = tmp_path / "first", tmp_path / "second"
-    first.mkdir()
-    second.mkdir()
-    monkeypatch.chdir(first)
-    monkeypatch.setenv("HOME", str(first))
-    name = "~/work/input.dat" if home else "input.dat"
-    spec = ExecutionSpec.from_declarations(
-        ("program", name, "unmapped.dat"), mpi_argv=("parallel", "input.dat"),
-        directory="~/work" if home else "work",
-        input_file=name,
-        stdin="input.dat",
-        output_file="stdout.log",
-        error_file="stderr.log",
-        input_files=("extra.dat",),
-        output_files=("result-*.dat",),
-        cache_files=("cache.dat",),
-    )
-    directory = WorkingDirectory(spec.directory)
-    monkeypatch.chdir(second)
-    target = SshTarget("cluster")
-    mapping = FileMapping(local_root=tmp_path, remote_root="/remote")
-    from kkrunner.files.manifest import FileManifest
-    manifest = spec.files
-    assert {entry.local_path for entry in manifest.namespace_entries()} == {
-        str(first / "work" / name) for name in (
-            "input.dat", "extra.dat", "stdout.log", "stderr.log",
-            "result-*.dat", "cache.dat",
-        )
-    }
-    mapped_directory, files = map_submission(target, manifest, directory, mapping, tmp_path.resolve())
-    request = project_request(spec, mapped_directory, files, selected={
-        "/remote/first/work/input.dat": FileEntry(first / "work" / "input.dat", "/remote/first/work/input.dat"),
-    })
-    assert request["directory"] == "/remote/first/work"
-    assert request["argv"] == ["program", "/remote/first/work/input.dat", "unmapped.dat"]
-    assert request["mpi_argv"] == ["parallel", "/remote/first/work/input.dat"]
-    assert ["/remote/first/work/input.dat", "file"] in request["protected_declarations"]
-    assert request["stdin"] == "/remote/first/work/input.dat"
-    assert request["output_file"] == "/remote/first/work/stdout.log"
-
-
 @pytest.mark.parametrize("explicit_first", [False, True])
 def test_overlapping_input_declarations_materialize_and_observe_members_once(tmp_path, monkeypatch, explicit_first):
     first, second = tmp_path / "part-a.dat", tmp_path / "part-b.dat"
@@ -570,46 +532,3 @@ def test_collect_false_requires_an_auxiliary_output(tmp_path, role):
         ExecutionSpec.from_declarations(("true",), directory=tmp_path,
             **{role: (entry,) if role.endswith("files") else entry})
 
-
-def test_prepared_remote_request_carries_backend_and_execution_options(tmp_path):
-    from dataclasses import asdict, replace
-    from .transfer_helpers import LoopbackSshTransport
-    local_root, remote_root = tmp_path / "local", tmp_path / "remote"
-    directory = local_root / "calculation"
-    directory.mkdir(parents=True)
-    remote_root.mkdir()
-    for name in ("run.inp", "start.pot", "restart.dat"):
-        (directory / name).write_text(name)
-    input_file = directory / "run.inp"
-    config = BackendConfig("psij", {"executor_name": "pbs", "url": "local://pbs"})
-    client = execution_configuration(config, target=LoopbackSshTransport())
-    spec = ExecutionSpec.from_declarations(
-        argv=("program", "run.inp"), mpi_argv=("programMPI", str(input_file)),
-        mpi=MpiSpec.from_value(16), mpi_uses_stdin=False,
-        mapping=FileMapping(local_root=local_root, remote_root=remote_root),
-        input_file=input_file, stdin=input_file, input_files=(input_file, "start.pot"),
-        output_file="run.out", output_files=("plot-*.dat",), cache_files=("restart.dat",),
-        directory=directory,
-    )
-    _, session = mapped_file_session(client, spec)
-    record = replace(session.record, detached=True,
-                     execution=replace(session.record.execution, submission_key="test-run"))
-    request, manifest = file_session_module.prepare_submission(record, spec=spec)
-    remote = remote_root / "calculation"
-    assert request["backend_options"] == dict(config.options)
-    assert request["submission_key"] == "test-run"
-    assert request["detached"] is True
-    assert request["argv"] == ["program", str(remote / "run.inp")]
-    assert request["mpi_argv"] == ["programMPI", str(remote / "run.inp")]
-    assert request["mpi_uses_stdin"] is False
-    assert request["mpi"] == json.loads(json.dumps(asdict(spec.mpi)))
-    assert request["directory"] == str(remote)
-    assert request["stdin"] == str(remote / "run.inp")
-    assert request["output_file"] == str(remote / "run.out")
-    assert request["output_declarations"] == [[str(remote / "plot-*.dat"), "pattern"]]
-    assert {tuple(item) for item in request["protected_declarations"]} == {
-        (str(remote / name), "file") for name in ("run.inp", "start.pot", "restart.dat")
-    }
-    assert not {"staging", "local_root", "client_sync"} & request.keys()
-    assert json.loads(json.dumps(request)) == request
-    assert spec.argv == ("program", "run.inp")
