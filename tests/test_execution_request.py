@@ -272,11 +272,11 @@ def test_input_materialization_keeps_members_and_shared_roles(tmp_path, monkeypa
     if overlap:
         second.write_text("input")
     declarations = (FileSpec("part-*.dat", kind="pattern", optional=True), "part-a*.dat",
-                    FileSpec(first, write=True), "missing-*", FileSpec("missing.dat", optional=True))
+                    FileSpec(first, kind="file", write=True), "missing-*", FileSpec("missing.dat", optional=True))
     options = dict(input_files=declarations[::-1] if mode == "reverse" else declarations) if overlap else dict(
         input_file=FileSpec(first, write=True) if named else None,
         stdin=FileSpec(first, optional=True) if named else None,
-        input_files=(FileSpec(first, optional=not named),))
+        input_files=(FileSpec(first, kind="file", optional=not named),))
     spec = ExecutionSpec.from_declarations(("program",), directory=tmp_path, **options)
     _, session = mapped_file_session(execution_configuration(target=LocalTarget()), spec)
     calls, original = [], os.lstat
@@ -287,10 +287,13 @@ def test_input_materialization_keeps_members_and_shared_roles(tmp_path, monkeypa
         return original(path, *args, **kwargs)
 
     if overlap:
-        with monkeypatch.context() as patch:
-            patch.setattr(os, "lstat", observe)
-            plan, input_targets, observed = materialize_inputs(session.files)
-        assert tuple(plan) == input_targets and sorted(calls) == sorted(plan) == sorted(observed) == sorted(map(str, (first, second)))
+        def materialize(*args, **kwargs):
+            with monkeypatch.context() as patch:
+                patch.setattr(os, "lstat", observe)
+                plan, input_targets, observed = materialize_inputs(*args, **kwargs)
+            assert tuple(plan) == input_targets and sorted(calls) == sorted(plan) == sorted(observed) == sorted(map(str, (first, second)))
+            return plan, input_targets, observed
+        monkeypatch.setattr(file_session_module, "materialize_inputs", materialize)
     request, files = file_session_module.prepare_submission(session.record, spec=spec, sync=False)
     assert files.input_declarations is None
     assert request["stdin"] == files.input_path == files.stdin_path == (str(first) if named else None)
