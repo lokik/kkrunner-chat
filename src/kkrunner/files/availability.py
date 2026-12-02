@@ -424,9 +424,10 @@ def discover_result_files(files, *, remote_target=None, require_outputs=True):
     )), evidence
 
 
-def capture_members(entries, *, sync, digest_regular_files=True, root=None, supplied=None, excluded=(), observed=None):
-    """Capture a concrete batch and synchronize its verified filesystem objects."""
-    supplied, observed = supplied or {}, observed or {}
+def capture_members(entries, *, sync, digest_regular_files=True, root=None, supplied=None, excluded=(), observed=None,
+                    confirmed=None):
+    """Capture missing identities and synchronize the batch's directory entries."""
+    supplied, observed, confirmed = supplied or {}, observed or {}, confirmed or {}
     entries = tuple(entry for entry in entries if entry.local_path is not None
                     and entry.local_path not in excluded)
     versions = {entry.local_path: entry.version for entry in entries
@@ -441,11 +442,12 @@ def capture_members(entries, *, sync, digest_regular_files=True, root=None, supp
     for path, receipt in sorted(versions.items()):
         if receipt is not None and digest_regular_files and receipt.digest is None:
             raise FileVersionCaptureError(f"Published output has no content identity: {path}")
-        versions[path] = FileVersion.capture(
-            path, digest=digest_regular_files, strict=True,
-            expected=receipt if receipt is not None else supplied.get(path),
-            fingerprint=None if receipt is not None else observed.get(path, {}).get("fingerprint"), sync=sync,
-        )
+        if "version" not in confirmed.get(path, {}):
+            versions[path] = FileVersion.capture(
+                path, digest=digest_regular_files, strict=True,
+                expected=receipt if receipt is not None else supplied.get(path),
+                fingerprint=None if receipt is not None else observed.get(path, {}).get("fingerprint"), sync=sync,
+            )
         if sync:
             directories.add(os.path.dirname(path))
     if sync:

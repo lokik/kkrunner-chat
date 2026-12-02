@@ -273,7 +273,9 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
 
 
 @pytest.mark.parametrize("policy", [FileSyncPolicy.ALWAYS, FileSyncPolicy.MISSING])
-def test_collection_rejects_rewrite_between_publication_and_capture(tmp_path, monkeypatch, policy):
+def test_collection_preserves_confirmed_identity_after_publication(tmp_path, monkeypatch, policy):
+    import os
+    import stat
     from kkrunner.files import availability
 
     local, remote = paired_directories(tmp_path)
@@ -283,12 +285,25 @@ def test_collection_rejects_rewrite_between_publication_and_capture(tmp_path, mo
     files = FileManifest(mapping=FileMapping(local, remote), output_sync=policy,
         outputs=OutputFiles(declarations=None, members=(FileEntry(path, source),)))
     capture = availability.capture_members
+    syncs = []
+    fsync = os.fsync
+
+    def synchronize(fd):
+        if stat.S_ISREG((info := os.fstat(fd)).st_mode):
+            syncs.append(info.st_ino)
+        fsync(fd)
 
     def rewrite(entries, **kwargs):
+        assert syncs == [path.stat().st_ino]
         path.write_text("another producer")
         return capture(entries, **kwargs)
 
+    monkeypatch.setattr(os, "fsync", synchronize)
     monkeypatch.setattr(availability, "capture_members", rewrite)
-    collected, error = file_session_module.collect_results(LoopbackFileTransfer(), files, sync=False)
-    assert isinstance(error, OSError) and "File identity changed before capture" in str(error)
-    assert collected.outputs.captured_at is None
+    collected, error = file_session_module.collect_results(LoopbackFileTransfer(), files, sync=True)
+    assert error is None
+    assert collected.outputs.captured_at is not None
+    version = collected.outputs.members[0].version
+    assert version.digest == query_target_files(LocalTarget(), [str(source)], digest=True)[str(source)]["digest"]
+    assert not version.is_current(path)
+    assert len(syncs) == 1

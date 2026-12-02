@@ -52,7 +52,7 @@ def plan_result_downloads(mapping, requests, version_at=None, *, overwrite=False
     return transfers, errors
 
 
-def download_result_files(target, mapping, transfers, *, overwrite, mark, digest=True, best_effort=False):
+def download_result_files(target, mapping, transfers, *, overwrite, mark, digest=True, best_effort=False, sync=False):
     """Download exact remote members and publish results to their aliases."""
     if not transfers:
         return
@@ -63,7 +63,7 @@ def download_result_files(target, mapping, transfers, *, overwrite, mark, digest
             target, ((remote, path, expected if expected is not None else digest)
                      for path, (remote, expected, _) in transfers.items()),
             source_directory=mapping.remote_root, destination_directory=mapping.local_root,
-            results=received, overwrite=overwrite, best_effort=best_effort,
+            results=received, overwrite=overwrite, best_effort=best_effort, sync=sync,
         )
     except (OSError, SubprocessError, RuntimeError) as exc:
         if not best_effort:

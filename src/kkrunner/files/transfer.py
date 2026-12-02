@@ -159,7 +159,7 @@ def discard_archive(receipts):
 
 @portable
 @depends_on(transfer_path, _temporary_path, _discard_temporary, discard_archive, archive_reader, stat_identity)
-def receive_archive(directory, compression="", *, stream, files, best_effort=False):
+def receive_archive(directory, compression="", *, stream, files, best_effort=False, sync=False):
     """Receive and verify an archive, returning private staged files.
 
     No destination is replaced here. On success the caller owns the returned
@@ -241,13 +241,16 @@ def receive_archive(directory, compression="", *, stream, files, best_effort=Fal
                                     output.write(chunk)
                                     if hasher is not None:
                                         hasher.update(chunk)
-                        timestamp = int(member.pax_headers["kkrunner.mtime_ns"])
-                        os.utime(temporary, ns=(temporary.stat().st_atime_ns, timestamp))
-                        os.chmod(temporary, member.mode & 0o777)
-                        receipts[name] = (
-                            temporary, destination, stat_identity(temporary.stat()),
-                            hasher.hexdigest() if hasher is not None else None,
-                        )
+                            output.flush()
+                            timestamp = int(member.pax_headers["kkrunner.mtime_ns"])
+                            os.utime(temporary, ns=(os.fstat(output.fileno()).st_atime_ns, timestamp))
+                            os.chmod(temporary, member.mode & 0o777)
+                            if sync:
+                                os.fsync(output.fileno())
+                            receipts[name] = (
+                                temporary, destination, stat_identity(os.fstat(output.fileno())),
+                                hasher.hexdigest() if hasher is not None else None,
+                            )
                     except BaseException as exc:
                         if temporary is not None:
                             _discard_temporary(temporary)

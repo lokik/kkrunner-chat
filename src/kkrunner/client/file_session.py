@@ -283,7 +283,7 @@ def validate_collection(target, files):
 
 
 def _collect_result_group(target, mapping, directories, transfers, *, policy, output,
-                          mark, baselines, digest_regular_files, observed):
+                          mark, baselines, digest_regular_files, observed, sync):
     """Apply one role's policy to its prepared destinations."""
     compare = output or policy == FileSyncPolicy.NEVER
     compare_local = compare and policy != FileSyncPolicy.ALWAYS
@@ -339,6 +339,8 @@ def _collect_result_group(target, mapping, directories, transfers, *, policy, ou
                 message = f"Declared remote output file was not created or disappeared: {remote}"
                 failure = failure or message
             state = "failed" if message else "available" if version is not None else "skipped"
+            if output and version is not None and sync:
+                version = FileVersion.capture(destination, expected=version, sync=True)
             mark(aliases, state, message, version=version)
 
     if failure is not None:
@@ -358,7 +360,7 @@ def _collect_result_group(target, mapping, directories, transfers, *, policy, ou
 
     download_result_files(
         target, mapping, transfers, overwrite=policy != FileSyncPolicy.MISSING,
-        mark=mark, digest=output and digest_regular_files,
+        mark=mark, digest=output and digest_regular_files, sync=output and sync,
     )
 
     # A selected child can create a previously absent directory implicitly.
@@ -367,7 +369,7 @@ def _collect_result_group(target, mapping, directories, transfers, *, policy, ou
             mark((directories[path],), "available" if present else "skipped")
 
 
-def _collect_remote_results(target, manifest, *, policy, digest_regular_files, observed):
+def _collect_remote_results(target, manifest, *, policy, digest_regular_files, observed, sync):
     """Prepare disjoint result destinations before executing either role."""
     updates = {}
     version_at = manifest.outputs.versions_by_path().get
@@ -402,12 +404,11 @@ def _collect_remote_results(target, manifest, *, policy, digest_regular_files, o
                 target, manifest.mapping, directories, transfers, policy=policy, output=role == "output",
                 mark=partial(mark, capture=role == "output"),
                 baselines=dict(manifest.outputs.cache_baselines) if role == "cache" else {},
-                digest_regular_files=digest_regular_files, observed=observed,
+                digest_regular_files=digest_regular_files, observed=observed, sync=sync,
             )
     except BaseException as exc:
         error = exc
-    return manifest.with_outputs(manifest.outputs.publish_results(
-        updates, pending=("skipped", None) if error is None else None)), error
+    return updates, error
 
 
 def collect_results(target, files, *, require_outputs=True, local_stream_decision=None,
@@ -438,19 +439,22 @@ def collect_results(target, files, *, require_outputs=True, local_stream_decisio
         return files, exc
     if discovering and checkpoint is not None:
         files = checkpoint(files)
+    confirmed = {}
     try:
         if remote:
-            files, error = _collect_remote_results(
+            confirmed, error = _collect_remote_results(
                 target, files, policy=files.output_sync,
-                digest_regular_files=digest_regular_files, observed=observed,
+                digest_regular_files=digest_regular_files, observed=observed, sync=sync,
             )
+            files = files.with_outputs(files.outputs.publish_results(
+                confirmed, pending=("skipped", None) if error is None else None))
             if error is not None:
                 return files, error
         if failure := files.outputs.first_failed_file:
             raise OSError(failure.availability_message or "File collection failed")
         versions = capture_members(files.outputs.members, sync=sync, digest_regular_files=digest_regular_files,
                                    observed=observed if not remote and digest_regular_files else None,
-                                   root=files.mapping.local_root if files.mapping else None)
+                                   root=files.mapping.local_root if files.mapping else None, confirmed=confirmed)
         return files.with_outputs(files.outputs.publish_results(
             {path: {"version": version} for path, version in versions.items()},
             captured_at=datetime.now(timezone.utc).isoformat())), None
