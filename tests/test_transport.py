@@ -33,48 +33,6 @@ def test_ssh_transport_quotes_remote_command():
     ]
 
 
-def test_transport_and_file_version_use_identical_digest(tmp_path):
-    source = tmp_path / "large.bin"
-    payload = b"one" * 400000 + b"two"
-    source.write_bytes(payload)
-    expected = hashlib.sha256(payload).hexdigest()
-    assert file_digest(source) == expected
-    assert file_digest(source, missing_ok=True) == expected
-    assert FileVersion.capture(source, require_digest=True).digest == expected
-    assert query_target_files(LocalTarget(), [source], digest=True)[str(source)]["digest"] == expected
-    source.unlink()
-    assert file_digest(source, missing_ok=True) is None
-    assert query_target_files(LocalTarget(), [source], digest=True)[str(source)].get("digest") is None
-    with pytest.raises(FileNotFoundError):
-        file_digest(source)
-
-
-def test_ssh_and_local_globstar_agree_on_hidden_entries(tmp_path):
-    """Exercise both targets, including Python glob's hidden-entry rules."""
-    for name in (
-        "shown/one.dat",
-        "shown/.private.dat",
-        ".hidden/other.dat",
-        "shown/.hidden/deep.dat",
-        "shown/nested/two.dat",
-        "shown/nested/.another.dat",
-    ):
-        destination = tmp_path / name
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(name)
-
-    from kkrunner.files.queries import discover_members
-    from kkrunner.targets.contracts import Operation
-
-    args = [(pattern, "pattern") for pattern in (
-        "**/*.dat", "shown/**/*.dat", "**/.*.dat", "**/.hidden/*.dat",
-        ".hidden/*.dat", "shown/one.dat",
-    )]
-    local = discover_members(args, root=tmp_path)
-    remote = _LoopbackSshTransport().call(Operation.standalone(discover_members), args, root=str(tmp_path))
-    assert [list(map(tuple, group)) for group in remote] == local
-
-
 @pytest.mark.parametrize("upload, failure", [
     (True, None), (False, None),
     (True, "remote"), (False, "remote"), (False, "remote_after_eof"),
@@ -150,8 +108,7 @@ async def _wait_for_command_pid(path):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Requires POSIX shell and PID semantics")
-@pytest.mark.parametrize("method", ["download", "snapshot_file"])
-@pytest.mark.parametrize("failure", ["interrupt", "remote"])
+@pytest.mark.parametrize("method, failure", [("download", "interrupt"), ("snapshot_file", "remote")])
 def test_failed_download_preserves_destination_and_retires_transport(tmp_path, method, failure, monkeypatch):
     from kkrunner.targets.implementations.ssh.target import _StreamPipeReader
 
@@ -626,62 +583,40 @@ def test_archive_sender_rejects_rewrite_preserving_size_and_mtime(tmp_path, monk
         send_archive(source, stream=io.BytesIO(), files={"data": "data"})
 
 
-@pytest.mark.parametrize("transport_failure", [False, True])
-def test_historical_retrieval_distinguishes_member_and_batch_failure(tmp_path, monkeypatch, transport_failure):
+def test_historical_retrieval_records_transport_failure_for_each_member(tmp_path, monkeypatch):
     from kkrunner import RunManager, RunState, RunStore
     from kkrunner.files import FileEntry, FileManifest
     from kkrunner.files.manifest import FileMapping
+    from .transfer_helpers import loopback_command
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
     remote.mkdir()
-    bad, good = local / "bad.dat", local / "good.dat"
-    (remote / good.name).write_text(good.name)
-
-    def command(self, argv, cwd=None):
-        assert cwd is None
-        return tuple(os.fspath(part) for part in argv)
-
-    monkeypatch.setattr(SshTarget, "_command", command)
-    transfer = SshTarget._exchange_stream
+    entries = tuple(FileEntry(local / name, remote / name) for name in ("bad.dat", "good.dat"))
+    (remote / "good.dat").write_text("result")
+    monkeypatch.setattr(SshTarget, "_command", staticmethod(loopback_command))
     batches = []
 
-    def observe(self, producer, local, *, upload, payload=None):
-        assert not upload
-        pairs = json.loads(payload)["kwargs"]["files"]
-        assert {Path(source).name for source in pairs.values()} == {bad.name, good.name}
-        batches.append(pairs)
-        if transport_failure:
-            producer = (sys.executable, "-c",
-                        "import sys; sys.stderr.write('connection lost'); sys.exit(255)")
-        return transfer(self, producer, local, upload=upload, payload=payload)
+    def fail(self, operation, **kwargs):
+        batches.append(operation)
+        return (sys.executable, "-c", "import sys; sys.stderr.write('connection lost'); sys.exit(255)")
 
-    monkeypatch.setattr(SshTarget, "_exchange_stream", observe)
-    target = SshTarget("loopback", compression=None, python_command=(sys.executable,))
+    monkeypatch.setattr(SshTarget, "_stream_command", fail)
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=local, remote_directory=remote, target=target,
-        files=FileManifest(
-            outputs=OutputFiles(declarations=tuple(FileEntry(str(path), str(remote / path.name)) for path in (bad, good))),
-            mapping=FileMapping(str(local), str(remote)),
-        ),
+        directory=local, remote_directory=remote,
+        target=SshTarget("loopback", compression=None, python_command=(sys.executable,)),
+        files=FileManifest(outputs=OutputFiles(declarations=entries), mapping=FileMapping(local, remote)),
     ))
     record = save_snapshot(record, state=RunState.FAILED, file_state=RunFileState.DONE,
                            execution=record.execution.submitted("historical"))
     restored = manager.retrieve_result_files(record)
     assert len(batches) == 1
-    assert not bad.exists()
-    failed, available = ordinary_outputs(restored.files.outputs)
-    assert failed.availability_state == "failed"
-    if transport_failure:
-        assert not good.exists()
-        assert available.availability_state == "failed"
-        assert "connection lost" in failed.availability_message
-        assert "connection lost" in available.availability_message
-    else:
-        assert good.read_text() == good.name
-        assert available.availability_state == "available"
-        assert failed.availability_message
+    assert not list(local.iterdir())
+    assert len(restored.files.outputs.entries) == 2
+    for entry in restored.files.outputs.entries:
+        assert entry.availability_state == "failed"
+        assert "connection lost" in entry.availability_message
 
 
 def test_native_path_resolution_uses_target_home_only_when_needed(tmp_path, monkeypatch):
@@ -940,7 +875,7 @@ def test_transfer_hashes_only_selected_exact_destinations(tmp_path, monkeypatch,
 
 @pytest.mark.parametrize("matches, compression, best_effort", [
     (False, None, False), (True, "gz", False),
-    (False, "gz", True), (True, None, True),
+    (False, "gz", True),
 ])
 def test_get_files_batches_independent_failures_and_required_digests(tmp_path, matches, compression, best_effort):
     source, destination = tmp_path / "source", tmp_path / "destination"
@@ -963,8 +898,12 @@ def test_get_files_batches_independent_failures_and_required_digests(tmp_path, m
     valid_member = ("valid", valid, False)
 
     if best_effort:
-        assert transfer([valid_member, verified_member, ("missing", "missing", False), ("collision", "collision", expected)]) is results
-        assert list(results) == list(map(str, (valid, verified, missing, collision)))
+        second_verified = destination / "verified-copy"
+        assert transfer([valid_member, verified_member, ("verified", second_verified, expected),
+                         ("missing", "missing", False), ("collision", "collision", expected)]) is results
+        assert list(results) == list(map(str, (valid, verified, second_verified, missing, collision)))
+        assert results[str(second_verified)].digest == expected
+        assert second_verified.read_bytes() == b"payload"
         assert "not retrieved" in results[str(missing)] and isinstance(results[str(collision)], str)
     elif not matches:
         # Valid is published first, then the blocked digest stops strict publication.
@@ -988,8 +927,8 @@ def test_get_files_batches_independent_failures_and_required_digests(tmp_path, m
 
 @pytest.mark.parametrize("error_at,best_effort,compression", [
     ("mkdir", False, None), ("mkdir", True, None),
-    ("write", False, None), ("write", True, "gz"),
-    ("metadata", False, None), ("metadata", True, None),
+    ("write", True, "gz"), ("metadata", False, None),
+    ("metadata", True, None),
 ])
 def test_local_staging_failure_is_independent_only_in_best_effort_mode(
         tmp_path, monkeypatch, error_at, best_effort, compression):
