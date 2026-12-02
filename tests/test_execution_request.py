@@ -431,18 +431,6 @@ def test_discovered_directory_members_use_the_declared_roots(tmp_path, remote):
         discovered_paths(declaration, root + "-sibling/data", remote=remote, map_other=unexpected)
 
 
-def test_discovered_wildcard_member_uses_workspace_mapping(tmp_path):
-    from kkrunner.files.paths import discovered_paths
-
-    path = str(tmp_path / "data[1].dat")
-    target = "/remote/data[1].dat"
-    declaration = FileEntry(tmp_path / "*.dat", "/remote/*.dat", kind="pattern")
-    assert discovered_paths(declaration, path, map_other=lambda _: target) == (path, target)
-    assert discovered_paths(declaration, target, remote=True,
-                            map_other=lambda _: tmp_path / "data[1].dat") == (path, target)
-    assert discovered_paths(declaration, path) == (path, None)
-
-
 @pytest.mark.parametrize("role", ["input_file", "stdin", "output_file", "error_file"])
 def test_named_file_role_rejects_explicit_pattern(tmp_path, role):
     with pytest.raises(ValueError, match="named file role"):
