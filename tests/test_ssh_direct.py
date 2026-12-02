@@ -177,22 +177,6 @@ def test_direct_attached_changes_subscription_without_stopping_process(tmp_path)
     asyncio.run(check())
 
 
-def test_direct_ssh_rejects_merged_streams_before_staging(tmp_path):
-    root = tmp_path / "local"
-    root.mkdir()
-    spec = ExecutionSpec.from_declarations(
-        argv=(sys.executable, "-c", "print('never launched')"),
-        directory=root,
-        output_file=str(root / "combined.log"),
-        error_file=str(root / "combined.log"),
-        mapping=FileMapping(local_root=str(root), remote_root=str(tmp_path / "remote")),
-    )
-    run = configured_run(execution_configuration(DirectBackend, target=LoopbackSshTransport()), spec, tracked=False)
-    with pytest.raises(Exception, match="distinct output files"):
-        run.run()
-    assert not (root / "combined.log").exists()
-
-
 @pytest.mark.parametrize("valid, parallel", [
     (False, False), (True, True), (False, True),
 ])

@@ -15,8 +15,11 @@ from kkrunner.backends import DirectBackend, SupervisedBackend
 from kkrunner.targets import SshTarget
 
 
-@pytest.mark.parametrize("detached, borrowed_role", [(False, None), (True, None), (False, "out"), (True, "err")])
-def test_local_direct_merged_named_output(tmp_path, detached, borrowed_role):
+@pytest.mark.parametrize("detached, borrowed_role, remote", [
+    (False, None, False), (True, None, False), (False, "out", False),
+    (True, "err", False), (False, None, True),
+])
+def test_direct_merged_named_output(tmp_path, detached, borrowed_role, remote):
     from contextlib import nullcontext
 
     path = tmp_path / "nested" / "out"
@@ -29,6 +32,17 @@ def test_local_direct_merged_named_output(tmp_path, detached, borrowed_role):
             (sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr)"),
             directory=tmp_path, output_file=handle if borrowed_role == "out" else path,
             error_file=handle if borrowed_role == "err" else "nested/out")
+        if remote:
+            from .transfer_helpers import LoopbackSshTransport
+            # The SSH backend cannot merge its two named streams.
+            spec = ExecutionSpec.from_declarations(spec.argv, directory=tmp_path,
+                output_file=path, error_file=path, mapping=FileMapping(tmp_path, tmp_path / "remote"))
+            run = configured_run(execution_configuration(DirectBackend, target=LoopbackSshTransport()), spec)
+            with pytest.raises(Exception, match="distinct output files"):
+                run.run()
+            assert previous.read() == path.read_bytes() == b"old\n"
+            assert not (tmp_path / "remote").exists()
+            return
         run = configured_run(execution_configuration(DirectBackend), spec, detached=detached)
         assert run.run().return_code == 0
         assert sorted(path.read_bytes().splitlines()) == [b"err", b"out"]

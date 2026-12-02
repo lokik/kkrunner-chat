@@ -88,15 +88,21 @@ async def _wait_registered(streams):
         await asyncio.sleep(0)
 
 
-@pytest.mark.parametrize("resume, merged, terminal", [
-    (True, False, {"state": "failed", "return_code": 7}),
-    (False, True, {"state": "cancelled", "return_code": -15}),
+@pytest.mark.parametrize("resume, merged, separate_directory, terminal", [
+    (True, False, False, {"state": "failed", "return_code": 7}),
+    (True, False, True, {"state": "failed", "return_code": 7}),
+    (False, True, False, {"state": "cancelled", "return_code": -15}),
 ])
 @async_test
-async def test_supervisor_replays_and_delivers_live_output(tmp_path, _socket_path, resume, merged, terminal):
+async def test_supervisor_replays_and_delivers_live_output(
+    tmp_path, monkeypatch, _socket_path, opened_spools, resume, merged, separate_directory, terminal,
+):
+    import os
+
     output = tmp_path / "out"
     (tmp_path / "unused").mkdir()
-    error = str(tmp_path / "unused" / ".." / "out") if merged else tmp_path / "err"
+    error = str(tmp_path / "unused" / ".." / "out") if merged else (
+        tmp_path / "unused" / "err" if separate_directory else tmp_path / "err")
     output.write_bytes(b"stale")
     streams = _streams(output, error)
     await streams.start(_socket_path())
@@ -108,6 +114,16 @@ async def test_supervisor_replays_and_delivers_live_output(tmp_path, _socket_pat
         assert output.read_bytes() == saved
         if not merged:
             assert error.read_bytes() == b"warning"
+        events = []
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "fsync", lambda fd: events.append(("file", fd)))
+            patch.setattr(module, "fsync_directory", lambda path: events.append(("directory", path)))
+            streams.sync()
+        assert events == [
+            *(("file", spool.fileno()) for spool in opened_spools),
+            ("directory", output.parent),
+            *([("directory", error.parent)] if separate_directory else []),
+        ]
         offsets = {"out": 3 if resume else 0}
         if not merged:
             offsets["err"] = 2 if resume else 0
@@ -420,36 +436,6 @@ async def test_supervisor_receiver_failure_does_not_close_owner_connection(tmp_p
             await asyncio.gather(waiter, return_exceptions=True)
         await streams.finish()
 
-
-@pytest.mark.parametrize("same_directory", [True, False])
-@async_test
-async def test_supervisor_syncs_named_streams_before_their_distinct_parent_directories(
-    tmp_path, monkeypatch, same_directory, _socket_path, opened_spools,
-):
-    import os
-
-    output = tmp_path / "out"
-    error = (tmp_path if same_directory else tmp_path / "nested") / "err"
-    error.parent.mkdir(exist_ok=True)
-    streams = _streams(output, error)
-    await streams.start(_socket_path())
-    events = []
-    try:
-        await streams.publish("out", b"first")
-        await streams.publish("err", b"warning")
-        assert output.read_bytes() == b"first"
-        assert error.read_bytes() == b"warning"
-        with monkeypatch.context() as patch:
-            patch.setattr(os, "fsync", lambda fd: events.append(("file", fd)))
-            patch.setattr(module, "fsync_directory", lambda path: events.append(("directory", path)))
-            streams.sync()
-        assert events == [
-            *(("file", spool.fileno()) for spool in opened_spools),
-            ("directory", output.parent),
-            *([] if same_directory else [("directory", error.parent)]),
-        ]
-    finally:
-        await streams.finish()
 
 @pytest.mark.parametrize("reason, cleanup_error, terminal", [
     ("control_eof", None, True), ("control_error", None, False), ("terminal", None, True),
