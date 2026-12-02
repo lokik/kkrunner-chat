@@ -56,6 +56,11 @@ def test_path_search_distinguishes_unrunnable_from_missing_and_tries_later_entri
 
     for name in ("program", "./second/program", "second/program"):
         validate_executable(name, directory=tmp_path)
+    monkeypatch.setenv("PATH", "elsewhere")
+    with pytest.raises(FileNotFoundError, match="Executable not found"):
+        validate_executable("program", directory=tmp_path)
+    validate_executable("./second/program", directory=tmp_path)
+    monkeypatch.setenv("PATH", os.pathsep.join(("first", "second", "first")))
     executable.unlink()
     with pytest.raises(PermissionError, match="not runnable"):
         validate_executable("program", directory=tmp_path)
