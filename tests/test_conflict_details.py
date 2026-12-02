@@ -440,7 +440,7 @@ def test_literal_mapping_root_alias_has_same_exclusion_and_reservation_semantics
         outputs=OutputFiles(caches=(FileEntry(prefix + "/result*.dat", kind="pattern"),)),
     )
     record = RunRecord.new(directory=alias, files=files)
-    excluded = output_exclusion(files)
+    excluded = output_exclusion(files, files.inputs)
     source = tmp_path / "snapshot-source"
     for path, expected in ((alias / "result.dat", True),
                            (actual / "result.dat", True),

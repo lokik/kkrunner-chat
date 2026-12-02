@@ -24,9 +24,9 @@ from kkrunner.runs.records import RunStore
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="strong directory fsync semantics are currently POSIX-only")
 
 
-@pytest.mark.parametrize("existing", [False, True])
-def test_durable_write_orders_file_fsync_before_publication_and_directory_fsync(tmp_path, monkeypatch, existing):
-    path = tmp_path / "state.json"
+@pytest.mark.parametrize("existing, chmod_supported", [(True, True), (False, True), (False, False)])
+def test_durable_write_orders_file_fsync_before_publication_and_directory_fsync(tmp_path, monkeypatch, existing, chmod_supported):
+    path = tmp_path / "state.json" if existing else tmp_path / "state" / "receipts" / "state.json"
     if existing:
         path.write_text("old")
     from threading import get_ident
@@ -49,27 +49,20 @@ def test_durable_write_orders_file_fsync_before_publication_and_directory_fsync(
 
     monkeypatch.setattr(durability.os, "fsync", tracked_fsync)
     monkeypatch.setattr(durability.os, "replace", tracked_replace)
-    durability.durable_write_json(path, {"state": "running"})
-    preparation = [] if existing else [("fsync", "directory")]
-    assert events == preparation + [("fsync", "file"), ("replace", "state.json"), ("fsync", "directory")]
-    assert path.read_text() == '{"state": "running"}'
-    assert list(tmp_path.iterdir()) == [path]
-
-
-@pytest.mark.parametrize("chmod_supported", [True, False])
-def test_durable_write_creates_private_file_and_missing_parents(tmp_path, monkeypatch, chmod_supported):
     if not chmod_supported:
         def fail_chmod(*args, **kwargs):
             raise OSError("chmod unsupported")
         monkeypatch.setattr(durability.os, "chmod", fail_chmod)
-    path = tmp_path / "state" / "receipts" / "state.json"
     previous_umask = os.umask(0)
     try:
         durability.durable_write_json(path, {"state": "running"})
     finally:
         os.umask(previous_umask)
+    preparation = [] if existing else [("fsync", "directory")] * 2
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert events == preparation + [("fsync", "file"), ("replace", "state.json"), ("fsync", "directory")]
     assert path.read_text() == '{"state": "running"}'
+    assert list(path.parent.iterdir()) == [path]
 
 
 @pytest.mark.parametrize("stage, existing", [
