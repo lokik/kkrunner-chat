@@ -282,11 +282,11 @@ def validate_collection(target, files):
         files.mapping.check_local_root()
 
 
-def _collect_result_group(target, mapping, entries, transfers, *, policy, output,
+def _collect_result_group(target, mapping, directories, transfers, *, policy, output,
                           mark, version_at, baselines, digest_regular_files):
     """Apply one role's policy to its prepared destinations."""
-    directories = {path: entry for path, entry in entries.items() if entry.kind == "directory"
-                   and (entry.availability_state != "available" or not os.path.isdir(path))}
+    directories = {entry.local_path: entry for entry in directories
+                   if entry.availability_state != "available" or not os.path.isdir(entry.local_path)}
     for path in directories:
         mark(path, "pending")
     compare = output or policy == FileSyncPolicy.NEVER
@@ -294,7 +294,7 @@ def _collect_result_group(target, mapping, entries, transfers, *, policy, output
     cache_missing = not output and policy == FileSyncPolicy.MISSING
     local_info = {}
     for destination, (_, _, aliases) in tuple(transfers.items()):
-        published = any(entries[path].availability_state == "available" for path in aliases)
+        published = any(entry.availability_state == "available" for entry in aliases)
         info = None
         if compare_local or cache_missing or published:
             try:
@@ -309,15 +309,13 @@ def _collect_result_group(target, mapping, entries, transfers, *, policy, output
             state = "skipped"
         else:
             state = "pending"
-        for path in aliases:
-            mark(path, state)
+        for entry in aliases:
+            mark(entry.local_path, state)
         if state != "pending":
             del transfers[destination]
         elif compare_local:
             local_info[destination] = info
 
-    if not transfers and not directories:
-        return
     observed = _observe_file_pairs(
         target, ((path, remote) for path, (remote, _, _) in transfers.items()), local_info,
     )
@@ -333,23 +331,23 @@ def _collect_result_group(target, mapping, entries, transfers, *, policy, output
                          if item["status"] == "ok" and stat.S_ISREG(item["fingerprint"].mode) else None)
             transfer = signature is not None and signature != baselines.get(remote)
         if output:
-            for path in aliases:
-                previous = version_at(path)
+            for entry in aliases:
+                previous = version_at(entry.local_path)
                 if previous is not None and previous.digest is None and (
                         transfer or version is not None and not previous.matches(version)):
-                    raise FileVersionCaptureError(f"Published output changed before capture: {path}")
+                    raise FileVersionCaptureError(f"Published output changed before capture: {entry.local_path}")
             if not transfer and version is not None and expected is not None and version.digest != expected:
                 raise FileVersionCaptureError(f"Published output changed before capture: {destination}")
         if not transfer:
             del transfers[destination]
             message = None
             if output and policy != FileSyncPolicy.NEVER and not remote_exists and any(
-                    not entries[path].optional for path in aliases):
+                    not entry.optional for entry in aliases):
                 message = f"Declared remote output file was not created or disappeared: {remote}"
                 failure = failure or message
             state = "failed" if message else "available" if version is not None else "skipped"
-            for path in aliases:
-                mark(path, state, message, version=version)
+            for entry in aliases:
+                mark(entry.local_path, state, message, version=version)
 
     if failure is not None:
         raise FileNotFoundError(failure)
@@ -391,7 +389,7 @@ def _collect_remote_results(target, manifest, *, policy, digest_regular_files=Tr
 
     error = None
     try:
-        groups = {}
+        groups, claimed = [], set()
         for role, entries in manifest.outputs.result_groups(remote=True):
             selected = {}
             for entry in entries:
@@ -403,20 +401,20 @@ def _collect_remote_results(target, manifest, *, policy, digest_regular_files=Tr
                     raise ValueError(f"Conflicting result member: {path}")
             transfers, errors = plan_result_downloads(
                 manifest.mapping,
-                ((path, entry.remote_path, False) for path, entry in selected.items() if entry.kind == "file"),
+                ((entry, False) for entry in selected.values() if entry.kind == "file"),
                 version_at if role == "output" else None, overwrite=True,
             )
             if errors:
                 raise next(iter(errors.values()))
-            groups[role] = selected, transfers
-        outputs, output_plan = groups["output"]
-        caches, cache_plan = groups["cache"]
-        if conflict := (outputs.keys() | output_plan.keys()) & (caches.keys() | cache_plan.keys()):
-            raise ValueError(f"Conflicting result roles: {min(conflict)}")
+            names = selected.keys() | transfers.keys()
+            if conflict := claimed & names:
+                raise ValueError(f"Conflicting result roles: {min(conflict)}")
+            claimed.update(names)
+            groups.append((role, tuple(entry for entry in selected.values() if entry.kind == "directory"), transfers))
 
-        for role, (entries, transfers) in groups.items():
+        for role, directories, transfers in groups:
             _collect_result_group(
-                target, manifest.mapping, entries, transfers, policy=policy, output=role == "output",
+                target, manifest.mapping, directories, transfers, policy=policy, output=role == "output",
                 mark=partial(mark, capture=role == "output"), version_at=version_at,
                 baselines=dict(manifest.outputs.cache_baselines) if role == "cache" else {},
                 digest_regular_files=digest_regular_files,

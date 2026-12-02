@@ -15,12 +15,13 @@ from kkrunner.files import transport
 
 
 def plan_result_downloads(mapping, requests, version_at=None, *, overwrite=False):
-    """Group (path, recorded source, verify locally) requests by destination."""
+    """Group (FileEntry, verify locally) requests by destination."""
     if mapping is None:
         raise ValueError("Remote file access requires a committed file mapping")
     local_root, remote_root = Path(mapping.local_root), mapping.remote_root
     transfers, errors = {}, {}
-    for path, recorded, verify in requests:
+    for member, verify in requests:
+        path = member.local_path
         try:
             destination = directory_entry_path(os.path.abspath(path))
             entry = Path(destination)
@@ -28,7 +29,7 @@ def plan_result_downloads(mapping, requests, version_at=None, *, overwrite=False
                 raise ValueError(f"Local path {destination} is outside mapped root {local_root}")
             remote = None
             if not verify:
-                remote = recorded
+                remote = member.remote_path
                 if remote is None or not overwrite:
                     entry = local_root / relative_local_path(entry, local_root) if entry.is_symlink() else entry
                     if remote is None:
@@ -48,7 +49,7 @@ def plan_result_downloads(mapping, requests, version_at=None, *, overwrite=False
             if digest is not None and digest != version.digest:
                 raise ValueError(f"Conflicting result versions map to {destination}")
             digest = version.digest
-        aliases.append(path)
+        aliases.append(member)
         transfers[destination] = remote, digest, aliases
     return transfers, errors
 
@@ -85,8 +86,8 @@ def download_result_files(target, transfers, *, source_directory, destination_di
             result = received.get(destination, batch_error)
             version = result if isinstance(result, FileVersion) else None
             state, message = ("available", None) if version is not None else ("failed", result)
-            for path in transfers[destination][2]:
-                mark(path, state, message, version=version)
+            for member in transfers[destination][2]:
+                mark(member.local_path, state, message, version=version)
             if version is None and not best_effort and error is None:
                 error = OSError(result)
     if error is not None:
