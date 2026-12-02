@@ -160,8 +160,9 @@ def test_recovery_commits_identity_without_changing_configuration(tmp_path, monk
     assert calls == (["recover"] if reply is not None else ["recover", "status"])
     saved = manager.store.get(record.id)
     assert saved.execution == record.execution.submitted("late-job") and saved.files == record.files
-    with manager.store.observation_lock(saved):
-        pass
+    owner = manager.store.observation_lock(saved)
+    assert owner.acquire(blocking=False)
+    owner.release()
 
 
 def test_recovered_identities_without_status_join_the_normal_refresh_batch(tmp_path, monkeypatch):
