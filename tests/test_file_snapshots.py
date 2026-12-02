@@ -145,6 +145,11 @@ def test_snapshot_live_record_without_history_dependency(tmp_path):
     run.run()
     assert snapshot_file(run.record, "stdout.txt") == b"done\n"
     assert manager.store.runs() == ()
+    historical = replace(run.record, execution=replace(
+        run.record.execution, backend=BackendConfig("removed-backend"), backend_id=None))
+    historical = manager.store.save(historical)
+    assert not historical.execution.available
+    assert snapshot_file(historical, "stdout.txt") == b"done\n"
 
 
 @pytest.mark.parametrize("shared", [False, True])
@@ -195,22 +200,6 @@ def test_shared_snapshot_accepts_local_alias_into_recorded_root(tmp_path):
     root.symlink_to(moved, target_is_directory=True)
     with pytest.raises(ValueError, match="Recorded local root is no longer canonical"):
         snapshot_file(run, alias_source)
-
-
-def test_snapshot_does_not_require_captured_native_identity(tmp_path):
-    from tests._helpers import capture_output_fixture
-
-    _, run, _, source_root = running_run(tmp_path, remote=False)
-    (source_root / "result.dat").write_bytes(b"result")
-    execution = replace(run.execution, backend=BackendConfig("removed-backend"))
-    historical = replace(
-        run, state=RunState.FINISHED, file_state=RunFileState.DONE,
-        execution=replace(execution, backend_id=None), files=capture_output_fixture(run.files),
-    )
-    assert not historical.execution.available
-    reader = RunManager(RunStore(tmp_path / "imported"))
-    historical = reader.store.save(historical)
-    assert snapshot_file(historical, "result.dat") == b"result"
 
 
 def test_snapshot_literal_names_patterns_and_roles(tmp_path):

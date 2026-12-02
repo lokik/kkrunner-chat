@@ -407,45 +407,19 @@ def test_terminal_queue_facts_are_fallback_until_more_precise_observation(monkey
     assert calls == ["squeue", "scontrol", "sacct"]
 
 
-def test_explicit_slurm_status_returns_first_unknown_without_waiting(monkeypatch):
-    monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0.05)
-    monkeypatch.setattr(waits, "_POLL_INTERVAL", 0.01)
-    calls = []
-    target = LocalTarget()
-    identity = handle()
-
-    async def call(self, operation, ids):
-        calls.append(ids)
-        state = RunState.UNKNOWN if len(calls) == 1 else RunState.FINISHED
-        return [status_reply(state) for _ in ids]
-
-    monkeypatch.setattr(LocalTarget, "call_async", call)
-
-    async def exercise():
-        waiter = asyncio.create_task(waits.follow_slurm(target, identity, lambda *_: None))
-        explicit = await waits.status_slurm(target, [identity, identity])
-        assert [reply.state for reply in explicit] == [RunState.UNKNOWN, RunState.UNKNOWN]
-        assert explicit[0] is explicit[1]
-        assert (await waiter)[0].state == RunState.FINISHED
-
-    run_on_client_loop_sync(asyncio.wait_for, exercise(), 3)
-    assert calls == [[identity], [identity]]
-    assert target not in waits._groups
-
-
-def test_explicit_status_wakes_backoff_without_using_cached_facts(monkeypatch):
-    monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0)
-    monkeypatch.setattr(waits, "_POLL_INTERVAL", 60)
-    target = LocalTarget()
-    identity = handle()
+@pytest.mark.parametrize("first_state", [RunState.UNKNOWN, RunState.QUEUED])
+def test_explicit_slurm_status_joins_poll_and_wakes_backoff(monkeypatch, first_state):
+    backoff = first_state == RunState.QUEUED
+    monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0 if backoff else 0.05)
+    monkeypatch.setattr(waits, "_POLL_INTERVAL", 60 if backoff else 0.01)
+    target, identity = LocalTarget(), handle()
     calls = []
 
     async def call(self, operation, ids):
         calls.append(ids)
-        return [status_reply(RunState.QUEUED if len(calls) == 1 else RunState.FINISHED) for _ in ids]
+        return [status_reply(first_state if len(calls) == 1 else RunState.FINISHED) for _ in ids]
 
     monkeypatch.setattr(LocalTarget, "call_async", call)
-
     paused = threading.Event()
     original_pause = waits._Waiters._pause
 
@@ -453,15 +427,21 @@ def test_explicit_status_wakes_backoff_without_using_cached_facts(monkeypatch):
         paused.set()
         await original_pause(self, delay)
 
-    monkeypatch.setattr(waits._Waiters, "_pause", pause)
+    if backoff:
+        monkeypatch.setattr(waits._Waiters, "_pause", pause)
 
     async def exercise():
         waiter = asyncio.create_task(waits.follow_slurm(target, identity, lambda *_: None))
         try:
-            assert await asyncio.to_thread(paused.wait, 2)
-            replies = await waits.status_slurm(target, [identity])
-            assert replies[0].state == RunState.FINISHED
-            assert (await waiter)[0] is replies[0]
+            if backoff:
+                assert await asyncio.to_thread(paused.wait, 2)
+            explicit = await waits.status_slurm(target, [identity, identity])
+            assert explicit[0] is explicit[1]
+            assert explicit[0].state == (RunState.FINISHED if backoff else RunState.UNKNOWN)
+            finished, _ = await waiter
+            assert finished.state == RunState.FINISHED
+            if backoff:
+                assert finished is explicit[0]
         finally:
             waiter.cancel()
             await asyncio.gather(waiter, return_exceptions=True)

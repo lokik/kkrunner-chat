@@ -33,42 +33,28 @@ def test_raw_local_paths_and_stdin_are_materialized_at_submission(tmp_path):
     assert (tmp_path / "stderr.txt").read_text() == "err\n"
 
 
-@pytest.mark.parametrize("detached", [False, True])
-def test_local_direct_merged_named_output_replaces_artifact_once(tmp_path, detached):
+@pytest.mark.parametrize("detached, borrowed_role", [(False, None), (True, None), (False, "out"), (True, "err")])
+def test_local_direct_merged_named_output(tmp_path, detached, borrowed_role):
+    from contextlib import nullcontext
+
     path = tmp_path / "nested" / "out"
     path.parent.mkdir()
     path.write_bytes(b"old\n")
     alias = tmp_path / "previous"
     alias.hardlink_to(path)
-    spec = ExecutionSpec.from_declarations(
-        [sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr)"],directory=tmp_path, output_file=path, error_file="nested/out")
-    with path.open("rb") as previous:
-        run = configured_run(execution_configuration(DirectBackend), spec, detached=detached)
-        assert run.run().return_code == 0
-        assert sorted(path.read_bytes().splitlines()) == [b"err", b"out"]
-        assert previous.read() == alias.read_bytes() == b"old\n"
-        assert not path.samefile(alias)
-
-
-@pytest.mark.parametrize("detached, borrowed_role", [(False, "out"), (True, "err")])
-def test_local_direct_merged_path_and_borrowed_handle(tmp_path, detached, borrowed_role):
-    import os
-
-    path = tmp_path / "out"
-    alias = tmp_path / "alias"
-    with path.open("wb") as handle:
-        os.link(path, alias)
+    with path.open("wb") if borrowed_role else nullcontext() as handle, alias.open("rb") as previous:
         spec = ExecutionSpec.from_declarations(
-            [sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr)"],
-            directory=tmp_path,
-            output_file=handle if borrowed_role == "out" else "out",
-            error_file=handle if borrowed_role == "err" else "out",
-        )
+            (sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr)"),
+            directory=tmp_path, output_file=handle if borrowed_role == "out" else path,
+            error_file=handle if borrowed_role == "err" else "nested/out")
         run = configured_run(execution_configuration(DirectBackend), spec, detached=detached)
         assert run.run().return_code == 0
-        assert handle.closed
         assert sorted(path.read_bytes().splitlines()) == [b"err", b"out"]
-        assert os.path.samefile(path, alias)
+        if borrowed_role:
+            assert handle.closed and path.samefile(alias)
+        else:
+            assert previous.read() == alias.read_bytes() == b"old\n"
+            assert not path.samefile(alias)
 
 
 def test_raw_remote_paths_work_with_only_runner_on_target(tmp_path):

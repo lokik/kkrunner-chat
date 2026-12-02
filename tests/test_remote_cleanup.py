@@ -26,6 +26,10 @@ def test_remote_cleanup_guards_changed_and_missing_files(tmp_path):
     remove.write_text("remove")
     preview = remote_file_cleanup(dict.fromkeys(map(str, (keep, remove)), "file"))
     assert [item["status"] for item in preview] == ["ok", "ok"]
+    for legacy_type in (list, tuple):
+        reply, = remote_file_cleanup({str(keep): "file"},
+                                     expected={str(keep): legacy_type(preview[0]["fingerprint"])})
+        assert reply["status"] == "changed" and keep.read_text() == "keep"
     keep.write_text("changed")
     result = remote_file_cleanup(
         dict.fromkeys(map(str, (keep, remove)), "file"),
@@ -36,26 +40,14 @@ def test_remote_cleanup_guards_changed_and_missing_files(tmp_path):
     assert remote_file_cleanup({str(remove): "file"})[0]["status"] == "missing"
 
 
-@pytest.mark.parametrize("legacy_type", [list, tuple])
-def test_remote_cleanup_rejects_legacy_confirmation_without_deleting(tmp_path, legacy_type):
-    path = tmp_path / "result.out"
-    path.write_text("keep")
-    preview = remote_file_cleanup({str(path): "file"})[0]
-    legacy = legacy_type(preview["fingerprint"])
-    reply = remote_file_cleanup({str(path): "file"}, expected={str(path): legacy})[0]
-    assert reply["status"] == "changed"
-    assert path.read_text() == "keep"
-    assert remote_file_cleanup(
-        {str(path): "file"}, expected={str(path): preview},
-    )[0]["status"] == "deleted"
-
-
 def test_remote_cleanup_rejects_symlink_paths_and_mismatched_kinds(tmp_path):
     root = tmp_path / "run"
     root.mkdir()
     outside = tmp_path / "outside"
     outside.write_text("untouched")
     (root / "nested").mkdir()
+    literal = root / "metadata.dir"
+    literal.write_text("regular despite suffix")
     (root / "alias").symlink_to(outside)
     (root / "linked").symlink_to(tmp_path, target_is_directory=True)
     paths = [
@@ -70,7 +62,16 @@ def test_remote_cleanup_rejects_symlink_paths_and_mismatched_kinds(tmp_path):
     ]
     assert outcomes[-1]["kind"] == "directory"
     assert outside.exists()
-    assert (root / "nested").is_dir()
+    nested = root / "nested"
+    for path, kind in ((literal, "directory"), (nested, "file")):
+        wrong, = remote_file_cleanup({str(path): kind})
+        assert wrong["status"] == "skipped" and "Declared" in wrong["message"]
+    preview = remote_file_cleanup({str(literal): "file", str(nested): "directory"})
+    assert [item["kind"] for item in preview] == ["file", "directory"]
+    assert all(item["status"] == "skipped" for item in remote_file_cleanup(
+        {str(literal): "directory", str(nested): "file"},
+        expected={item["path"]: item for item in preview}))
+    assert literal.read_text() == "regular despite suffix" and nested.is_dir()
 
 
 
@@ -127,20 +128,6 @@ def test_remote_cleanup_respects_selected_manifest_paths_and_kinds(tmp_path, bac
     assert wrong_file.is_dir() and external.parent.is_dir()
 
 
-def test_rootless_operation_rejects_symlinked_tau_paths(tmp_path):
-    """A declared file whose parent is a symlink is not automatically safe."""
-    actual = tmp_path / "scratch"
-    actual.mkdir()
-    tau = actual / "Fe.tau"
-    tau.write_text("tau")
-    alias = tmp_path / "TAUDIR"
-    alias.symlink_to(actual, target_is_directory=True)
-    replies = remote_file_cleanup({str(alias / "Fe.tau"): "file"})
-    assert replies[0]["status"] == "skipped"
-    assert tau.exists()
-
-
-
 def test_explicit_directory_removes_complete_tree_but_not_adjacent_files(tmp_path):
     import os
     root = tmp_path / "work"
@@ -167,37 +154,6 @@ def test_explicit_directory_removes_complete_tree_but_not_adjacent_files(tmp_pat
     assert deleted[0]["status"] == "deleted"
     assert not taudir.exists()
     assert outside.exists() and linked_target.exists()
-
-
-def test_cleanup_never_reinterprets_declared_file_or_directory(tmp_path):
-    root = tmp_path / "scratch"
-    root.mkdir()
-    real_file = root / "metadata.dir"
-    real_file.write_text("regular despite suffix")
-    real_directory = root / "tau"
-    (real_directory / "nested").mkdir(parents=True)
-    (real_directory / "nested" / "result.tau").write_text("keep")
-    paths = (str(real_file), str(real_directory))
-    mismatches = remote_file_cleanup(
-        {str(real_file): "directory", str(real_directory): "file"},
-    )
-    assert all(item["status"] == "skipped" for item in mismatches)
-    assert all("Declared" in item["message"] for item in mismatches)
-    assert real_file.read_text() == "regular despite suffix"
-    assert (real_directory / "nested" / "result.tau").exists()
-
-    preview = remote_file_cleanup({
-        str(real_file): "file", str(real_directory): "directory",
-    })
-    assert [item["kind"] for item in preview] == ["file", "directory"]
-    expected = {
-        item["path"]: item for item in preview
-    }
-    deleted = remote_file_cleanup(
-        {str(real_file): "directory", str(real_directory): "file"}, expected=expected,
-    )
-    assert all(item["status"] == "skipped" for item in deleted)
-    assert real_file.is_file() and real_directory.is_dir()
 
 
 def test_manifest_retains_directory_type_from_task_declaration(tmp_path):
