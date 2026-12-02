@@ -26,6 +26,16 @@ def test_portable_call(portable_endpoint):
     operation = Operation.standalone(portable_add)
     assert portable_endpoint.call(operation, 19, 23) == 42
     assert asyncio.run(portable_endpoint.call_async(operation, 19, 23)) == 42
+    if isinstance(portable_endpoint, LocalTarget):
+        value = object()
+
+        def identity(argument):
+            assert argument is value
+            return argument
+
+        operation = Operation.standalone(identity)
+        assert portable_endpoint.call(operation, value) is value
+        assert asyncio.run(portable_endpoint.call_async(operation, value)) is value
 
 
 @portable
@@ -92,7 +102,10 @@ def test_invocation_modes_preserve_arguments_and_output(portable_endpoint, mode,
 
 @portable
 async def portable_controlled_start(request, *, emit, control, output=True):
-    await emit("started", {"remote_id": request["id"], "state": "running"})
+    if isinstance(request, dict):
+        await emit("started", {"remote_id": request["id"], "state": "running"})
+    else:
+        assert request == "saved"
     if output or await control.readline() != b"follow\n":
         raise RuntimeError("Expected output subscription")
     await emit("out", b"following")
@@ -100,10 +113,11 @@ async def portable_controlled_start(request, *, emit, control, output=True):
         raise RuntimeError("Expected output unsubscription")
     await emit("terminal", {"state": "finished", "return_code": 0})
 
-@pytest.mark.parametrize("portable_endpoint, cancel_waiter", [
-    (LocalTarget, False), (LoopbackSshTransport, True),
+@pytest.mark.parametrize("portable_endpoint, cancel_waiter, submitting", [
+    (LocalTarget, False, True), (LoopbackSshTransport, True, True),
+    (LocalTarget, False, False), (LoopbackSshTransport, False, False),
 ], indirect=["portable_endpoint"])
-def test_subscription_roundtrip_survives_waiter_cancellation(portable_endpoint, cancel_waiter):
+def test_subscription_roundtrip_survives_waiter_cancellation(portable_endpoint, cancel_waiter, submitting):
     from kkrunner.client.output import OutputObservers
 
     async def verify():
@@ -118,13 +132,17 @@ def test_subscription_roundtrip_survives_waiter_cancellation(portable_endpoint, 
                 subscription.remove(listener)
 
         call = await portable_endpoint.open_call(
-            Operation.standalone(portable_controlled_start), {"id": "test"},
-            output, output=False,
+            Operation.standalone(portable_controlled_start), {"id": "test"} if submitting else "saved",
+            output, output=False, submitting=submitting,
         )
         try:
-            assert await asyncio.wait_for(call.wait(acceptance=True), 5) == ({
-                "remote_id": "test", "state": "running",
-            }, None)
+            if submitting:
+                assert await asyncio.wait_for(call.wait(acceptance=True), 5) == ({
+                    "remote_id": "test", "state": "running",
+                }, None)
+            else:
+                with pytest.raises(RuntimeError, match="no submission"):
+                    await call.wait(acceptance=True)
             waiter = asyncio.create_task(call.wait(subscription))
             await asyncio.sleep(0)
             if cancel_waiter:
@@ -193,19 +211,6 @@ def test_local_live_invocation_preserves_native_message_objects():
     asyncio.run(check())
 
 
-def test_local_operation_receives_and_returns_native_python_objects():
-    value = object()
-
-    def sync(argument):
-        assert argument is value
-        return argument
-
-    operation = Operation.standalone(sync)
-    target = LocalTarget()
-    assert target.call(operation, value) is value
-    assert asyncio.run(target.call_async(operation, value)) is value
-
-
 @portable
 async def portable_async_identity(value):
     return value
@@ -218,36 +223,6 @@ def test_ordinary_operations_do_not_execute_coroutines(portable_endpoint):
         target.call(operation, 42)
     with pytest.raises(TypeError, match="Native operation must be synchronous"):
         asyncio.run(target.call_async(operation, 42))
-
-
-@portable
-async def portable_controlled_follow(identity, *, emit, control, output=True):
-    if output or await control.readline() != b"follow\n":
-        raise RuntimeError("Expected output subscription")
-    assert identity == "saved"
-    await emit("terminal", {"state": "finished", "return_code": 0})
-
-
-def test_existing_observation_rejects_submission_wait_but_can_subscribe(portable_endpoint):
-    from kkrunner.client.output import OutputObservers
-
-    async def verify():
-        subscription = OutputObservers()
-        call = await portable_endpoint.open_call(
-            Operation.standalone(portable_controlled_follow), "saved", lambda *_: None,
-            submitting=False, output=False,
-        )
-        try:
-            with pytest.raises(RuntimeError, match="no submission"):
-                await call.wait(acceptance=True)
-            subscription.add(lambda *_: None)
-            assert await asyncio.wait_for(call.wait(subscription), 5) == decode_reply({
-                "state": "finished", "return_code": 0,
-            })
-        finally:
-            await call.close()
-
-    asyncio.run(verify())
 
 
 @pytest.mark.parametrize("portable_endpoint, known, output, start", [
