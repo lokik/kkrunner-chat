@@ -297,7 +297,7 @@ class Run:
                 self._release_observation()
                 # Receipt cleanup must not hold file ownership.
                 if receipt is not None:
-                    acknowledge_receipts(receipt, result=True)
+                    acknowledge_receipts(receipt)
             except BaseException as exc:
                 if error is None:
                     error = exc
@@ -388,8 +388,6 @@ class Run:
             def confirmed():
                 nonlocal accepted
                 accepted = True
-                if manager is not None:
-                    acknowledge_receipts(self._record, submission=True)
                 if on_submitted is not None:
                     # Notification is not part of the launch transaction.
                     try:

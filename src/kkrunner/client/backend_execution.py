@@ -46,15 +46,14 @@ def status_executions(*executions):
     return tuple(observed[identity] for identity in identities)
 
 
-def acknowledge_native(execution, operation):
-    """Acknowledge an existing receipt only through a supported native operation."""
-    identity = execution.submission_key if operation == "acknowledge_submission" else execution.backend_id
-    if identity is None or not execution.available:
+def acknowledge_native(execution):
+    """Acknowledge the final receipt of an identified native execution."""
+    if execution.backend_id is None or not execution.available:
         return False
     backend = execution.backend.implementation
-    if not hasattr(backend, operation):
+    if not hasattr(backend, "acknowledge"):
         return False
-    return execution.target.call(Operation.for_backend(backend, operation), identity)
+    return execution.target.call(Operation.for_backend(backend, "acknowledge"), execution.backend_id)
 
 
 def recover_submission(execution, *, submitted_at=None):

@@ -350,8 +350,12 @@ KKRunner is installed on the target.
 supervisor for receipts and recovery. A new supervised Run uses
 ``stream``: the launching operation creates a socketpair and passes
 one endpoint to the supervisor. The initial follower is installed before the
-program starts, without waiting for a later connection. The submission receipt
-is still persisted before releasing the supervisor. Local and SSH clients use
+program starts, without waiting for a later connection. The supervisor persists
+one receipt containing its native identity and initial state before releasing the
+producer; the same receipt is updated until the final outcome is acknowledged.
+The submission key must identify a unique launch. Finish active supervised
+runs with their original version before switching to this receipt format.
+Local and SSH clients use
 the same streaming-call contract for acceptance, output and terminal facts.
 Later attachment uses the named FOLLOW socket. Cancelling observation closes
 only the follower; a detached calculation continues. The separate backend

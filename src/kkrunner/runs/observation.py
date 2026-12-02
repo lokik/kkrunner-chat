@@ -133,7 +133,7 @@ def finish_observed_files(record, ownership=None, *, collect=True, retrieve_ende
     if ownership is not None:
         ownership.close()
     if collect and record.file_state.is_finalizing:
-        run_files.acknowledge_receipts(current, result=True)
+        run_files.acknowledge_receipts(current)
     return current
 
 
@@ -156,9 +156,8 @@ def _recover_submission_owned(record):
         if (observation := recovery.get("status")) is not None:
             status = decode_job_status(observation)
     finally:
-        # Persist a valid identity before ACK or any further backend query.
+        # Persist a valid identity before any further backend query.
         recovered = record.update_native(status, backend_id=backend_id, recover_unobserved=True)
-        run_files.acknowledge_receipts(recovered, submission=True)
     return recovered, status is None
 
 
