@@ -52,9 +52,7 @@ def current_input_file(files):
             and Path(entry.local_path).is_relative_to(path)
         )
     else:
-        version = next((entry.version for entry in files.input_members
-                        if entry.local_path == path and entry.version is not None), None)
-        current = version is not None and version.is_current(path)
+        current = primary.version is not None and primary.version.is_current(path)
     return path if current else None
 
 
@@ -92,7 +90,6 @@ class FileVersion:
         cls,
         path: str | Path,
         *,
-        previous: FileVersion | None = None,
         digest: bool = True,
         strict: bool = False,
         expected: FileVersion | None = None,
@@ -101,16 +98,13 @@ class FileVersion:
     ) -> "FileVersion":
         """Capture live identity, optionally requiring existing evidence.
 
-        Previous is a reuse hint; expected is a binding constraint. Strict
-        capture requires a regular file and the requested identity (metadata or
+        Expected is a binding constraint. Strict capture requires a
+        regular file and the requested identity (metadata or
         digest); best effort may return incomplete evidence. Only unbound strict
         digest capture retries unstable content. A supplied fingerprint is fresh
         evidence from this operation, not a recorded or reusable observation.
         """
         if expected is not None:
-            if previous is not None:
-                raise ValueError("Capture accepts previous or expected, not both")
-            previous = expected
             digest = digest or expected.digest is not None
         strict = strict or expected is not None or sync
         resolved = Path(normalized_local_path(path))
@@ -129,8 +123,8 @@ class FileVersion:
                     fingerprint.size != expected.fingerprint.size
                     or expected.digest is None and fingerprint != expected.fingerprint):
                 raise FileVersionCaptureError(f"File identity changed before capture: {resolved}")
-            reuse = (digest and previous is not None and fingerprint == previous.fingerprint
-                     and (not strict or previous.digest is not None))
+            reuse = (expected is not None and expected.digest is not None
+                     and fingerprint == expected.fingerprint)
             content_digest = None
             if digest and not reuse:
                 for _ in range(_STABLE_CAPTURE_ATTEMPTS if strict and expected is None else 1):
@@ -144,7 +138,7 @@ class FileVersion:
                         break
                 if strict and content_digest is None:
                     raise FileVersionCaptureError(f"Cannot capture stable contents of {resolved}")
-            current = previous if reuse else cls(fingerprint, content_digest)
+            current = expected if reuse else cls(fingerprint, content_digest)
             if expected is not None and not expected.matches(current):
                 raise FileVersionCaptureError(f"File identity changed before capture: {resolved}")
             if sync and (reuse or not digest):

@@ -35,15 +35,13 @@ def observe_file_contents(path, before=None, *, digest=True, sync=False):
     with stream:
         opened = stat_identity(info)
         before = opened if before is None else before
-        content_digest = None
+        hasher = None
         stable = opened == before
         if stable and digest:
             hasher = hashlib.sha256()
             while chunk := stream.read(1024 * 1024):
                 hasher.update(chunk)
             stable = stat_identity(os.fstat(stream.fileno())) == before
-            if stable:
-                content_digest = hasher.hexdigest()
         if sync and stable:
             os.fsync(stream.fileno())
         elif sync and not digest:
@@ -51,7 +49,7 @@ def observe_file_contents(path, before=None, *, digest=True, sync=False):
         after = stat_identity(os.stat(path))
         if sync and stable and after != before:
             raise OSError(errno.EAGAIN, "File changed during synchronization", path)
-    return after, content_digest if after == before else None
+    return after, hasher.hexdigest() if hasher is not None and stable and after == before else None
 
 
 @portable

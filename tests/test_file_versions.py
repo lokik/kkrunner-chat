@@ -25,12 +25,9 @@ def test_file_version_identity_and_metadata_only_capture(tmp_path):
     assert FileVersion.capture(path, expected=version).matches(version) is False
     assert version.matches(content_version) and not content_version.matches(version)
     assert not FileVersion(None).matches(FileVersion(None))
-    with pytest.raises(ValueError, match="previous or expected"):
-        FileVersion.capture(path, previous=content_version, expected=version)
-    assert FileVersion.capture(path, previous=content_version, digest=False).digest is None
     info = path.stat()
     os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
-    refreshed = FileVersion.capture(path, previous=content_version)
+    refreshed = FileVersion.capture(path, expected=content_version)
     assert refreshed == content_version and refreshed.fingerprint != content_version.fingerprint
 
     replacement = tmp_path / "replacement"

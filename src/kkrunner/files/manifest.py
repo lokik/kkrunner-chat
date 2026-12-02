@@ -300,7 +300,8 @@ class OutputFiles:
                        and entry.local_path is not None)
         state = FileState.CURRENT
         for observed in chain(map(directory_state, directories),
-                              (version.state(path) for path, version in self.versions_by_path().items())):
+                              (entry.version.state(entry.local_path) for entry in self.entries
+                               if entry.version is not None)):
             if observed is FileState.OVERWRITTEN:
                 return observed
             if observed is FileState.UNAVAILABLE or (
