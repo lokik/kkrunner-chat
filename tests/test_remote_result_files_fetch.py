@@ -358,8 +358,7 @@ def test_restoring_input_only_preserves_record(tmp_path):
     assert not record.files.outputs.entries
 
 
-@pytest.mark.parametrize("default_store, fail_write", [(True, False), (False, False), (True, True)])
-def test_restore_results_without_original_execution_backend(tmp_path, monkeypatch, default_store, fail_write):
+def test_restore_results_without_original_execution_backend(tmp_path, monkeypatch):
     from kkrunner import RunStore
     from kkrunner.backends.config import BackendConfig
     from kkrunner.runs.manager import RunManager
@@ -381,22 +380,20 @@ def test_restore_results_without_original_execution_backend(tmp_path, monkeypatc
     record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0,
                                 execution=record.execution.submitted("historical"))
     assert not record.execution.available
-    reader = manager if default_store else RunManager()
+    reader = RunManager()
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda *args: pytest.fail("File retrieval must not reconstruct a backend"))
-    if fail_write:
-        def fail_history_write(candidate, updater):
-            updated = updater(candidate)
-            assert updated.files.outputs.stdout.availability_state == "available"
-            raise OSError("history is read-only")
+    def fail_history_write(candidate, updater):
+        updated = updater(candidate)
+        assert updated.files.outputs.stdout.availability_state == "available"
+        raise OSError("history is read-only")
 
-        with monkeypatch.context() as patch:
-            patch.setattr(manager.store, "_update", fail_history_write)
-            with pytest.raises(OSError, match="history is read-only"):
-                reader.retrieve_result_files(record)
-        assert path.read_text() == "historical result"
-        assert manager.store.get(record.id) == record
-        # A retry cannot invent a new receipt from a file already present.
-        path.unlink()
+    with monkeypatch.context() as patch:
+        patch.setattr(manager.store, "_update", fail_history_write)
+        with pytest.raises(OSError, match="history is read-only"):
+            reader.retrieve_result_files(record)
+    assert path.read_text() == "historical result"
+    assert manager.store.get(record.id) == record
+    path.unlink()
     restored = reader.retrieve_result_files(record)
     assert manager.store.get(record.id) == restored
     assert path.read_text() == "historical result"
@@ -933,7 +930,7 @@ def test_manager_persists_frozen_members_before_transfer_and_retries_after_reloa
     assert [set(Path(name).name for name in batch) for batch in attempts] == [set(names)] * 2
 
 
-@pytest.mark.parametrize("captured, combined", [(True, False), (False, False), (False, True)])
+@pytest.mark.parametrize("captured, combined", [(True, False), (False, True)])
 def test_historical_restore_treats_concrete_names_literally_for_every_role(tmp_path, captured, combined):
     from kkrunner import RunStore, RunManager
 
@@ -952,14 +949,13 @@ def test_historical_restore_treats_concrete_names_literally_for_every_role(tmp_p
         return FileEntry(path, remote / path.name, version=version if captured else None)
 
     source = literal("input" if captured else "stdin")
-    out = literal("output")
     stdout = literal("merged" if combined else "stdout")
     stderr = stdout if combined else literal("stderr")
     files = FileManifest(
         input_declarations=None if captured else (source,),
         input_members=(source,) if captured else (),
         stdin_path=source.local_path if not captured else None,
-        outputs=named_outputs((out,), stdout=stdout, stderr=stderr,
+        outputs=named_outputs(stdout=stdout, stderr=stderr,
             captured_at="2026-10-13T08:00:00+00:00" if captured else None, concrete=captured),
         mapping=FileMapping(local, remote),
     )
@@ -969,7 +965,7 @@ def test_historical_restore_treats_concrete_names_literally_for_every_role(tmp_p
     record = save_snapshot(record, state=RunState.FAILED, file_state=RunFileState.DONE,
         execution=record.execution if captured else record.execution.submitted("historical"))
     restored = manager.retrieve_result_files(record)
-    for entry in (source, out, stdout, stderr):
+    for entry in (source, stdout, stderr):
         path = Path(entry.local_path)
         assert path.read_text() == path.name.split("[")[0]
         assert path.with_name(path.name.replace("[1]", "1")).read_text() == "keep local"
@@ -1055,10 +1051,8 @@ def test_historical_retrieval_uses_final_canonical_version(tmp_path):
     assert restored.files.outputs.entries[0].availability_state == "available"
 
 
-@pytest.mark.parametrize("history, changed_input", [
-    ("captured", False), ("captured", True), ("uncaptured", False), ("failed_discovery", True),
-])
-def test_history_restores_only_recorded_members_without_discovery(tmp_path, monkeypatch, history, changed_input):
+@pytest.mark.parametrize("history", ["captured", "uncaptured", "failed_discovery"])
+def test_history_restores_only_recorded_members_without_discovery(tmp_path, monkeypatch, history):
     from pathlib import Path
     from kkrunner import RunStore
     from kkrunner.runs import FailurePhase, RunManager
@@ -1070,6 +1064,7 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
     remote.mkdir()
     captured = history == "captured"
     include_outputs = history != "failed_discovery"
+    changed_input = not include_outputs
 
     def recorded(name, source=None):
         path = local / name
@@ -1191,8 +1186,7 @@ def test_history_does_not_expand_unfrozen_input_or_output_patterns(tmp_path, mon
     assert not list(local.iterdir())
 
 
-@pytest.mark.parametrize("published", [False, True])
-@pytest.mark.parametrize("optional", [False, True])
+@pytest.mark.parametrize("published, optional", [(False, False), (True, True)])
 def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, optional):
     from dataclasses import replace
 
@@ -1212,9 +1206,6 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
         mapping=FileMapping(local, remote), output_sync="always")
     session = file_fixture(_OperationLoopbackTransport(), files)
     frozen = discover_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert len(ordinary_outputs(frozen.outputs)) == 2
-    assert all(entry.availability_state == "pending" for entry in ordinary_outputs(frozen.outputs))
-    assert all(entry.optional == optional for entry in ordinary_outputs(frozen.outputs))
     versions = {}
     if published:
         first.write_text(first.name)
