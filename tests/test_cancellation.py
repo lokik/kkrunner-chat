@@ -194,12 +194,15 @@ def test_queued_cancellation_uses_confirmed_submission_facts(mode, monkeypatch):
 @pytest.mark.parametrize("observe, first_outcome, interrupted", [
     (False, "running", False), (True, "error", False),
     (False, "cancelled", True), (False, "error", True), (False, "finished", False),
+    *((False, stage, False) for stage in ("publish_error", "publish_error_loop", "publish_interrupt")),
 ])
 def test_concurrent_cancellation_shares_result_and_allows_retry(observe, first_outcome, interrupted, monkeypatch):
     job, execution, _ = _controlled_job(already_running=True)
     entered, release, observing = Event(), Event(), Event()
-    failure = OSError("connection lost")
+    publication = first_outcome.startswith("publish")
+    failure = OSError("publication failed" if publication else "connection lost")
     interruption = KeyboardInterrupt("requester interrupted")
+    attempts, requester = [], None
     status = (ExecutionStatus(RunState.FINISHED, return_code=0) if first_outcome == "finished"
               else ExecutionStatus(RunState.CANCELLED, return_code=-15))
     original_observe = execution._observe
@@ -212,6 +215,8 @@ def test_concurrent_cancellation_shares_result_and_allows_retry(observe, first_o
     @live_cancel
     async def cancel(record):
         assert record.execution.backend_id == "job-1"
+        if publication:
+            assert get_ident() != requester
         execution.cancel_calls += 1
         if execution.cancel_calls == 1:
             entered.set()
@@ -229,6 +234,26 @@ def test_concurrent_cancellation_shares_result_and_allows_retry(observe, first_o
         assert deferred is None
         return value, error, interruption if execution.cancel_calls == 1 else None
 
+    def request_cancel():
+        nonlocal requester
+        requester = get_ident()
+        if first_outcome == "publish_error_loop":
+            async def request():
+                return job.cancel()
+            return asyncio.run(request())
+        return job.cancel()
+
+    if publication:
+        original = job._publish_observation
+
+        def publish(reply, before):
+            assert get_ident() == requester
+            attempts.append(reply)
+            if len(attempts) == 1:
+                raise interruption if first_outcome == "publish_interrupt" else failure
+            return original(reply, before)
+
+        monkeypatch.setattr(job, "_publish_observation", publish)
     execution.cancel = cancel
     execution._observe = observe_job
     if interrupted:
@@ -238,80 +263,40 @@ def test_concurrent_cancellation_shares_result_and_allows_retry(observe, first_o
         try:
             if observe:
                 assert observing.wait(5)
-            first = pool.submit(job.cancel)
+            first = pool.submit(request_cancel)
             assert entered.wait(5)
             second = _join_cancel(pool, job, monkeypatch)
             release.set()
             for caller in (first, second):
-                if interrupted and caller is first:
+                if (interrupted or first_outcome == "publish_interrupt") and caller is first:
                     with pytest.raises(KeyboardInterrupt) as caught:
                         caller.result(timeout=5)
                     assert caught.value is interruption
                     if first_outcome == "error":
                         assert caught.value.__cause__ is failure
-                elif first_outcome == "error":
+                elif first_outcome in ("error", "publish_error", "publish_error_loop"):
                     with pytest.raises(OSError) as caught:
                         caller.result(timeout=5)
                     assert caught.value is failure
                 else:
                     assert caller.result(timeout=5) == (
-                        status if first_outcome in ("cancelled", "finished") else ExecutionStatus(RunState.RUNNING)
+                        ExecutionStatus(RunState.RUNNING) if first_outcome == "running" else status
                     )
             assert execution.cancel_calls == 1
-            if first_outcome not in ("cancelled", "finished"):
+            retry = first_outcome in ("running", "error", "publish_error", "publish_error_loop")
+            if retry:
                 assert job.state == RunState.RUNNING
-                assert job.cancel() == status
+                assert request_cancel() == status
             if observation is not None:
                 observation.result(timeout=5)
             assert (job.state, job.record.return_code) == (status.state, status.return_code)
             assert job.cancel() is None
-            assert execution.cancel_calls == (1 if first_outcome in ("cancelled", "finished") else 2)
+            assert execution.cancel_calls == 1 + int(retry)
+            if publication:
+                assert attempts == [status, status]
         finally:
             release.set()
             execution.cancelled.set()
-
-
-@pytest.mark.parametrize("in_loop, error_type", [(False, OSError), (True, OSError), (False, KeyboardInterrupt)])
-def test_cancellation_publication_belongs_to_requester(in_loop, error_type, monkeypatch):
-    job, execution, _ = _controlled_job(already_running=True)
-    original = job._publish_observation
-    failure = error_type("publication interrupted")
-    status = ExecutionStatus(RunState.CANCELLED, return_code=-15)
-    attempts, calls = [], []
-    caller = get_ident()
-
-    @live_cancel
-    async def cancel(record):
-        assert get_ident() != caller
-        calls.append(record.execution.backend_id)
-        return status
-
-    def publish(reply, before):
-        assert get_ident() == caller
-        attempts.append(reply)
-        if len(attempts) == 1:
-            raise failure
-        return original(reply, before)
-
-    monkeypatch.setattr(execution, "cancel", cancel)
-    monkeypatch.setattr(job, "_publish_observation", publish)
-
-    async def request():
-        return job.cancel()
-
-    def invoke():
-        return asyncio.run(request()) if in_loop else job.cancel()
-
-    with pytest.raises(error_type) as caught:
-        invoke()
-    assert caught.value is failure
-    if error_type is OSError:
-        assert job.state == RunState.RUNNING
-        assert invoke() == status
-    assert (job.state, job.record.return_code) == (RunState.CANCELLED, -15)
-    assert job.cancel() is None
-    assert attempts == [status, status]
-    assert calls == ["job-1"] * (2 if error_type is OSError else 1)
 
 
 def test_cancel_while_observation_closes_reports_undispatched_request():
