@@ -1,5 +1,6 @@
 """Regression tests for the transient supervisor FOLLOW service."""
 
+from kkrunner.backends.contracts import decode_reply
 from pathlib import Path
 
 import asyncio
@@ -119,7 +120,7 @@ def test_supervisor_replays_and_delivers_live_output(tmp_path, _socket_path, res
             expected = saved + b"after"
             assert output.read_bytes() == expected
             await asyncio.wait_for(streams.finish(terminal), 2)
-            assert await asyncio.wait_for(follower, 2) == dict(terminal, output_drained=True)
+            assert await asyncio.wait_for(follower, 2) == decode_reply(dict(terminal, output_drained=True))
             assert out.getvalue() == expected[initial["out"]:]
             assert err.getvalue() == (b"" if merged else b"warning"[initial["err"]:])
             assert offsets == ({"out": len(expected)} if merged else {"out": len(expected), "err": 7})
@@ -490,7 +491,7 @@ def test_unnamed_output_is_live_only_without_spool_files(tmp_path, _socket_path,
             await streams.publish("err", b"warning")
             streams.sync()
             await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
-            assert (await asyncio.wait_for(follower, 2))["return_code"] == 0
+            assert (await asyncio.wait_for(follower, 2))[0].return_code == 0
             assert out.getvalue() == b"observed"
             assert err.getvalue() == b"warning"
             assert list(tmp_path.iterdir()) == []
@@ -595,7 +596,7 @@ def test_live_only_channel_is_delivered_during_named_channel_replay(tmp_path, _s
             await asyncio.wait_for(_wait_registered(streams), 2)
             await streams.publish(live, b"live output")
             await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
-            assert (await asyncio.wait_for(task, 2))["state"] == "finished"
+            assert (await asyncio.wait_for(task, 2))[0].state == "finished"
             assert sinks[named].getvalue() == b"previous named output"
             assert sinks[live].getvalue() == b"live output"
         finally:
@@ -962,7 +963,7 @@ def test_supervisor_can_unsubscribe_without_closing_owner_connection(tmp_path, d
             if failure:
                 facts["output_error"] = "receiver failed"
             await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
-            assert await asyncio.wait_for(waiter, 2) == facts
+            assert await asyncio.wait_for(waiter, 2) == decode_reply(facts)
             assert not streams.stop_requested.done()
             assert chunks == ([] if failure else [("out", b"before")])
             assert offsets == dict(stdout_offset=0 if failure else 6, stderr_offset=0)
@@ -1208,20 +1209,6 @@ def test_supervisor_follow_rejects_invalid_cursor_before_connecting(monkeypatch)
 
 
 
-@pytest.mark.parametrize("payload", [b"null", b"{}", b'{"state":"invalid"}', b"{invalid"])
-def test_supervisor_rejects_invalid_terminal_facts_as_protocol_error(payload):
-    from tests._helpers import read_frames as receive
-
-    async def check():
-        reader = asyncio.StreamReader()
-        reader.feed_data(STREAM_MAGIC + _HEADER.pack(b"T", 0, len(payload)) + payload)
-        reader.feed_eof()
-        with pytest.raises(StreamProtocolError, match="terminal frame|status frame JSON"):
-            await receive(reader).__anext__()
-
-    asyncio.run(check())
-
-
 @pytest.mark.parametrize("reason", ["control_eof", "control_error", "terminal"])
 def test_follow_socket_uses_relay_outcome_for_disconnect(_socket_path, reason):
 
@@ -1309,7 +1296,7 @@ def test_supervisor_follow_cleanup_preserves_received_facts(_socket_path, monkey
             monkeypatch.setattr(asyncio, "open_unix_connection", open_with_failing_cleanup)
             observation = collect_socket(path, {"out": 0}, io.BytesIO(), None, paths={"out": "saved"})
             if terminal:
-                assert await asyncio.wait_for(observation, 2) == {"state": "finished", "return_code": 0}
+                assert await asyncio.wait_for(observation, 2) == decode_reply({"state": "finished", "return_code": 0})
             else:
                 expected = asyncio.CancelledError if cleanup_error is asyncio.CancelledError else ObservationUnavailable
                 with pytest.raises(expected):

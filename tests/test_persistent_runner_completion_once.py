@@ -1,5 +1,6 @@
 """Durable Run completion: passive reads, once-only commits and observation recovery."""
 
+from kkrunner.backends.contracts import decode_reply
 from kkrunner.runs.records import RunRecord
 
 import kkrunner.client.file_session as file_session_module
@@ -46,7 +47,7 @@ def _run(tmp_path, monkeypatch, *, manager=None, acknowledgements=None, record=N
         assert operation.method == "follow" and identity == run.backend_id
         observing.set()
         assert await asyncio.to_thread(complete.wait, 5)
-        return reply
+        return decode_reply(reply)
 
     def call(target, operation, identity, *args, **kwargs):
         if operation.method == "status":

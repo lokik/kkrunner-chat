@@ -77,7 +77,7 @@ class _ControlledExecution:
         self.observation_calls += 1
         if not await asyncio.to_thread(self.cancelled.wait, 5):
             raise TimeoutError("test did not cancel job")
-        return {"state": "cancelled"}
+        return ExecutionStatus(RunState.CANCELLED), {}
 
     def status(self, backend_id):
         return self.native_status
@@ -414,7 +414,7 @@ def test_cancel_while_observation_closes_reports_undispatched_request():
     closing, release_close = Event(), Event()
 
     async def observe(*args, **kwargs):
-        return ExecutionStatus(RunState.UNKNOWN), None, None
+        return ExecutionStatus(RunState.UNKNOWN), {}
 
     def close():
         closing.set()
@@ -507,7 +507,7 @@ def test_subscription_reused_across_submission_and_observation(monkeypatch):
     async def observe(*args, **kwargs):
         assert subscription.enabled
         seen.append(subscription)
-        return ExecutionStatus(RunState.FINISHED, return_code=0), None, None
+        return ExecutionStatus(RunState.FINISHED, return_code=0), {}
 
     with monkeypatch.context() as patch:
         patch.setattr(client_loop, "_client_loop", unexpected)
@@ -558,7 +558,7 @@ def test_native_cleanup_drains_dispatched_cancellation(idle, cancel_error, inter
     async def observe(*args, **kwargs):
         observing.set()
         assert await asyncio.to_thread(entered.wait, 5)
-        return status if failure else ExecutionStatus(RunState.RUNNING), None, None
+        return status if failure else ExecutionStatus(RunState.RUNNING), {}
 
     def close():
         closed.append(pending.done())
@@ -779,7 +779,7 @@ def test_native_observation_and_notification_commit_on_caller(monkeypatch):
     async def observe(*args, **kwargs):
         assert get_ident() != caller
         events.append("observe")
-        return ExecutionStatus(RunState.FINISHED, return_code=0), None, None
+        return ExecutionStatus(RunState.FINISHED, return_code=0), {}
 
     def close():
         assert get_ident() == caller

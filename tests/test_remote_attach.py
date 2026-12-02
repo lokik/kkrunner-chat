@@ -2,6 +2,7 @@ from tests._helpers import named_outputs
 from tests._helpers import execution_configuration, configured_run
 from kkrunner.client.backend_execution import status_executions
 
+from kkrunner.backends.contracts import decode_reply
 from kkrunner.files import OutputFiles
 from tests._helpers import native_run
 from dataclasses import replace
@@ -107,7 +108,7 @@ def test_remote_attachment_replays_named_stream_from_start(tmp_path, monkeypatch
         assert options[other + "_offset"] is None
         follows.append(identity)
         receive(b"complete output\n", kind)
-        return {"state": "unknown", "message": "observer disconnected"}
+        return decode_reply({"state": "unknown", "error": "observer disconnected"})
 
     monkeypatch.setattr(SshTarget, "call", unexpected)
     monkeypatch.setattr(SshTarget, "call_stream", unexpected)

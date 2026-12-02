@@ -3,6 +3,7 @@
 Tests do not require SSH, PSI/J, Slurm, or a background server.
 """
 
+from kkrunner.backends.contracts import decode_reply
 from tests._helpers import execution_configuration
 
 from ._helpers import file_fixture
@@ -55,7 +56,7 @@ class _BackendExecution:
 
     async def _observe(self, record, *, follow_options=None):
         self.native_status = ExecutionStatus(RunState.FINISHED, return_code=0)
-        return {"state": "finished", "return_code": 0}
+        return self.native_status, {}
 
     def status(self, backend_id):
         self.status_calls += 1
@@ -207,7 +208,7 @@ def test_incomplete_live_output_does_not_replace_native_result_or_files(tmp_path
     phase = FailurePhase.EXECUTION if state is RunState.FAILED else None
 
     async def observe(*args, **kwargs):
-        return ExecutionStatus(state, return_code=code, failure_phase=phase), OSError("FOLLOW stream truncated"), None
+        return ExecutionStatus(state, return_code=code, failure_phase=phase), {"output_error": "FOLLOW stream truncated"}
 
     execution._observe = observe
     seen = []
@@ -412,9 +413,9 @@ def test_subscription_replays_only_missing_terminal_output(tmp_path, delivered, 
                 assert options["stdout_offset"] == 0
                 if delivered:
                     on_output(b"saved\n"[:delivered], "out")
-                return {"state": "finished", "return_code": 0, "output_drained": delivered == 6}
+                return decode_reply({"state": "finished", "return_code": 0, "output_drained": delivered == 6})
             calls.append("file replay")
-            assert identity == {}
+            assert identity is True
             assert options["stdout_offset"] == delivered
             return await super().follow(
                 operation, identity, on_output, subscription=subscription, **options,
@@ -450,7 +451,7 @@ def test_reattached_terminal_result_survives_output_observation_failure(tmp_path
         async def follow(self, *args, **kwargs):
             if reply is None:
                 raise OSError("output connection lost")
-            return reply
+            return decode_reply(reply)
 
         async def call_async(self, *args, **kwargs):
             pytest.fail("A known terminal outcome requires no new status query")
@@ -518,7 +519,7 @@ def test_live_direct_cancellation_uses_process_owning_call(detached):
 
             async def wait(self):
                 calls.append("outcome")
-                return {"state": "cancelled", "return_code": -15}
+                return decode_reply({"state": "cancelled", "return_code": -15})
 
         class Transport(TransportTarget):
             def call(self, *args):
@@ -678,8 +679,8 @@ def test_delayed_native_observation_cannot_replace_newer_evidence(tmp_path, monk
         if race == "late_follow_after_exit":
             entered.set()
             assert await asyncio.to_thread(release.wait, 5)
-            return ExecutionStatus(RunState.UNKNOWN), None, None
-        return exit_status, None, None
+            return ExecutionStatus(RunState.UNKNOWN), {}
+        return exit_status, {}
 
     @live_cancel
     async def cancel(record):
@@ -737,7 +738,7 @@ def test_observation_cannot_replace_accepted_native_identity(backend_name):
                 assert token == "accepted"
                 # A completion reply may echo an identity (Direct does).
                 # Observation is not a new submission.
-                return {"state": "finished", "return_code": 0, "remote_id": "other"}
+                return decode_reply({"state": "finished", "return_code": 0, "remote_id": "other"})
 
             async def call_async(self, operation, tokens):
                 calls.append((operation.method, tokens))
@@ -789,7 +790,7 @@ def test_direct_independent_follow_uses_subscription_and_saved_offset(detached):
                 assert options["subscription"] is subscription
                 assert options["stdout_offset"] == 2
                 on_output(b"ved", "out")
-                return {"state": "finished", "return_code": 0, "output_drained": True}
+                return decode_reply({"state": "finished", "return_code": 0, "output_drained": True})
 
         binding = native_call_run(BackendConfig("direct"), Transport(), backend_id="saved", detached=detached)
         binding.add_output_listener(lambda text, kind: received.append((text, kind)))
@@ -826,7 +827,7 @@ def test_completed_live_call_replays_only_unconfirmed_requested_named_output(tmp
             facts = {"state": "finished", "return_code": 0}
             if drained is not None:
                 facts["output_drained"] = drained
-            return facts
+            return decode_reply(facts)
 
     class Target(LocalTarget):
         async def follow(self, operation, identity, on_output, **options):
@@ -862,10 +863,10 @@ def test_native_receipt_is_committed_before_optional_replay(failure, caplog, mon
         async def follow(self, operation, identity, on_output, **options):
             if operation.backend is not None:
                 calls.append("native")
-                return {"state": "finished", "return_code": 0,
-                        "output_pending": failure == "pending", "output_drained": False}
+                return decode_reply({"state": "finished", "return_code": 0,
+                                     "output_pending": failure == "pending", "output_drained": False})
             calls.append("replay")
-            assert identity == {}
+            assert identity is True
             assert run.record.state is RunState.FINISHED
             assert run.record.return_code == 0
             assert run._observer is asyncio.current_task()
@@ -877,7 +878,7 @@ def test_native_receipt_is_committed_before_optional_replay(failure, caplog, mon
                 raise KeyboardInterrupt("replay interrupted")
             if failure == "late_listener":
                 on_output(b"saved", "out")
-                return {"output_drained": True}
+                return None, {"output_drained": True}
             raise OSError("replay failed")
 
         def call(self, *args, **kwargs):
@@ -925,7 +926,7 @@ def test_read_only_follow_uses_saved_execution_and_raw_bytes():
             assert operation.method == "follow"
             assert options["subscription"] is None
             on_output(b"output", "out")
-            return {"state": "finished", "return_code": 0}
+            return decode_reply({"state": "finished", "return_code": 0})
 
     run = native_call_run(BackendConfig("direct"), Target(), backend_id="saved")
     seen = []

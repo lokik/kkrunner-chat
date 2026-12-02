@@ -1,5 +1,6 @@
 """Framed FOLLOW transport keeps native output and SSH diagnostics separate."""
 
+from kkrunner.backends.contracts import decode_reply
 from tests._helpers import execution_configuration, configured_run, read_frames
 
 import asyncio
@@ -70,7 +71,7 @@ def test_framed_transport_delivers_distinct_channels_without_diagnostic_leak():
         chunks = []
         terminal = await observe_command(process, lambda chunk, kind, offset: chunks.append((kind, chunk)))
         assert chunks == [("out", b"stdout\n"), ("err", b"stderr\n")]
-        assert terminal == {"state": "finished", "return_code": 0}
+        assert terminal == decode_reply({"state": "finished", "return_code": 0})
     asyncio.run(check())
 
 
@@ -93,43 +94,22 @@ def test_framed_transport_preserves_terminal_receipt_when_helper_exits_nonzero()
             b"remote helper traceback\n", returncode=2,
         )
         terminal = await observe_command(process, lambda *_: None)
-        assert terminal == {"state": "finished", "return_code": 0}
+        assert terminal == decode_reply({"state": "finished", "return_code": 0})
     asyncio.run(check())
 
 
 @pytest.mark.parametrize("payload", [
-    b"null", b"[]", b"42", b'{"missing":"state"}', b'{"state":"invalid"}', b"{invalid",
+    b"null", b"[]", b"42", b'{"output_drained":true}', b'{"state":"invalid"}',
+    b'{"state":"submitting"}', b'{"state":"finished","return_code":"0"}', b"{invalid",
 ])
-def test_terminal_frame_rejects_invalid_outcomes(payload):
+def test_invocation_rejects_invalid_terminal_facts(payload):
     from kkrunner.remote.stream import _HEADER
 
     async def check():
-        source = _reader_with(STREAM_MAGIC + _HEADER.pack(b"T", 0, len(payload)) + payload)
-        with pytest.raises(StreamProtocolError, match="terminal frame|status frame JSON"):
-            await read_frames(source).__anext__()
-    asyncio.run(check())
-
-
-def test_invalid_terminal_frame_terminates_observer_and_preserves_error():
-    from kkrunner.remote.stream import _HEADER
-
-    async def check():
-        payload = b"null"
         process = _FinishedCommand(STREAM_MAGIC + _HEADER.pack(b"T", 0, len(payload)) + payload)
-        with pytest.raises(StreamProtocolError, match="Invalid terminal frame outcome"):
+        with pytest.raises(StreamProtocolError, match="terminal frame|status frame JSON"):
             await observe_command(process, lambda *_: None)
-        assert process.terminated is False or process.returncode == 0
-    asyncio.run(check())
 
-
-@pytest.mark.parametrize("state", tuple(RunState))
-def test_terminal_frame_accepts_every_run_state(state):
-    from kkrunner.remote.stream import _HEADER
-
-    async def check():
-        payload = ('{"state":"' + state.value + '"}').encode()
-        source = _reader_with(STREAM_MAGIC + _HEADER.pack(b"T", 0, len(payload)) + payload)
-        assert await read_frames(source).__anext__() == ("terminal", 0, {"state": state.value})
     asyncio.run(check())
 
 
@@ -174,7 +154,7 @@ def test_follow_rejects_data_after_terminal_receipt():
         )
         call = open_framed_call(process, lambda *_: None, submitting=False)
         try:
-            assert await call.wait() == {"state": "finished", "return_code": 0}
+            assert await call.wait() == decode_reply({"state": "finished", "return_code": 0})
             with pytest.raises(StreamProtocolError, match="data after terminal frame"):
                 await call._task
         finally:
@@ -439,7 +419,7 @@ def test_framed_start_callback_is_single_use(accept_start, count):
             if accept_start:
                 seen.append(await call.wait(acceptance=True))
             if accept_start and count == 1:
-                assert await call.wait() == terminal
+                assert await call.wait() == decode_reply(terminal)
             else:
                 with pytest.raises(StreamProtocolError, match="Unexpected execution-start frame"):
                     await call.wait()
@@ -447,7 +427,7 @@ def test_framed_start_callback_is_single_use(accept_start, count):
             await call.close()
 
     asyncio.run(check())
-    assert seen == ([started] if accept_start else [])
+    assert seen == ([(started, None)] if accept_start else [])
 
 
 @pytest.mark.parametrize("kind,offset", [("out", 12), ("terminal", 0), ("started", 0)])
@@ -564,7 +544,7 @@ def test_completed_uncontrolled_framed_call_closes_stdin():
         process.stdin = SimpleNamespace(
             is_closing=lambda: bool(closed), close=lambda: closed.append(True),
         )
-        assert await observe_command(process, lambda *_: None) == {"state": "finished"}
+        assert await observe_command(process, lambda *_: None) == decode_reply({"state": "finished"})
         assert closed == [True]
 
     asyncio.run(check())
@@ -582,7 +562,7 @@ def test_call_publishes_native_receipt_before_ssh_cleanup(failure, caplog):
         process.stderr = asyncio.StreamReader()
         call = open_framed_call(process, lambda *_: None, submitting=False)
         process.stdout.feed_data(STREAM_MAGIC + _PROTOCOL.encode("terminal", terminal))
-        assert await asyncio.wait_for(call.wait(), 1) == terminal
+        assert await asyncio.wait_for(call.wait(), 1) == decode_reply(terminal)
         assert not call._task.done()
         if failure == "trailing":
             process.stdout.feed_data(b"unexpected trailing bytes")
@@ -592,7 +572,7 @@ def test_call_publishes_native_receipt_before_ssh_cleanup(failure, caplog):
         if failure != "diagnostics":
             process.stderr.feed_eof()
         await call.close()
-        assert await call.wait() == terminal
+        assert await call.wait() == decode_reply(terminal)
         if failure != "eof":
             assert "Transport failed after response" in caplog.text
 
@@ -650,9 +630,9 @@ def test_ssh_receiver_failure_keeps_control_and_receipt_channel_open():
             assert commands == [b"unfollow\n", b"cancel\n"]
             process.stdout.feed_data(_PROTOCOL.encode("terminal", {"state": "cancelled", "return_code": -15}))
             process.stdout.feed_eof()
-            assert await asyncio.wait_for(waiter, 2) == {
+            assert await asyncio.wait_for(waiter, 2) == decode_reply({
                 "state": "cancelled", "return_code": -15, "output_error": "receiver failed",
-            }
+            })
         finally:
             process.stdout.feed_eof()
             await call.close()

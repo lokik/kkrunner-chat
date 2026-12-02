@@ -386,6 +386,6 @@ async def controlled_named_files(completion, emit, *, stdout_path=None, stderr_p
 
 @portable
 @depends_on(controlled_named_files)
-async def observe_named_files(completion, *, emit, **options):
-    """Expose the named-file reader as an application message producer."""
-    await emit("terminal", await controlled_named_files(completion, emit, **options))
+async def observe_named_files(complete, *, emit, **options):
+    """Observe files until completion, without borrowing native status facts."""
+    await emit("terminal", await controlled_named_files({} if complete else None, emit, **options))

@@ -18,9 +18,9 @@ def test_warning_promoted_to_exception_preserves_submission_certainty(accepted):
         async def wait(self, *, acceptance=False):
             assert acceptance
             if accepted:
-                return {"state": "running", "remote_id": "accepted", "mpi_warning": "without MPI"}
+                return {"state": "running", "remote_id": "accepted", "mpi_warning": "without MPI"}, None
             return {"state": "failed", "failure_phase": "launch", "error": "cannot launch",
-                    "mpi_warning": "without MPI"}
+                                 "mpi_warning": "without MPI"}, None
 
     class Target(TransportTarget):
         async def open_call(self, *args, **kwargs):
@@ -88,7 +88,7 @@ def test_interrupted_live_wait_preserves_accepted_native_reply(backend, monkeypa
     class Call:
         async def wait(self, *, acceptance=False):
             assert acceptance
-            return {"remote_id": "accepted", "state": "running"}
+            return {"remote_id": "accepted", "state": "running"}, None
 
     class Target(TransportTarget):
         async def open_call(self, *args, **kwargs):
@@ -134,7 +134,11 @@ def test_interruption_preserves_only_already_received_submission_facts(outcome):
                 with pytest.raises(asyncio.CancelledError):
                     await waiter
             else:
-                assert await waiter == facts
+                reply = await waiter
+                if outcome == "accepted":
+                    assert reply == (facts, None)
+                else:
+                    assert reply == ({}, decode_job_status(facts))
         finally:
             await call.close()
 
@@ -194,7 +198,7 @@ def test_submission_dispatch_preserves_confirmation_and_request_ownership(backen
     class Call:
         async def wait(self, *, acceptance=False):
             assert acceptance
-            return facts
+            return facts, None
 
         async def close(self):
             pass

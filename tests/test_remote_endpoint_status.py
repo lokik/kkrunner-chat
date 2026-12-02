@@ -1,5 +1,6 @@
 """Backend execution status and recovery remain separate from client file transfer."""
 
+from kkrunner.backends.contracts import decode_reply
 from kkrunner.files import FileMapping
 
 from tests._helpers import named_outputs
@@ -170,10 +171,11 @@ def test_read_only_live_follow_uses_saved_execution_and_streams(monkeypatch, fro
             "stdout_offset": 0 if from_start else None, "stderr_offset": None,
         }
         on_output(b"output", "out")
-        return {"state": "finished", "return_code": 0}
+        return decode_reply({"state": "finished", "return_code": 0, "output_drained": True})
 
     monkeypatch.setattr(SshTarget, "follow", follow)
     facts = follow_record(record, lambda data, kind: received.append((kind, data)), from_start=from_start)
-    assert facts == {"state": "finished", "return_code": 0}
+    assert facts == {"state": "finished", "return_code": 0, "failure_phase": None,
+                     "error": None, "output_drained": True}
     assert received == [("out", b"output")]
     assert record.state == RunState.RUNNING

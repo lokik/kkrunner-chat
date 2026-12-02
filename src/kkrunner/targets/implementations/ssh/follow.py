@@ -19,7 +19,7 @@ def _close_control(process):
     return False
 
 
-def open_framed_call(process, on_output, *, output=True, submitting=True):
+def open_framed_call(process, on_output, *, output=True, submitting=True, decode=None):
     from ...calls import Call
 
     async def send(command):
@@ -39,7 +39,7 @@ def open_framed_call(process, on_output, *, output=True, submitting=True):
         await follow_framed_command(process, emit)
 
     return Call(invoke, send, on_output=on_output, retire=retire,
-                output=output, submitting=submitting)
+                output=output, submitting=submitting, decode=decode)
 
 
 async def follow_framed_command(process, emit):

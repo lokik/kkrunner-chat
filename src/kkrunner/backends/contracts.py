@@ -62,21 +62,26 @@ class ObservationUnavailable(OSError):
         self.backend_id = backend_id
 
 
-def confirm_submission(facts):
-    """Classify a native acceptance independently of the transport lifetime."""
-    # An identity confirms acceptance even if execution has already failed.
-    # Without it, only an explicit pre-execution failure proves rejection.
+def decode_reply(facts):
+    """Decode native observation facts, excluding submission-only metadata."""
+    return decode_job_status(facts), {key: facts[key] for key in ("output_drained", "output_error")
+                                      if key in facts}
+
+
+def confirm_submission(facts, status=None):
+    """Classify acceptance on its owner; reuse an already decoded final status."""
     if not isinstance(facts, dict):
         raise ObservationUnavailable("Invalid backend submission reply")
     token = facts.get("remote_id")
     if token is not None and (not isinstance(token, str) or not token):
         raise ObservationUnavailable("Backend returned an invalid execution identity")
-    try:
-        status = decode_job_status(facts)
-    except (TypeError, ValueError) as exc:
-        if token:
-            raise ObservationUnavailable(str(exc), backend_id=token) from exc
-        raise
+    if status is None:
+        try:
+            status = decode_job_status(facts)
+        except (TypeError, ValueError) as exc:
+            if token:
+                raise ObservationUnavailable(str(exc), backend_id=token) from exc
+            raise
     if token:
         if facts.get("mpi_warning") is not None:
             try:
@@ -89,20 +94,6 @@ def confirm_submission(facts):
     ):
         raise SubmissionNotStarted(status.message or "Backend rejected submission", status=status)
     raise ObservationUnavailable("Backend returned no execution identity")
-
-
-def confirmed_response(facts):
-    """A completed native operation or an independent reader's delivery receipt."""
-    if not isinstance(facts, dict):
-        return False
-    if "state" not in facts:
-        return (type(facts.get("output_drained")) is bool
-                and facts.keys() <= {"output_drained", "output_error"}
-                and ("output_error" not in facts or isinstance(facts["output_error"], str)))
-    try:
-        return decode_job_status(facts).state.is_terminal
-    except (TypeError, ValueError):
-        return False
 
 
 class ControlReader(Protocol):

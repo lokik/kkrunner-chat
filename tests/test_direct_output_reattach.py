@@ -79,14 +79,14 @@ def test_direct_follow_local_and_portable_ssh(tmp_path, remote, offset):
         async def observe():
             return await asyncio.wait_for(transport.follow(
                 Operation.for_backend(DirectBackend, "follow"), token,
-                lambda data, kind: received.append((kind, data)),
+                lambda data, kind, offset: received.append((kind, data)),
                 stdout_path=str(output), stderr_path=None,
                 stdout_offset=offset, stderr_offset=None, poll_interval=0.05,
             ), timeout=5)
 
-        facts = asyncio.run(observe())
-        assert facts["state"] == "finished"
-        assert facts["return_code"] is None
+        status, _ = asyncio.run(observe())
+        assert status.state == RunState.FINISHED
+        assert status.return_code is None
         assert {kind for kind, _ in received} == {"out"}
         expected = b"first\nsecond\n"[offset:]
         assert b"".join(chunk for _, chunk in received) == expected
@@ -111,7 +111,7 @@ def test_stopping_direct_follow_does_not_cancel_calculation(tmp_path, remote):
         async def observe():
             task = asyncio.create_task(transport.follow(
                 Operation.for_backend(DirectBackend, "follow"), token,
-                lambda data, kind: None, stdout_path=str(output),
+                lambda data, kind, offset: None, stdout_path=str(output),
                 stderr_path=None, stderr_offset=None, poll_interval=0.05,
             ))
             await asyncio.sleep(0.2)

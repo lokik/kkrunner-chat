@@ -1,5 +1,6 @@
 """Shared subscribed observation owns invocation cleanup."""
 
+from kkrunner.backends.contracts import decode_reply
 import asyncio
 from unittest.mock import AsyncMock
 
@@ -56,7 +57,8 @@ def test_target_follow_settles_real_call_and_preserves_confirmed_facts(observati
         following = TestTarget().follow(None, "saved", lambda *_: None,
                                         subscription=subscription, completion=completion)
         if observation == "terminal":
-            assert await asyncio.wait_for(following, 2) is facts
+            from kkrunner.execution import ExecutionStatus, RunState
+            assert await asyncio.wait_for(following, 2) == (ExecutionStatus(RunState.FINISHED, 7), {})
         else:
             expected = cleanup if observation == "unknown" else failure
             with pytest.raises(type(expected)) as caught:
@@ -95,7 +97,7 @@ def test_cancel_control_write_does_not_retire_invocation(write_fails):
                 send.assert_awaited_once_with(b"cancel")
             # A failed control write must not retire the invocation.
             release.set()
-            assert await call.wait() == facts
+            assert await call.wait() == decode_reply(facts)
         finally:
             await call.close()
 
@@ -131,7 +133,7 @@ def test_completion_forwarding_survives_subscription_control_write(write_fails):
             waiting = asyncio.create_task(call.wait(subscription, completion=completion))
             await asyncio.wait_for(changing.wait(), 1)
             completion.set_result({"state": "finished"})
-            assert await asyncio.wait_for(waiting, 1) == {"state": "finished"}
+            assert await asyncio.wait_for(waiting, 1) == decode_reply({"state": "finished"})
             assert commands == [b"follow", b"complete"]
             assert write_fails or released.is_set()
         finally:
@@ -157,7 +159,7 @@ def test_completion_control_failure_does_not_cancel_invocation():
                     OutputObservers(lambda *_: None), completion=completion,
                 ), 1)
             terminal.set_result(facts)
-            assert await call.wait() == facts
+            assert await call.wait() == decode_reply(facts)
         finally:
             await call.close()
 
@@ -179,30 +181,35 @@ def test_terminal_reply_retires_pending_completion_and_subscription():
             await asyncio.sleep(0)
             facts = {"state": "finished"}
             terminal.set_result(facts)
-            assert await asyncio.wait_for(waiting, 1) == facts
+            reply = await asyncio.wait_for(waiting, 1)
+            assert reply == decode_reply(facts)
             assert not completion.done()
             completion.cancel()
             send.assert_not_awaited()
             # A subsequent subscription can wait without the retired waiter.
-            assert await call.wait(subscription) == facts
+            assert await call.wait(subscription) is reply
         finally:
             await call.close()
 
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("accepted", [False, True])
-@pytest.mark.parametrize("fails", [False, True])
-def test_submission_prefers_real_acceptance_over_invocation_result(accepted, fails, monkeypatch):
+@pytest.mark.parametrize("state, fails", [
+    (None, False), (None, True), ("running", False), ("running", True),
+    ("not-a-native-state", False), ("not-a-native-state", True),
+])
+def test_submission_prefers_real_acceptance_over_invocation_result(state, fails, monkeypatch):
+    from kkrunner.backends.contracts import ObservationUnavailable, confirm_submission
+
     async def exercise():
-        acceptance = {"state": "running", "remote_id": "job"}
+        acceptance = {"state": state, "remote_id": "job"}
         outcome = {"state": "failed"}
         failure = RuntimeError("invocation failed")
         ended = asyncio.Event()
 
         async def invoke(emit):
             try:
-                if accepted:
+                if state is not None:
                     await emit("started", acceptance)
                 if fails:
                     raise failure
@@ -219,20 +226,26 @@ def test_submission_prefers_real_acceptance_over_invocation_result(accepted, fai
 
             with monkeypatch.context() as patch:
                 patch.setattr(asyncio, "wait", unexpected)
-                if accepted:
-                    assert await call.wait(acceptance=True) == acceptance
+                if state == "not-a-native-state":
+                    with pytest.raises(ObservationUnavailable) as error:
+                        confirm_submission(*(await call.wait(acceptance=True)))
+                    assert error.value.backend_id == "job"
+                elif state is not None:
+                    assert await call.wait(acceptance=True) == (acceptance, None)
                 elif fails:
                     with pytest.raises(RuntimeError) as error:
                         await call.wait(acceptance=True)
                     assert error.value is failure
                 else:
-                    assert await call.wait(acceptance=True) == outcome
+                    receipt = await call.wait(acceptance=True)
+                    assert receipt == ({}, decode_reply(outcome)[0])
+                    assert receipt[1] is (await call.wait())[0]
                 if fails:
                     with pytest.raises(RuntimeError) as error:
                         await call.wait()
                     assert error.value is failure
                 else:
-                    assert await call.wait() == outcome
+                    assert await call.wait() == decode_reply(outcome)
         finally:
             await call.close()
 
@@ -266,9 +279,9 @@ def test_cancelled_wait_does_not_retire_invocation(acceptance_wait):
             await asyncio.sleep(0)
             await asyncio.sleep(0)
             release.set()
-            assert await second == (acceptance if acceptance_wait else outcome)
-            assert await call.wait(acceptance=True) == acceptance
-            assert await call.wait() == outcome
+            assert await second == ((acceptance, None) if acceptance_wait else decode_reply(outcome))
+            assert await call.wait(acceptance=True) == (acceptance, None)
+            assert await call.wait() == decode_reply(outcome)
         finally:
             await call.close()
 
@@ -305,7 +318,7 @@ def test_local_close_retires_owned_task_without_control_write(outcome):
             with pytest.raises(RuntimeError, match="native failure"):
                 await call.wait()
         else:
-            assert await call.wait() == {"state": "finished"}
+            assert await call.wait() == decode_reply({"state": "finished"})
         await call.close()
 
     asyncio.run(exercise())
@@ -347,7 +360,7 @@ def test_ssh_close_gives_control_eof_before_retiring_task(monkeypatch, graceful)
         assert released.is_set()
         assert call._task.done()
         if graceful:
-            assert await call.wait() == {"state": "finished"}
+            assert await call.wait() == decode_reply({"state": "finished"})
         else:
             assert call._task.cancelled()
 
@@ -371,7 +384,7 @@ def test_wait_without_subscription_only_forwards_requested_completion(monkeypatc
             if forward:
                 completion = loop.create_future()
                 completion.set_result(None)
-                assert await asyncio.wait_for(call.wait(completion=completion), 1) is facts
+                assert await asyncio.wait_for(call.wait(completion=completion), 1) == decode_reply(facts)
                 control.assert_awaited_once_with(b"complete")
             else:
                 loop.call_soon(terminal.set_result, facts)
@@ -381,7 +394,7 @@ def test_wait_without_subscription_only_forwards_requested_completion(monkeypatc
 
                 with monkeypatch.context() as patch:
                     patch.setattr(asyncio, "create_task", unexpected)
-                    assert await call.wait() is facts
+                    assert await call.wait() == decode_reply(facts)
                 control.assert_not_awaited()
         finally:
             await call.close()
@@ -427,7 +440,7 @@ def test_completed_invocation_needs_no_control_tasks_or_cleanup_wait(transport, 
                 with pytest.raises(asyncio.CancelledError):
                     await call.wait(subscription, completion=completion)
             else:
-                assert await call.wait(subscription, completion=completion) == {"state": "finished"}
+                assert await call.wait(subscription, completion=completion) == decode_reply({"state": "finished"})
             completion.assert_not_awaited()
             await call.close()
             await call.close()
@@ -439,7 +452,7 @@ def test_completed_invocation_needs_no_control_tasks_or_cleanup_wait(transport, 
             with pytest.raises(asyncio.CancelledError):
                 await call.wait()
         else:
-            assert await call.wait() == {"state": "finished"}
+            assert await call.wait() == decode_reply({"state": "finished"})
 
     asyncio.run(exercise())
 
@@ -469,7 +482,7 @@ def test_failed_control_close_still_retires_invocation(outcome, caplog):
         call = Call(invoke, AsyncMock(), retire=retire)
         await entered.wait()
         if outcome == "terminal":
-            assert await call.close() is facts
+            assert await call.close() == decode_reply(facts)
             assert "control close failed" in caplog.text
         else:
             with pytest.raises(OSError, match="control close failed"):
@@ -521,7 +534,7 @@ def test_interrupted_follow_keeps_only_confirmed_exit(terminal, interruption):
         else:
             subscription.add(lambda *_: None)
         if terminal:
-            assert await asyncio.wait_for(task, 2) == facts
+            assert await asyncio.wait_for(task, 2) == decode_reply(facts)
         else:
             expected = asyncio.CancelledError if interruption == "cancel" else RuntimeError
             with pytest.raises(expected):
@@ -562,7 +575,7 @@ def test_interrupted_wait_preserves_only_received_outcomes(outcome, forward):
                     await waiter
                 assert caught.value is failure
             else:
-                assert await waiter is facts
+                assert await waiter == decode_reply(facts)
             assert not completion.done()
         finally:
             completion.cancel()

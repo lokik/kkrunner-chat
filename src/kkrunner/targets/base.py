@@ -39,13 +39,14 @@ class Target:
         return target_to_dict(self)
 
     async def open_call(self, operation, argument, on_output, *,
-                        submitting=True, output=True, **options):
+                        submitting=True, output=True, decode=None, **options):
         """Open an invocation with explicitly requested local I/O and output.
 
         A submitting invocation publishes acceptance; a follow invocation does not.
         Operation keyword arguments are passed to the implementation; live file
         handles are only supplied to local invocations.
-        The native operation owns its control command semantics.
+        The native operation owns its control command semantics. An independent
+        reader may select its own result decoder instead of the native one.
         """
         raise NotImplementedError
 
