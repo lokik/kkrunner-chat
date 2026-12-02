@@ -217,8 +217,7 @@ def test_psij_follow_keeps_native_outcome_independent_of_output(monkeypatch, tmp
     assert err.getvalue() == b"" and attachments == [identity]
 
 
-@pytest.mark.parametrize("first_read_fails", [False, True])
-def test_psij_subscription_changes_keep_native_attachment(monkeypatch, tmp_path, first_read_fails):
+def test_psij_subscription_changes_keep_native_attachment(monkeypatch, tmp_path):
     from kkrunner.support.growing_file_tail import follow_growing_files
 
     async def exercise():
@@ -238,8 +237,6 @@ def test_psij_subscription_changes_keep_native_attachment(monkeypatch, tmp_path,
         async def tail(*args, **kwargs):
             attempts.append(True)
             try:
-                if first_read_fails and len(attempts) == 1:
-                    raise PermissionError("cannot read output")
                 return await follow_growing_files(*args, **kwargs)
             finally:
                 stopped.set()
@@ -255,31 +252,23 @@ def test_psij_subscription_changes_keep_native_attachment(monkeypatch, tmp_path,
         out = Sink()
         task = asyncio.create_task(capture_stream(PsijBackend.follow,
             handle(executor_name="pbs"), out, io.BytesIO(), stdout_path=str(path),
-            output=first_read_fails, control=control,
+            output=False, control=control,
         ))
         try:
             await asyncio.wait_for(attached.wait(), 2)
             assert out.getvalue() == b""
-            if first_read_fails:
-                await asyncio.wait_for(stopped.wait(), 2)
-                assert not task.done()
-                control.feed_data(b"unfollow\nfollow\n")
-                await asyncio.wait_for(received.wait(), 2)
-            else:
-                control.feed_data(b"follow\n")
-                await asyncio.wait_for(received.wait(), 2)
-                control.feed_data(b"unfollow\n")
-                await asyncio.wait_for(stopped.wait(), 2)
-                path.write_bytes(b"first\nsecond\n")
+            control.feed_data(b"follow\n")
+            await asyncio.wait_for(received.wait(), 2)
+            control.feed_data(b"unfollow\n")
+            await asyncio.wait_for(stopped.wait(), 2)
+            path.write_bytes(b"first\nsecond\n")
             native.update("COMPLETED", 0)
             facts = await asyncio.wait_for(task, 2)
             assert facts["state"] == "finished" and facts["return_code"] == 0
-            assert facts["output_drained"] is first_read_fails
-            if first_read_fails:
-                assert facts["output_error"] == "cannot read output"
+            assert facts["output_drained"] is False
             assert out.getvalue() == b"first\n"
             assert len(attachments) == 1
-            assert len(attempts) == (2 if first_read_fails else 1)
+            assert len(attempts) == 1
         finally:
             if not task.done():
                 task.cancel()

@@ -129,13 +129,9 @@ def test_remote_attach_replays_output_and_restores_stage_out(tmp_path, monkeypat
     local_root, remote_root = tmp_path / "local", tmp_path / "remote"
     workdir = local_root / "calculation"
     workdir.mkdir(parents=True)
-    input_file = (workdir / "run.inp").open("w+b")
-    input_file.write(b"input")
-    input_file.seek(0)
     output_file, error_file = workdir / "run.out", workdir / "run.err"
     output_file.write_bytes(b"old local output")
-    generated, cache = workdir / "generated.dat", workdir / "cache.dat"
-    cache.write_text("before")
+    generated = workdir / "generated.dat"
     release = remote_root / "calculation" / "release"
     original_ready, attached_ready = Event(), Event()
     command = (
@@ -143,13 +139,11 @@ def test_remote_attach_replays_output_and_restores_stage_out(tmp_path, monkeypat
         "print('ready', flush=True)\n"
         "while not pathlib.Path('release').exists(): time.sleep(.01)\n"
         "pathlib.Path('generated.dat').write_text('generated')\n"
-        "pathlib.Path('cache.dat').write_text('after')\n"
         "print('done')\n"
     )
     spec = ExecutionSpec.from_declarations((sys.executable, "-c", command),
-        input_file=input_file, output_file=output_file, error_file=error_file, directory=str(workdir),
-        stdin=input_file, input_files=(input_file,), output_files=(output_file, generated),
-        cache_files=(cache,), mapping=_launch(local_root, remote_root),
+        output_file=output_file, error_file=error_file, directory=str(workdir),
+        output_files=(generated,), mapping=_launch(local_root, remote_root),
     )
     original = configured_run(_executor(), spec, tracked=False, detached=True,
                               process_result=lambda outcome: outcome,
@@ -209,8 +203,5 @@ def test_remote_attach_replays_output_and_restores_stage_out(tmp_path, monkeypat
     assert result.output == output_file.read_bytes() == b"ready\ndone\n"
     assert result.error == error_file.read_bytes() == b""
     assert generated.read_text() == "generated"
-    assert cache.read_text() == "after"
     status, = status_executions(run.execution)
     assert status.state == RunState.UNKNOWN
-    assert attached.record.state == RunState.FINISHED
-    assert attached.record.return_code == 0

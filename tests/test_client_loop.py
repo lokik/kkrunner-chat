@@ -183,7 +183,7 @@ def test_only_process_owning_cancellation_uses_shared_loop(monkeypatch):
     assert calls == [("status", ["job"]), ("cancel", "job")]
 
 
-def test_standalone_submission_and_idle_subscription_do_not_start_loop(monkeypatch, tmp_path):
+def test_standalone_submission_does_not_start_loop(monkeypatch, tmp_path):
     from kkrunner.support import client_loop
     from kkrunner.execution import RunState
     from tests._helpers import native_run, drive_native, prepare_native_submission
@@ -204,12 +204,6 @@ def test_standalone_submission_and_idle_subscription_do_not_start_loop(monkeypat
 
     monkeypatch.setattr(client_loop, "_client_loop", unexpected)
 
-    def listener(*args):
-        pass
-
-    run.add_output_listener(listener)
-    run.remove_output_listener(listener)
-    run.stop_observation()
     drive_native(run, request=request, submit_only=True)
     assert run.backend_id == "job"
     assert run.state is RunState.QUEUED

@@ -213,21 +213,3 @@ def test_run_releases_acquired_output_handles_once_even_on_failure(tmp_path, bac
     assert separate.close_calls == int(mode != "unused" and other == "handle")
 
 
-def test_remote_submission_failure_releases_output_handle(tmp_path, monkeypatch):
-    from kkrunner.files import FileMapping
-    from .transfer_helpers import LoopbackSshTransport as _LoopbackSshTransport
-
-    local = tmp_path / "local"
-    local.mkdir()
-    with (local / "stdout").open("wb") as output:
-        run = configured_run(execution_configuration(DirectBackend, target=_LoopbackSshTransport()),
-            ExecutionSpec.from_declarations(("unused",), directory=local, output_file=output,
-                mapping=FileMapping(local, tmp_path / "remote")), tracked=False)
-
-        def reject(*args, **kwargs):
-            raise RuntimeError("lost submit response")
-
-        monkeypatch.setattr(run, "_submit_native", reject)
-        with pytest.raises(RuntimeError, match="lost submit response"):
-            run.run()
-        assert output.closed

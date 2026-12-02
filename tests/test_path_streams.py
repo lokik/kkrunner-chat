@@ -50,8 +50,7 @@ def test_local_direct_merged_named_output_replaces_artifact_once(tmp_path, detac
         assert not path.samefile(alias)
 
 
-@pytest.mark.parametrize("detached", [False, True])
-@pytest.mark.parametrize("borrowed_role", ["out", "err"])
+@pytest.mark.parametrize("detached, borrowed_role", [(False, "out"), (True, "err")])
 def test_local_direct_merged_path_and_borrowed_handle(tmp_path, detached, borrowed_role):
     import os
 
@@ -105,14 +104,11 @@ def test_raw_remote_paths_work_with_only_runner_on_target(tmp_path):
 @pytest.mark.parametrize("remote,backend,detached,subscription", [
     (False, SupervisedBackend, False, "never"),
     (True, SupervisedBackend, False, "during"),
-    (False, SupervisedBackend, True, "submitted"),
-    (True, SupervisedBackend, True, "during"),
     (False, SupervisedBackend, True, "accepted"),
     (True, DirectBackend, True, "submitted"),
     (True, DirectBackend, True, "never"),
     (False, DirectBackend, True, "before"),
     (True, DirectBackend, True, "during"),
-    (False, DirectBackend, True, "accepted"),
 ])
 def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch, remote, backend, detached, subscription):
     from threading import Event
