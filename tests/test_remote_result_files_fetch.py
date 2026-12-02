@@ -330,35 +330,6 @@ def test_historical_wildcard_restores_frozen_canonical_members(tmp_path):
     assert not tuple((local / "changed").iterdir())
 
 
-def test_restore_results_without_original_execution_backend(tmp_path, monkeypatch):
-    local, remote = paired_directories(tmp_path)
-    entry = FileEntry(local / "result.dat", remote / "result.dat")
-    Path(entry.remote_path).write_text("historical result")
-    manager, record = _history(tmp_path, FileManifest(outputs=named_outputs(stdout=entry),
-        mapping=FileMapping(local, remote)), backend=BackendConfig("removed-backend"), return_code=0)
-    assert not record.execution.available
-    reader = RunManager()
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions",
-                        lambda *args: pytest.fail("File retrieval must not reconstruct a backend"))
-
-    def fail_history_write(candidate, updater):
-        assert updater(candidate).files.outputs.stdout.availability_state == "available"
-        raise OSError("history is read-only")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(manager.store, "_update", fail_history_write)
-        with pytest.raises(OSError, match="history is read-only"):
-            reader.retrieve_result_files(record)
-    path = Path(entry.local_path)
-    assert path.read_text() == "historical result"
-    assert manager.store.get(record.id) == record
-    path.unlink()
-    restored = reader.retrieve_result_files(record)
-    assert manager.store.get(record.id) == restored
-    assert path.read_text() == "historical result"
-    assert restored.files.outputs.stdout.availability_state == "available"
-
-
 def test_historical_alias_retry_preserves_existing_file(tmp_path, monkeypatch):
     from kkrunner.files.transfer import send_archive
 
@@ -841,12 +812,17 @@ def test_collection_preserves_previous_identity(tmp_path, case):
             assert not first.exists()
 
 
-def test_interrupted_history_publication_commits_completed_members(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", ["transfer", "history"])
+def test_historical_publication_preserves_completed_members(tmp_path, monkeypatch, failure):
     local, remote = paired_directories(tmp_path)
     entries = tuple(_recorded(local, remote, name) for name in ("result[1].dat", "result[2].dat"))
     files = FileManifest(mapping=FileMapping(local, remote),
         outputs=OutputFiles(declarations=None, members=entries, captured_at="2026-10-13T08:00:00+00:00"))
-    manager, record = _history(tmp_path, files, return_code=0)
+    manager, record = _history(tmp_path, files, backend=BackendConfig("removed-backend"), return_code=0)
+    assert not record.execution.available
+    reader = RunManager()
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions",
+                        lambda *_: pytest.fail("File retrieval must not reconstruct a backend"))
     publish = transfer._publish_staged_file
     published = []
 
@@ -857,21 +833,37 @@ def test_interrupted_history_publication_commits_completed_members(tmp_path, mon
         published.append(str(destination))
         return result
 
+    def fail_history_write(candidate, updater):
+        assert all(entry.availability_state == "available" for entry in updater(candidate).files.outputs.entries)
+        raise OSError("history is read-only")
+
     with monkeypatch.context() as patch:
-        patch.setattr(transfer, "_publish_staged_file", interrupt_second)
-        with pytest.raises(KeyboardInterrupt):
-            manager.retrieve_result_files(record)
-    assert len(published) == 1
+        if failure == "transfer":
+            patch.setattr(transfer, "_publish_staged_file", interrupt_second)
+        else:
+            patch.setattr(manager.store, "_update", fail_history_write)
+        with pytest.raises(KeyboardInterrupt if failure == "transfer" else OSError):
+            reader.retrieve_result_files(record)
     current = manager.store.get(record.id)
-    for entry in ordinary_outputs(current.files.outputs):
-        complete = entry.local_path in published
-        assert (entry.availability_state == "available") == complete
-        assert (local / entry.local_path).exists() == complete
-        if complete:
-            assert (local / entry.local_path).read_text() == (local / entry.local_path).name
-    restored = manager.retrieve_result_files(current)
+    if failure == "history":
+        assert current == record
+        for entry in entries:
+            path = Path(entry.local_path)
+            assert path.read_text() == path.name
+            path.unlink()
+    else:
+        assert len(published) == 1
+        for entry in current.files.outputs.entries:
+            path = Path(entry.local_path)
+            complete = entry.local_path in published
+            assert (entry.availability_state == "available") == path.exists() == complete
+            if complete:
+                assert path.read_text() == path.name
+    restored = reader.retrieve_result_files(current)
+    assert manager.store.get(record.id) == restored
     assert all(entry.availability_state == "available" for entry in ordinary_outputs(restored.files.outputs))
     assert [entry.version for entry in ordinary_outputs(restored.files.outputs)] == [entry.version for entry in entries]
+    assert all(Path(entry.local_path).read_text() == Path(entry.local_path).name for entry in entries)
 
 
 def test_download_retry_rejects_unrelated_file_failure_before_reservation(tmp_path):

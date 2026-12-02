@@ -116,7 +116,7 @@ def test_rejected_remote_reservation_keeps_uncommitted_namespace_out_of_record(t
 
 
 def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkeypatch):
-    from kkrunner.runs.records import retain_target
+    from kkrunner.runs.records import resolve_reference
     from .transfer_helpers import LoopbackSshTransport
     import sys
 
@@ -130,7 +130,7 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
 
     class ReloadingStore(RunStore):
         def save(self, record, **kwargs):
-            return retain_target(self.get(super().save(record, **kwargs).id), record)
+            return resolve_reference(self.get(super().save(record, **kwargs).id), record)
 
     manager = RunManager(ReloadingStore(tmp_path / "runs"))
     run = configured_run(client, spec, tracked=manager)

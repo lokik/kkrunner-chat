@@ -135,35 +135,6 @@ def test_failed_status_query_preserves_newer_facts_and_settles_confirmed_files(
         assert calls == ["status"]
 
 
-@pytest.mark.parametrize("busy", [False, True])
-def test_refresh_uses_backend_identity_assigned_after_snapshot(tmp_path, monkeypatch, busy):
-    manager = _manager(tmp_path)
-    client = execution_configuration(SupervisedBackend)
-    record = manager.reserve(RunRecord.new(store=manager.store, directory=tmp_path,
-        target=client.target, backend=client.backend))
-    with manager.store.observation_lock(record):
-        stale = record.begin_submission()
-    current = stale.update_native(ExecutionStatus(RunState.QUEUED), backend_id="native")
-    calls = []
-
-    def query(target, operation, identities):
-        assert operation.method == "status" and identities == ["native"]
-        calls.append(identities)
-        return [{"state": "running"}]
-
-    monkeypatch.setattr(type(client.target), "call", query)
-    owner = manager.store.observation_lock(current)
-    if busy:
-        assert owner.acquire(blocking=False)
-    try:
-        refreshed, = manager.refresh((stale,))
-        assert refreshed.state == RunState.RUNNING and refreshed == manager.store.get(stale.id)
-        assert calls == [["native"]]
-    finally:
-        if busy:
-            owner.release()
-
-
 @pytest.mark.parametrize("memory", [False, True])
 def test_local_refresh_uses_current_history_without_native_observation(tmp_path, monkeypatch, memory):
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")

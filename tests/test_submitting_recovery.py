@@ -194,11 +194,12 @@ def test_slurm_recovery_preserves_saved_paths_and_configuration(tmp_path, monkey
 def test_recovered_identities_without_status_join_the_normal_refresh_batch(tmp_path, monkeypatch):
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = execution_configuration(SupervisedBackend)
-    known, missing, supplied, unavailable = (
+    known, busy, missing, supplied, unavailable = (
         reserve_submitting(manager, RunRecord.new(store=manager.store, directory=tmp_path,
             target=client.target, backend=client.backend, submission_key=key * 32))
-        for key in "abcd")
-    known = known.update_native(ExecutionStatus(RunState.RUNNING), backend_id="known")
+        for key in "abcde")
+    known.update_native(ExecutionStatus(RunState.QUEUED), backend_id="known")
+    busy.update_native(ExecutionStatus(RunState.QUEUED), backend_id="busy")
     calls = []
 
     def invoke(target, operation, identity, *args, **kwargs):
@@ -208,15 +209,17 @@ def test_recovered_identities_without_status_join_the_normal_refresh_batch(tmp_p
                 raise ConnectionError("recovery unavailable")
             return ({"remote_id": "missing"} if identity == missing.execution.submission_key
                     else {"remote_id": "supplied", "status": {"state": "running"}})
-        assert operation.method == "status" and identity == ["known", "missing"]
+        assert operation.method == "status" and identity == ["known", "busy", "missing"]
         for record, job in ((supplied, "supplied"), (missing, "missing")):
             assert manager.store.get(record.id).execution.backend_id == job
-        return [{"state": "running"}, {"state": "queued"}]
+        return [{"state": "running"}, {"state": "running"}, {"state": "queued"}]
 
     monkeypatch.setattr(type(client.target), "call", invoke)
-    current = manager.refresh((unavailable, known, missing, supplied, missing))
+    with manager.store.observation_lock(busy):
+        current = manager.refresh((unavailable, known, busy, missing, supplied, missing))
     assert [(record.execution.backend_id, record.state.value) for record in current] == [
-        (None, "submitting"), ("known", "running"), ("missing", "queued"),
+        (None, "submitting"), ("known", "running"), ("busy", "running"), ("missing", "queued"),
         ("supplied", "running"), ("missing", "queued")]
-    assert current[2] is current[4]
+    assert current[3] is current[5]
+    assert all(record == manager.store.get(record.id) for record in current)
     assert calls == ["recover", "recover", "recover", "status"]
