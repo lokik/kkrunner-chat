@@ -238,8 +238,35 @@ def test_remote_input_tree_policies(tmp_path, policy, required, reverse, missing
     if missing_pattern:
         (local / "alias").symlink_to(local, target_is_directory=True)
         declarations += ("new-*", FileSpec("missing-*.dat", kind="pattern", optional=True), "alias/missing-*.dat")
+    caches, calls, hashes = (), [], []
+    target = _OperationLoopbackTransport()
+    if policy == FileSyncPolicy.NEVER:
+        extra = ("part-one.dat", "input[1].dat", "part-two.dat", "cache-only.dat")
+        cache_names = (extra[0], *extra[2:], "cache-tree", "cache-tree/data",
+                       "cache-tree/nested", "cache-tree/nested/data")
+        for name in (*extra, "input1.dat", "cache-tree/data", "cache-tree/nested/data"):
+            path = remote / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(name)
+        declarations += extra[:2]
+        caches = ("part-*.dat", *extra[2:], FileSpec("cache-tree", kind="directory"),
+                  FileSpec("cache-tree/nested", kind="directory"))
+
+        def observe_digest(path, **kwargs):
+            hashes.append(str(path))
+            return file_digest(path, **kwargs)
+
+        monkeypatch.setattr(queries, "file_digest", observe_digest)
+
+        class Target(_OperationLoopbackTransport):
+            def call(self, operation, *args, **kwargs):
+                if operation.function is queries.discover_members and "digest" in kwargs:
+                    calls.append(args[0])
+                return super().call(operation, *args, **kwargs)
+
+        target = Target()
     spec = ExecutionSpec.from_declarations(("unused",), directory=local,
-        input_files=declarations[::-1] if reverse else declarations,
+        input_files=declarations[::-1] if reverse else declarations, cache_files=caches,
         **_launch(local, remote, input_files=policy))
     if policy == FileSyncPolicy.ALWAYS and (required or missing_pattern):
         from kkrunner import RunFileState
@@ -254,7 +281,7 @@ def test_remote_input_tree_policies(tmp_path, policy, required, reverse, missing
         assert run.record.execution.directory.remote == str(remote)
         assert run.record.files.mapping == FileMapping(local, remote)
         return
-    _, session = mapped_file_session(_executor(), spec)
+    _, session = mapped_file_session(_executor(target), spec)
     _, files = file_session_module.prepare_submission(session.record, spec=spec, sync=False)
     members = {entry.remote_path: entry for entry in files.inputs}
     assert not members[str(remote / "tree")].optional
@@ -269,7 +296,16 @@ def test_remote_input_tree_policies(tmp_path, policy, required, reverse, missing
     assert (remote / "tree/new").exists() == (policy != FileSyncPolicy.NEVER)
     assert (remote / "literal").read_text() == ("new" if uploaded else "old")
     assert (remote / "new-literal").exists() == (policy != FileSyncPolicy.NEVER)
-    for name in ("tree/data", "tree/obsolete", "tree/common", "literal"):
+    regular_inputs = ("tree/data", "tree/obsolete", "tree/common", "literal")
+    if policy == FileSyncPolicy.NEVER:
+        from kkrunner.files.fingerprints import file_fingerprint
+
+        regular_inputs += extra[:2]
+        assert len(calls) == 1
+        assert sorted(hashes) == sorted(str(remote / name) for name in regular_inputs)
+        assert dict(files.outputs.cache_baselines) == {
+            str(remote / name): file_fingerprint(remote / name) for name in cache_names}
+    for name in regular_inputs:
         assert input_version(files, local / name).digest == file_digest(remote / name)
     if policy == FileSyncPolicy.MISSING:
         assert sorted(observations) == sorted((local / "tree/new", local / "new-literal"))
@@ -571,55 +607,6 @@ def test_output_directory_members_have_individual_versions(tmp_path, transfer_lo
     assert (local / "tree/extra").read_bytes() == b"preserve"
     assert not (local / "tree/changed-later").exists()
     assert transfer_log.downloads == [(remote / "tree/changed", local / "tree/changed")]
-
-
-def test_outstanding_input_digests_and_cache_baselines_share_one_observation(tmp_path, monkeypatch):
-    from kkrunner.files.fingerprints import file_fingerprint
-
-    local, remote = paired_directories(tmp_path)
-    names = ("part-one.dat", "input[1].dat", "part-two.dat", "cache-only.dat")
-    for name in (*names, "input1.dat", "tree/data", "tree/nested/data"):
-        path = remote / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(name)
-    calls, hashes = [], []
-    original = queries.file_digest
-
-    def observe_digest(path, **kwargs):
-        hashes.append(Path(path).name)
-        return original(path, **kwargs)
-
-    monkeypatch.setattr(queries, "file_digest", observe_digest)
-
-    class Target(_OperationLoopbackTransport):
-        def call(self, operation, *args, **kwargs):
-            if operation.function is queries.discover_members and "digest" in kwargs:
-                calls.append((tuple(args[0]), kwargs))
-            return super().call(operation, *args, **kwargs)
-
-    spec = ExecutionSpec.from_declarations(
-        ("unused",),
-        directory=local,
-        input_files=names[:2],
-        cache_files=("part-*.dat", names[2], names[3],
-                     FileSpec("tree", kind="directory"), FileSpec("tree/nested", kind="directory")),
-        **_launch(local, remote, input_files=FileSyncPolicy.NEVER,
-                        output_files=FileSyncPolicy.CHANGED),
-    )
-    staging_directory, session = mapped_file_session(_executor(Target()), spec)
-    _, staged_files = file_session_module.prepare_submission(session.record, spec=spec, sync=False)
-    assert len(calls) == 1
-    # The explicit cache path, wildcard and input request share one observation.
-    assert sorted(hashes) == sorted(names[:2])
-    assert {Path(_entry.local_path).name: _entry.version.digest for _entry in staged_files.inputs if _entry.version is not None} == {
-        name: original(remote / name) for name in names[:2]
-    }
-    baselines = dict(staged_files.outputs.cache_baselines)
-    assert baselines == {
-        str(remote / name): file_fingerprint(remote / name)
-        for name in (names[0], names[2], names[3], "tree", "tree/data", "tree/nested", "tree/nested/data")
-    }
-
 
 
 @pytest.mark.parametrize("remote, policy", [(False, "always"), (True, "always"), (True, "changed")])
