@@ -1,7 +1,5 @@
 """Missing MPI payloads must fail before an MPI launcher obscures the error."""
 
-import asyncio
-import json
 import os
 import subprocess
 import sys
@@ -12,9 +10,7 @@ from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.contracts import SubmissionNotStarted
 from kkrunner.backends.support.process import prepare_mpi, validate_executable
 from kkrunner.targets.contracts import Operation
-from kkrunner.targets import LocalTarget
-from kkrunner.targets.implementations.ssh.rpc import operation_command
-from kkrunner.targets.rpc import operation_result
+from tests.transfer_helpers import LoopbackSshTransport
 
 
 def mpi_request(directory, executable):
@@ -40,16 +36,8 @@ def test_missing_mpi_executable_is_reported_across_invocation_boundaries(tmp_pat
     with pytest.raises(FileNotFoundError, match="Executable not found") as error:
         if invocation == "native":
             prepare_mpi(request)
-        elif invocation == "local_target":
-            asyncio.run(LocalTarget().call_async(operation, request))
         else:
-            command = operation_command(operation, python=(sys.executable,))
-            result = subprocess.run(
-                [sys.executable, "-I", *command[1:]],
-                input=json.dumps({"args": [request], "kwargs": {}}),
-                capture_output=True, text=True, check=True,
-            )
-            operation_result(result.stdout)
+            LoopbackSshTransport(isolated=True).call(operation, request)
     assert str(missing) in str(error.value)
     if invocation != "portable":
         assert error.value.filename == str(missing)

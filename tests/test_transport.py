@@ -192,61 +192,13 @@ def test_failed_download_preserves_destination_and_retires_transport(tmp_path, m
         os.kill(int(marker.read_text()), 0)
 
 
-@pytest.mark.parametrize("digest", [False, True])
-@pytest.mark.parametrize("status", ("ok", "missing", "error"))
-def test_ssh_file_queries_distinguish_absence_and_errors(digest, status, monkeypatch):
-    calls = []
-    path = "folder name/result.out"
-    item = {"status": status}
-    if status == "ok":
-        import stat
-        item.update(fingerprint=[1, 2, stat.S_IFREG | 0o644, 10,
-                                              1729000000250000000, 1729000000250000000])
-        if digest:
-            item["digest"] = "1234abcd"
-    elif status == "error":
-        item["error"] = {"errno": 13, "message": "permission denied"}
-
-    def run(argv, *, input=None, check=True, capture_output=False, timeout=None):
-        assert capture_output
-        calls.append((argv, json.loads(input), check))
-        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"version": 1, "result": {path: item}}).encode(), stderr=b"")
-
-    monkeypatch.setattr(subprocess, "run", run)
-
-    def query():
-        return query_target_files(_LoopbackSshTransport(), [path], digest=digest)
-
-    if status == "error":
-        with pytest.raises(PermissionError):
-            query()
-    else:
-        expected = dict(item)
-        if status == "ok":
-            from kkrunner.files import FileFingerprint
-            expected["fingerprint"] = FileFingerprint(*item["fingerprint"])
-        assert query() == {path: expected}
-    assert len(calls) == 1
-    command, payload, checked = calls[0]
-    assert command[:2] == (sys.executable, "-c")
-    from kkrunner.files.queries import query_files
-    from kkrunner.targets.implementations.ssh.source import portable_bundle
-    (symbol,), _ = portable_bundle(query_files)
-    assert f"def {symbol}(" in command[2]
-    assert payload == {
-        "args": [[path]],
-        "kwargs": {"digest": digest},
-    }
-    assert checked is True
-
 def test_ssh_file_query_reports_transport_io_failure():
     class Failed(SshTarget):
         def _command(self, argv, cwd=None):
             return (sys.executable, "-c", "import sys; sys.stderr.write('connection failed'); sys.exit(255)")
 
-    with pytest.raises(OSError, match="exit status 255.*connection failed") as error:
+    with pytest.raises(ConnectionError, match="Remote Python session did not start"):
         query_target_files(Failed("host"), "/root/file.dat")
-    assert isinstance(error.value.__cause__, subprocess.CalledProcessError)
 
 
 @pytest.mark.parametrize("compression", (None, "auto", "gz", "bz2", "xz", "zstd", "in_process"))
@@ -624,7 +576,7 @@ def test_invalid_archive_never_publishes_even_independent_members(tmp_path, comp
     if route == "rpc":
         target = _LoopbackSshTransport(compression=None)
         command = target._stream_command(Operation.standalone(receive_and_publish_archive), input_stream=True)
-        payload = operation_payload((str(destination), compression), {"digest_policy": digest_policy}).encode() + b"\n"
+        payload = operation_payload((str(destination), compression), {"digest_policy": digest_policy}) + b"\n"
         assert subprocess.run(command, input=payload + data, capture_output=True).returncode != 0
     elif route == "upload":
         with pytest.raises(ValueError):
@@ -700,7 +652,7 @@ def test_historical_retrieval_distinguishes_member_and_batch_failure(tmp_path, m
         return transfer(self, producer, local, upload=upload, payload=payload)
 
     monkeypatch.setattr(SshTarget, "_exchange_stream", observe)
-    target = SshTarget("loopback", pool_size=0, compression=None, python_command=(sys.executable,))
+    target = SshTarget("loopback", compression=None, python_command=(sys.executable,))
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=local, remote_directory=remote, target=target,

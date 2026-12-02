@@ -158,7 +158,7 @@ class SshSessionPool:
             missing = {name: source for name, source in definitions if name not in session.loaded}
             message = operation_payload(
                 args, kwargs, definitions=list(missing.values()), function=symbol,
-            ).encode("utf8") + b"\n"
+            ) + b"\n"
             reusable = False
             reply = session.invoke(message, missing)
             reusable = True

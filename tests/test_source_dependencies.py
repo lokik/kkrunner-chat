@@ -6,8 +6,7 @@ import sys
 import pytest
 
 from kkrunner.targets.contracts import Operation
-from kkrunner.targets.implementations.ssh.rpc import operation_command
-from kkrunner.targets.rpc import operation_payload, operation_result
+from tests.transfer_helpers import LoopbackSshTransport
 from kkrunner.targets.implementations.ssh.source import portable_bundle
 from kkrunner.support.decorators import depends_on, portable
 
@@ -29,13 +28,10 @@ def dependent_operation(value):
     return increment(twice_increment(value))
 
 
-def test_portable_dependency_graph_runs_in_isolated_python(tmp_path):
-    command = operation_command(
-        Operation.standalone(dependent_operation), python=(sys.executable, "-I", "-S"),
-    )
-    reply = subprocess.run(command, input=operation_payload((39,), {}),
-                           text=True, capture_output=True, check=True, cwd=tmp_path, timeout=5)
-    assert operation_result(reply.stdout) == 42
+def test_portable_dependency_graph_runs_in_isolated_python():
+    assert LoopbackSshTransport(isolated=True).call(
+        Operation.standalone(dependent_operation), 39, rpc_timeout=5,
+    ) == 42
 
 
 def test_conflicting_dependency_names_are_rejected():

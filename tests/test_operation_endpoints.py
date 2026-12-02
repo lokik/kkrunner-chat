@@ -4,12 +4,11 @@
 from kkrunner.backends.contracts import ObservationUnavailable, confirm_submission, decode_reply
 from kkrunner.client.output import decode_delivery
 import asyncio
-import sys
 
 import pytest
 
 from kkrunner.targets.contracts import Operation
-from kkrunner.targets import LocalTarget, SshTarget
+from kkrunner.targets import LocalTarget
 from .transfer_helpers import LoopbackSshTransport
 from kkrunner.support.decorators import portable
 
@@ -145,9 +144,8 @@ def test_reject_nonportable_operation_before_submission():
     def nested(value):
         return captured + value
     # Source delivery requires explicit @portable; detailed validation is test-only.
-    from kkrunner.targets.implementations.ssh.rpc import operation_command
     with pytest.raises(TypeError, match="@portable"):
-        operation_command(Operation.standalone(nested))
+        LoopbackSshTransport().call(Operation.standalone(nested))
 
 
 @pytest.mark.parametrize("endpoint_type", [LocalTarget, LoopbackSshTransport])

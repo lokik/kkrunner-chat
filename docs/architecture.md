@@ -439,10 +439,11 @@ The backend contract and pure identity/status/recovery values live in
 `backends.contracts`. The output subscription contract lives in `client.contracts`. `targets.contracts.Operation` describes which
 backend method or standalone function to call. SSH assembles remote commands
 in its own RPC module. `targets.rpc` encodes arguments and decodes replies.
-The target-side
-`@portable` entry points (`_json_call`, `_stream_call`, `_framed_call`)
-live in the SSH transport's `bootstrap` module. Their function sources travel
-with each SSH operation and run without importing KKRunner on the target.
+The target-side `@portable` entry points (`_json_reply`, `_stream_call`,
+`_async_call`) live in the SSH transport's `bootstrap` module. Short RPCs
+install missing function sources in reusable Python sessions; live and binary
+operations send their bootstrap source with the independent SSH command.
+Portable operations run without importing KKRunner on the target.
 The SSH `source` module requires an explicit `@portable`
 marker and extracts the selected function's source and its `@depends_on`
 dependencies when building a remote command. Detailed portability validation

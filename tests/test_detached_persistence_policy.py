@@ -3,7 +3,6 @@
 from tests._helpers import execution_configuration, configured_run, configured_command
 
 
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -17,8 +16,8 @@ from kkrunner.files import FileMapping
 from kkrunner.backends import SupervisedBackend
 from kkrunner.backends import DirectBackend
 from kkrunner.targets.contracts import Operation
-from kkrunner.targets.implementations.ssh.rpc import operation_command
-WORKER_SOURCE = operation_command(Operation.for_backend(DirectBackend, "stream"), submitting=True)[-1]
+from kkrunner.targets.implementations.ssh.rpc import live_payload, operation_command
+WORKER_SOURCE = operation_command(Operation.for_backend(DirectBackend, "stream"))[-1]
 
 
 @pytest.mark.parametrize("detached", [False, True])
@@ -78,12 +77,14 @@ def test_raw_ssh_worker_detached_does_not_require_agent_or_client_streams(tmp_pa
         "output_file": str(tmp_path / "worker.out"),
     }
     worker = subprocess.Popen(
-        [sys.executable, "-u", "-c", WORKER_SOURCE, json.dumps({"args": [request], "kwargs": {}})],
+        [sys.executable, "-u", "-c", WORKER_SOURCE],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
     try:
+        worker.stdin.write(live_payload((request,), {}))
+        worker.stdin.flush()
         assert _eventually_exists(started), "target child was not launched"
         # Simulate a broken SSH worker. The child owns separate process and
         # file descriptors and must complete despite its parent's death.

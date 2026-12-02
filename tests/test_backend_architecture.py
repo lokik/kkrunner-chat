@@ -24,8 +24,7 @@ from .transfer_helpers import LoopbackSshTransport
 from kkrunner.files import FileManifest, FileMapping
 from kkrunner.backends.config import BackendConfig
 from kkrunner.targets.contracts import Operation
-from kkrunner.targets.implementations.ssh.rpc import operation_command
-from kkrunner.targets.rpc import operation_payload
+from kkrunner.targets.implementations.ssh.rpc import live_payload, operation_command
 
 
 @pytest.mark.parametrize("backend, options, location", [
@@ -104,16 +103,18 @@ def test_cancel_stops_calculation_while_remote_output_is_blocked(tmp_path, descr
     )
     command = operation_command(
         Operation.for_backend(DirectBackend, "stream"),
-        python=(sys.executable, "-I"), live=True,
+        python=(sys.executable, "-I"),
     )
-    payload = operation_payload(({
+    payload = live_payload(({
         "argv": [sys.executable, "-u", "-c", code], "directory": str(tmp_path), "detached": False,
     },), {})
-    process = subprocess.Popen((*command, payload), stdin=subprocess.PIPE,
+    process = subprocess.Popen(command, stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     child_pid = None
     readers = []
     try:
+        process.stdin.write(payload)
+        process.stdin.flush()
         deadline = time.monotonic() + 5
         pid_file = tmp_path / "pid"
         while child_pid is None:

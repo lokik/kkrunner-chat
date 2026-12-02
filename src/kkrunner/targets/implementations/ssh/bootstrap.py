@@ -10,8 +10,8 @@ from kkrunner.targets.contracts import invoke_sync
 
 @portable
 @depends_on(invoke_sync)
-def _json_reply(raw, function=None, *, namespace=None):
-    """Invoke one synchronous JSON operation, optionally installing pooled definitions."""
+def _json_reply(raw, *, namespace):
+    """Install missing definitions and invoke one synchronous session request."""
     import json
     import sys
     from contextlib import redirect_stdout
@@ -19,10 +19,9 @@ def _json_reply(raw, function=None, *, namespace=None):
     payload = json.loads(raw)
     with redirect_stdout(sys.stderr):
         # A partial installation invalidates the interpreter, not the operation.
-        if namespace is not None:
-            for source in payload["definitions"]:
-                exec(source, namespace, namespace)
-            function = namespace[payload["function"]]
+        for source in payload["definitions"]:
+            exec(source, namespace, namespace)
+        function = namespace[payload["function"]]
         try:
             result = invoke_sync(function, *payload["args"], **payload["kwargs"])
             return json.dumps({"version": 1, "result": result}, allow_nan=False, separators=(",", ":"))
@@ -33,15 +32,6 @@ def _json_reply(raw, function=None, *, namespace=None):
                 "errno": getattr(exc, "errno", None),
             }
             return json.dumps({"version": 1, "error": error}, separators=(",", ":"))
-
-
-@portable
-@depends_on(_json_reply)
-def _json_call(function):
-    """Target bootstrap for a completed JSON call; stdout is protocol-only."""
-    import sys
-
-    sys.stdout.write(_json_reply(sys.stdin.buffer.read(), function))
 
 
 @portable
@@ -75,8 +65,6 @@ def _async_call(function):
     import json
     import os
     import sys
-
-    payload = json.loads(sys.argv[1])
 
     async def run():
         descriptor = sys.stdout.fileno()
@@ -120,6 +108,8 @@ def _async_call(function):
             raise
 
         try:
+            size = int.from_bytes(await control.readexactly(8), "big")
+            payload = json.loads(await control.readexactly(size))
             await function(*payload["args"], write=write, control=control, **payload["kwargs"])
         finally:
             transport.close()
