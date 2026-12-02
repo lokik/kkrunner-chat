@@ -88,11 +88,23 @@ def test_submission_preserves_remote_only_cache_and_rejects_remapping(tmp_path, 
     mapping = FileMapping(tmp_path.resolve(), "/remote")
     cache = FileEntry(remote_path="/remote/remote-only")
     baselines = ((cache.remote_path, FileFingerprint(1, 2, 3, 4, 5, 6)),)
-    declared = FileManifest(outputs=OutputFiles(caches=(cache,), cache_baselines=baselines))
+    first, second, alias = (tmp_path / name for name in ("first", "second", "alias"))
+    first.touch()
+    second.touch()
+    alias.symlink_to(first)
+    primary = FileEntry(local_path=str(alias))
+    declared = FileManifest(input_path=primary.local_path, input_declarations=(primary,), stdin_path=primary.local_path,
+                            outputs=OutputFiles(caches=(cache,), cache_baselines=baselines))
     directory, files = map_submission(target, declared, WorkingDirectory(str(tmp_path)), mapping, tmp_path.resolve())
     assert files.mapping == mapping and declared.mapping is None
     assert files.outputs.caches == (cache,)
     assert files.outputs.cache_baselines == baselines
+    assert files.input is files.stdin is files.inputs[0]
+    assert files.input.remote_path == "/remote/first"
+    alias.unlink()
+    alias.symlink_to(second)
+    _, remapped = map_submission(target, declared, directory, mapping, tmp_path.resolve())
+    assert remapped.input.remote_path == remapped.stdin.remote_path == "/remote/second"
     with pytest.raises(ValueError, match="already committed"):
         map_submission(target, files, directory, mapping, tmp_path.resolve())
     monkeypatch.setattr(FileMapping, "resolve", lambda *a: pytest.fail("A materialized collection must not resolve a new namespace"))

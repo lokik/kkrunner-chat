@@ -151,29 +151,6 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
     assert manager.store.get(run.id).state is RunState.FAILED
 
 
-def test_manifest_mapping_preserves_shared_role_and_observes_new_alias(tmp_path):
-    from kkrunner.files import FileEntry
-
-    first, second = tmp_path / "first", tmp_path / "second"
-    first.touch()
-    second.touch()
-    alias = tmp_path / "alias"
-    alias.symlink_to(first)
-    primary = FileEntry(local_path=str(alias))
-    local = FileManifest(input_path=primary.local_path, input_declarations=(primary,), stdin_path=primary.local_path)
-    from kkrunner.files.manifest import FileMapping
-    mapping = FileMapping(tmp_path.resolve(), "/remote")
-    directory = WorkingDirectory(str(tmp_path))
-    _, mapped = file_session_module.map_submission(SshTarget("cluster"), local, directory, mapping, tmp_path.resolve())
-    assert mapped.input is mapped.stdin is mapped.inputs[0]
-    assert mapped.input.remote_path == "/remote/first"
-
-    alias.unlink()
-    alias.symlink_to(second)
-    _, mapped = file_session_module.map_submission(SshTarget("cluster"), local, directory, mapping, tmp_path.resolve())
-    assert mapped.input.remote_path == mapped.stdin.remote_path == "/remote/second"
-
-
 def test_submission_keeps_original_canonical_local_root(tmp_path, monkeypatch):
     first, second = tmp_path / "first", tmp_path / "second"
     first.mkdir()
