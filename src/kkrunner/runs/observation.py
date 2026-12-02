@@ -133,7 +133,7 @@ def finish_observed_files(record, ownership=None, *, collect=True, retrieve_ende
     if ownership is not None:
         ownership.close()
     if collect and record.file_state.is_finalizing:
-        run_files.acknowledge_receipts(current)
+        run_files.acknowledge_receipt(current)
     return current
 
 
