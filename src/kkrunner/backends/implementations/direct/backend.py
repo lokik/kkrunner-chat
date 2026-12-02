@@ -162,7 +162,8 @@ class DirectBackend(Backend):
         execution it ends observation. "follow" and "unfollow" control output
         delivery without changing process lifetime. Attached output is live-only;
         detached observation reads named files. Calculation stdin is separate.
-        Acceptance and completion carry a session identity and native status.
+        Acceptance carries the session identity; completion carries native status.
+        A final reply includes acceptance metadata only if acceptance was not sent.
         On Linux, the identity includes PID/start ticks/boot ID for safe later
         cancellation; elsewhere it stays opaque and cannot be used to kill.
         """
@@ -174,20 +175,16 @@ class DirectBackend(Backend):
         from uuid import uuid4
         from contextlib import ExitStack
 
-        identity = facts = output_error = None
-        mpi_warning = None
-
-        def outcome(facts):
-            facts = dict(facts, remote_id=identity)
-            if mpi_warning is not None:
-                facts["mpi_warning"] = mpi_warning
-            return facts
+        child = facts = output_error = None
+        acceptance = {"remote_id": None}
 
         try:
             # Resolve the selected command on its execution host before touching outputs.
             validate_request(request)
             detached = request["detached"]
             argv, use_stdin, mpi_warning = prepare_mpi(request)
+            if mpi_warning is not None:
+                acceptance["mpi_warning"] = mpi_warning
             if not use_stdin:
                 stdin = None
             outputs = dict(files or {})
@@ -282,7 +279,6 @@ class DirectBackend(Backend):
                 session_id = "direct:session:" + uuid4().hex
 
                 async def accept():
-                    nonlocal identity
                     identity = session_id
                     # A verified Linux process-group leader can be cancelled
                     # after the original SSH/client session has disappeared.
@@ -309,8 +305,10 @@ class DirectBackend(Backend):
                                 identity = f"direct:ps:{child.pid}:{started_at}:{child.pid}"
                         except (OSError, ValueError, subprocess.CalledProcessError):
                             pass
+                    acceptance["remote_id"] = identity
                     launch_resources.close()
-                    await emit("started", outcome(status_reply("running")))
+                    await emit("started", dict(status_reply("running"), **acceptance))
+                    acceptance.clear()
                     if not detached:
                         if forwarded_input is not None:
                             tasks.append(asyncio.create_task(feed_input()))
@@ -399,8 +397,8 @@ class DirectBackend(Backend):
                 facts = dict(facts, output_error=output_error or facts.get("output_error") or message)
             elif isinstance(exc, asyncio.CancelledError):
                 raise
-            elif identity is not None and detached:
+            elif child is not None and detached:
                 facts = status_reply("unknown", error=str(exc))
             else:
-                facts = status_reply("failed", failure_phase="launch" if identity is None else "execution", error=str(exc))
-        await emit("terminal", outcome(facts))
+                facts = status_reply("failed", failure_phase="launch" if child is None else "execution", error=str(exc))
+        await emit("terminal", dict(facts, **acceptance) if acceptance else facts)
