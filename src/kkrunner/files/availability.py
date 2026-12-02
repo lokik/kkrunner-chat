@@ -462,11 +462,9 @@ def capture_members(entries, *, sync, digest_regular_files=True, root=None, supp
         if receipt is not None and digest_regular_files and receipt.digest is None:
             raise FileVersionCaptureError(f"Published output has no content identity: {path}")
         current = FileVersion.capture(
-            path, digest=digest_regular_files, require_digest=digest_regular_files,
+            path, digest=digest_regular_files, strict=True,
             expected=receipt if receipt is not None else supplied.get(path),
         )
-        if current.fingerprint is None or not stat.S_ISREG(current.fingerprint.mode):
-            raise FileVersionCaptureError(f"Expected regular file at {path}")
         if sync:
             sync_file_data(path, current.fingerprint)
             directories.add(os.path.dirname(path))

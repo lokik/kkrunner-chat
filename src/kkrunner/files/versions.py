@@ -94,23 +94,22 @@ class FileVersion:
         *,
         previous: FileVersion | None = None,
         digest: bool = True,
-        require_digest: bool = False,
+        strict: bool = False,
         expected: FileVersion | None = None,
     ) -> "FileVersion":
         """Capture live identity, optionally requiring existing evidence.
 
-        Previous is a reuse hint; expected is a binding constraint. Only an
-        unbound strict capture retries unstable content. A metadata observation
-        can be enriched with a digest without losing its original identity.
+        Previous is a reuse hint; expected is a binding constraint. Strict
+        capture requires a regular file and the requested identity (metadata or
+        digest); best effort may return incomplete evidence. Only unbound strict
+        digest capture retries unstable content.
         """
-        if require_digest and not digest:
-            raise ValueError("require_digest requires digest=True")
         if expected is not None:
             if previous is not None:
                 raise ValueError("Capture accepts previous or expected, not both")
             previous = expected
             digest = digest or expected.digest is not None
-        strict = require_digest or expected is not None
+        strict = strict or expected is not None
         resolved = Path(normalized_local_path(path))
         fingerprint = (expected.fingerprint if expected is not None
                        and expected.digest is None and digest else None)
@@ -131,7 +130,7 @@ class FileVersion:
                     and (not strict or previous.digest is not None)):
                 return previous
             elif digest:
-                for _ in range(_STABLE_CAPTURE_ATTEMPTS if require_digest and expected is None else 1):
+                for _ in range(_STABLE_CAPTURE_ATTEMPTS if strict and expected is None else 1):
                     after, content_digest = observe_file_contents(resolved, fingerprint)
                     if content_digest is not None:
                         break

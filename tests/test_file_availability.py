@@ -380,7 +380,7 @@ def test_retry_reopens_only_failed_members_of_shared_path(tmp_path):
 
     path = tmp_path / "out"
     path.write_text("confirmed result")
-    version = FileVersion.capture(path, require_digest=True)
+    version = FileVersion.capture(path, strict=True)
     published = FileEntry(path, availability_state="available", version=version)
     failed = replace(published, availability_state="failed", availability_message="transfer failed")
     skipped = replace(published, availability_state="skipped", version=None)

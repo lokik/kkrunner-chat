@@ -23,8 +23,7 @@ def test_metadata_only_snapshot_is_not_available_content_identity(tmp_path):
     assert version != content_version
     assert content_version != version
     assert len({version, content_version, FileVersion.capture(path, digest=False)}) == 2
-    with pytest.raises(ValueError, match="require_digest"):
-        FileVersion.capture(path, digest=False, require_digest=True)
+    assert FileVersion.capture(path, digest=False, strict=True) == version
     assert content_version.available
     assert FileVersion.capture(path, expected=version, digest=False) == version
     assert FileVersion.capture(path, expected=version).matches(version) is False
@@ -49,9 +48,9 @@ def test_capture_rejects_directory_without_reading_children(tmp_path, monkeypatc
         with pytest.raises(ValueError, match="concrete local file"):
             FileEntry(version=version, **fields)
     monkeypatch.setattr(queries, "open_regular_file", lambda *a, **k: pytest.fail("Directory content is not a file version"))
-    with pytest.raises(FileVersionCaptureError, match="Expected file"):
-        FileVersion.capture(directory, require_digest=True)
     for digest in (False, True):
+        with pytest.raises(FileVersionCaptureError, match="Expected file"):
+            FileVersion.capture(directory, digest=digest, strict=True)
         version = FileVersion.capture(directory, digest=digest)
         assert not version.available
         assert version.state(directory) is FileState.OVERWRITTEN
@@ -94,7 +93,7 @@ def test_current_reuses_one_content_capture(tmp_path, monkeypatch):
 
     replacement = tmp_path / "replacement"
     replacement.write_bytes(b"old")
-    other = FileVersion.capture(replacement, require_digest=True)
+    other = FileVersion.capture(replacement, strict=True)
     assert other == original and hash(other) == hash(original)
     first, second = FileEntry(path, version=original), FileEntry(replacement, version=original)
     assert first != second and first.version is second.version
@@ -141,7 +140,7 @@ def test_strict_capture_retries_only_unbound_file_rewrite(tmp_path, monkeypatch,
             FileVersion.capture(path, expected=expected)
         assert calls == [str(path)]
         return
-    captured = FileVersion.capture(path, require_digest=True)
+    captured = FileVersion.capture(path, strict=True)
     assert calls == [str(path), str(path)]
     assert captured.digest == queries.file_digest(path)
     assert captured.is_current(path)
@@ -152,6 +151,7 @@ def test_strict_capture_retries_only_unbound_file_rewrite(tmp_path, monkeypatch,
     ("state", "digest", PermissionError, FileState.UNAVAILABLE),
     ("state", "after", FileNotFoundError, FileState.MISSING),
     ("strict", "before", PermissionError, FileState.UNAVAILABLE),
+    ("strict_metadata", "before", FileNotFoundError, FileState.MISSING),
     ("strict", "digest", FileNotFoundError, FileState.MISSING),
     ("strict", "after", PermissionError, FileState.UNAVAILABLE),
     ("best_effort", "before", FileNotFoundError, FileState.MISSING),
@@ -164,7 +164,7 @@ def test_file_identity_io_failure_is_not_retried(tmp_path, monkeypatch, operatio
 
     path = tmp_path / "data"
     path.write_bytes(b"data")
-    captured = FileVersion.capture(path, require_digest=True)
+    captured = FileVersion.capture(path, strict=True)
     fingerprint = versions.file_fingerprint
     open_file, stat_file = queries.open_regular_file, os.stat
     failure = error("test failure")
@@ -198,9 +198,9 @@ def test_file_identity_io_failure_is_not_retried(tmp_path, monkeypatch, operatio
     monkeypatch.setattr(os, "stat", inspect)
     if operation == "state":
         assert replace(captured, fingerprint=None).state(path) is expected
-    elif operation == "strict":
+    elif operation in ("strict", "strict_metadata"):
         with pytest.raises(error) as raised:
-            FileVersion.capture(path, require_digest=True)
+            FileVersion.capture(path, digest=operation == "strict", strict=True)
         assert raised.value is failure
     else:
         observed = FileVersion.capture(path)
@@ -216,7 +216,7 @@ def test_version_state_skips_hash_for_different_file_size(tmp_path, monkeypatch)
 
     path = tmp_path / "data"
     path.write_bytes(b"old")
-    original = FileVersion.capture(path, require_digest=True)
+    original = FileVersion.capture(path, strict=True)
     without_fingerprint = replace(original, fingerprint=None)
     path.write_bytes(b"new contents")
     open_file = queries.open_regular_file
@@ -291,7 +291,7 @@ def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure
 
     output = tmp_path / "out"
     output.write_bytes(b"published")
-    version = None if failure == "new-receipt" else FileVersion.capture(output, require_digest=True)
+    version = None if failure == "new-receipt" else FileVersion.capture(output, strict=True)
     caches = (
         FileEntry(tmp_path / "cache.dat", "/remote/cache.dat", availability_state="available"),
         FileEntry(remote_path="/remote/old-cache.dat"),
@@ -337,12 +337,12 @@ def test_final_capture_uses_last_receipt_for_canonical_path(tmp_path, last_state
     path.write_text("original")
     original = FileVersion.capture(path)
     path.write_text("old")
-    stale = FileVersion.capture(path, require_digest=True)
+    stale = FileVersion.capture(path, strict=True)
     path.write_text("published")
-    current = FileVersion.capture(path, require_digest=True)
+    current = FileVersion.capture(path, strict=True)
     unused = tmp_path / "skipped"
     unused.write_text("not selected")
-    unused_version = FileVersion.capture(unused, require_digest=True)
+    unused_version = FileVersion.capture(unused, strict=True)
     unused.unlink()
     entries = (FileEntry(path, availability_state="available", version=stale if first_receipt else None),
                FileEntry(path, availability_state=last_state, version=current),
@@ -369,9 +369,9 @@ def test_file_identity_normalizes_before_observing_symlink_parent(tmp_path, monk
     (tmp_path / "other" / "value").write_text("different")
     monkeypatch.chdir(tmp_path)
     spelling = "alias/../value"
-    version = FileVersion.capture(spelling, require_digest=True)
+    version = FileVersion.capture(spelling, strict=True)
     files = FileManifest.from_declarations(directory=tmp_path, input_file=spelling, input_files=("alias",))
-    assert version.digest == FileVersion.capture(path, require_digest=True).digest
+    assert version.digest == FileVersion.capture(path, strict=True).digest
     assert files.input.local_path == str(path)
     assert files.inputs[1].local_path == str(tmp_path / "alias")
 
@@ -435,7 +435,7 @@ def test_file_manifest_decodes_fingerprints_at_serialization_boundary(tmp_path):
 
     path = tmp_path / "input"
     path.write_text("contents")
-    version = FileVersion.capture(path, require_digest=True)
+    version = FileVersion.capture(path, strict=True)
     raw = list(version.fingerprint)
 
     with pytest.raises(TypeError, match="array"):

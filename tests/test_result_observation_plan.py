@@ -383,7 +383,7 @@ def test_collection_returns_verified_receipts_after_partial_transfer(tmp_path, m
     def get_files(target, pairs, *, results, **kwargs):
         source, destination, _ = next(iter(pairs))
         Path(destination).write_bytes(Path(source).read_bytes())
-        results[destination] = FileVersion.capture(destination, require_digest=True)
+        results[destination] = FileVersion.capture(destination, strict=True)
         raise failure
 
     monkeypatch.setattr(transport, "get_files", get_files)
@@ -418,7 +418,7 @@ def test_shared_download_checks_alias_digest_and_partial_receipts(tmp_path, monk
     alias = local / "alias" / first.name
     second = local / "second"
     alias.write_text("original")
-    version = FileVersion.capture(alias, require_digest=True)
+    version = FileVersion.capture(alias, strict=True)
     alias.unlink()
     source = remote / first.name
     source.write_text("changed" if case == "changed" else "original")
@@ -503,7 +503,7 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
     if case in ("retained", "published", "conflict", "role-conflict", "role-alias"):
         first.write_text("result")
         inode = first.stat().st_ino
-    previous = FileVersion.capture(first, require_digest=True) if case == "published" else None
+    previous = FileVersion.capture(first, strict=True) if case == "published" else None
     other_source = source
     if case in ("conflict", "role-conflict"):
         other_source = remote / "other"
