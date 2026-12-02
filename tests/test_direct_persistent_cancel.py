@@ -78,16 +78,28 @@ def test_direct_cancel_does_not_signal_reused_pid(monkeypatch):
     from contextlib import nullcontext
     from types import SimpleNamespace
     from unittest.mock import Mock
-    from kkrunner.backends.implementations.direct import process
+    from kkrunner.backends.implementations.direct import backend, process
 
     boot = "00000000-0000-0000-0000-000000000000"
     identity = f"direct:linux:42:100:{boot}"
-    monkeypatch.setattr(process, "read_boot_id", Mock(return_value=boot))
+    read_boot = Mock(return_value=boot)
+    monkeypatch.setattr(process, "read_boot_id", read_boot)
+    monkeypatch.setattr(backend, "read_boot_id", read_boot)
     oversized, reserved = (f"direct:linux:{pid}:100:{boot}" for pid in (2**100, 1))
     other_boot = identity.replace(boot, "10000000-0000-0000-0000-000000000000")
     assert [reply["state"] for reply in DirectBackend.status([oversized, reserved, other_boot])] == [
         "unknown", "unknown", "finished",
     ]
+    read_boot.assert_called_once_with()
+    read_boot.reset_mock()
+    read_boot.side_effect = [OSError("boot unavailable"), boot]
+    monkeypatch.setattr(process, "read_process_stat", lambda pid: (True, pid, pid, 100))
+    second = identity.replace(":42:", ":43:")
+    assert [reply["state"] for reply in DirectBackend.status([reserved, identity, other_boot, identity, second])] == [
+        "unknown", "unknown", "finished", "running", "running",
+    ]
+    assert read_boot.call_count == 2  # Neither failures nor previous batches are cached.
+    read_boot.side_effect = None
     with pytest.raises(ValueError):
         DirectBackend.cancel(reserved)
     signals = Mock()
@@ -117,7 +129,7 @@ def test_direct_cancel_does_not_signal_reused_pid(monkeypatch):
     process.read_boot_id.reset_mock()
     monkeypatch.setattr(process, "read_process_stat", Mock(side_effect=[
         (True, 42, 42, 100), (True, 42, 42, 100), (True, 42, 42, 200)]))
-    assert [state for state, _ in process.observe_process(identity)] == ["running", "running", "finished"]
+    assert [state for state, _ in process.observe_process(identity, read_boot)] == ["running", "running", "finished"]
     process.read_boot_id.assert_called_once_with()
 
 
