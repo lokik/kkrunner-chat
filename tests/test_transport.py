@@ -205,8 +205,7 @@ def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path
         alias.symlink_to(remote, target_is_directory=True)
         groups = target.call(Operation.standalone(discover_members), [("*.dat", "pattern")], root=str(alias))
         assert str(alias / "literal[1].dat") in {path for group in groups for path, _ in group}
-        remote = alias
-    versions = file_transport.get_files(target, download, remote, returned)
+    versions = file_transport.get_files(target, download, alias if compression is None else remote, returned)
     expected = {"first": b"content", "nested/back.dat": b"content", "copy": b"content",
                 second: b"other content"}
     assert set(versions) == {str(returned / name) for name in expected}
@@ -218,9 +217,8 @@ def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path
         if name != second:
             assert path.stat().st_mtime_ns == timestamp
             assert stat.S_IMODE(path.stat().st_mode) == 0o640
-    sent_root = remote.resolve()
-    assert sent == {str(sent_root / name): hashlib.sha256(b"content").hexdigest()
-                    for name in ("literal[1].dat", long_name)} | {str(sent_root / second): None}
+    assert sent == {str(remote / name): hashlib.sha256(b"content").hexdigest()
+                    for name in ("literal[1].dat", long_name)} | {str(remote / second): None}
     if compression == "in_process":
         with pytest.raises(FileNotFoundError):
             file_transport.get_files(target, [("missing", "missing", False)], remote, returned)
