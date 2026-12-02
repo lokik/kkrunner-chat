@@ -138,7 +138,7 @@ def test_completion_uses_best_effort_receipt_operation(tmp_path, monkeypatch, ac
 
     client = execution_configuration(SupervisedBackend)
     acknowledged = []
-    run = None
+    final_state = RunFileState.POSTPROCESSED if tracked else RunFileState.DONE
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
     original = type(client.target).call
 
@@ -149,11 +149,10 @@ def test_completion_uses_best_effort_receipt_operation(tmp_path, monkeypatch, ac
         identity, = args
         assert identity is not None
         assert target == client.target
-        if run is not None:
-            assert run.record.file_state == RunFileState.DONE
+        assert run.record.file_state == final_state
         if tracked:
             record, = manager.store.runs()
-            assert record.file_state == RunFileState.DONE
+            assert record.file_state == final_state
             assert record.execution.backend_id == identity
             assert record.execution.backend == client.backend
             owner = manager.store.observation_lock(record)
@@ -175,7 +174,8 @@ def test_completion_uses_best_effort_receipt_operation(tmp_path, monkeypatch, ac
     monkeypatch.setattr(type(client.target), "call", acknowledge)
     manager = RunManager(RunStore(tmp_path / "runs")) if tracked else None
     argv = (sys.executable, "-c", "pass")
-    run = configured_run(client, ExecutionSpec.from_declarations(argv,directory=tmp_path), tracked=manager if tracked else False)
+    run = configured_run(client, ExecutionSpec.from_declarations(argv,directory=tmp_path),
+                         tracked=manager if tracked else False, process_result=(lambda outcome: outcome) if tracked else None)
     result = run.run()
     assert result.return_code == 0
     assert len(acknowledged) == 1
@@ -183,7 +183,7 @@ def test_completion_uses_best_effort_receipt_operation(tmp_path, monkeypatch, ac
     if tracked:
         record, = manager.store.runs()
         assert record.return_code == 0
-        assert record.file_state == RunFileState.DONE
+        assert record.file_state == final_state
 
 
 @pytest.mark.parametrize("backend, present", [("kkrunner", True), ("kkrunner", False),
