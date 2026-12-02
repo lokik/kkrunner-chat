@@ -315,27 +315,21 @@ def test_restored_availability_timestamps_only_actual_changes(tmp_path, monkeypa
         record, state=RunState.FINISHED, return_code=0,
         file_state=RunFileState.DONE, files=capture_output_fixture(record.files),
     )
-    stamps = []
-
-    def now():
-        stamps.append("2099-01-01T00:00:00+00:00")
-        return stamps[-1]
-
-    monkeypatch.setattr(records, "_now", now)
+    timestamp = "2099-01-01T00:00:00+00:00"
+    monkeypatch.setattr(records, "_now", lambda: timestamp)
     unchanged = _update_file_availabilities(completed, {str(output): ("available", None)})
-    assert unchanged == completed
-    assert stamps == []
+    assert unchanged == completed and unchanged.updated_at == completed.updated_at
     updates = {str(output): ("failed", "unavailable")}
     failed = _update_file_availabilities(completed, updates)
-    assert failed.updated_at == stamps[0]
-    assert len(stamps) == 1
+    assert failed.updated_at == timestamp
     assert failed.files.outputs.stdout.availability_state == "failed"
     assert failed.files.outputs.versions_by_path() == completed.files.outputs.versions_by_path()
     assert failed.finished_at == completed.finished_at
     assert failed.state == completed.state
     assert failed.file_state == completed.file_state
-    assert _update_file_availabilities(completed, updates) == failed
-    assert len(stamps) == 1
+    monkeypatch.setattr(records, "_now", lambda: "2099-01-02T00:00:00+00:00")
+    repeated = _update_file_availabilities(completed, updates)
+    assert repeated == failed and repeated.updated_at == timestamp
     assert store.get(record.id) == failed
     restored = _update_file_availabilities(failed, {str(output): ("available", None)})
     assert restored.files.outputs.stdout.availability_state == "available"

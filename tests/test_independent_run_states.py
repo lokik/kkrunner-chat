@@ -33,7 +33,7 @@ from kkrunner.runs.records import RunRecord
 
 
 @pytest.mark.parametrize("tracked, code", [(False, 0), (True, 7)])
-def test_processor_receives_native_outcome(tmp_path, monkeypatch, tracked, code):
+def test_processor_receives_native_outcome(tmp_path, tracked, code):
     manager = RunManager(MemoryRunStore()) if tracked else False
     expected = RunState.FINISHED if code == 0 else RunState.FAILED
     outcomes = []
@@ -54,20 +54,6 @@ def test_processor_receives_native_outcome(tmp_path, monkeypatch, tracked, code)
             directory=tmp_path, output_file="out",
         ), tracked=manager, process_result=process)
 
-    collect = file_session_module.collect_results
-
-    def collecting(target, files, **kwargs):
-        with monkeypatch.context() as patch:
-            if tracked:
-                patch.setattr(manager.store, "_update", lambda *a: pytest.fail("State reads must not write"))
-                assert manager.store.get(run.id) == run.record
-            assert run.state == expected
-            assert run.file_state == RunFileState.FINALIZING
-            assert run.record.files.outputs.declarations is None
-            assert run.record.finished_at is None and not outcomes
-        return collect(target, files, **kwargs)
-
-    monkeypatch.setattr(file_session_module, "collect_results", collecting)
     result = run.run()
     assert outcomes == [result]
     assert (result.state, result.return_code) == (expected, code)

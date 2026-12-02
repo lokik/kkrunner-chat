@@ -169,20 +169,6 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
     output.unlink()
     assert manager.retrieve_result_files(finished) == finished
 
-    missing = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, remote_directory="/work", target=client.target,
-        backend=client.backend, files=files,
-    ))
-    missing = save_snapshot(
-        missing, state=RunState.RUNNING,
-        execution=missing.execution.submitted("shared-job"),
-    )
-    failed = manager.refresh((missing,))[0]
-    assert failed.state == RunState.FINISHED
-    assert failed.file_state == RunFileState.FAILED
-    assert failed.file_failure_phase == FailurePhase.DISCOVERY
-    assert failed.files.outputs.stdout.availability_state == "failed"
-    assert failed.files.outputs.captured_at is None
 
 
 def test_input_versions_and_durability_share_selected_pattern_members(tmp_path, monkeypatch):

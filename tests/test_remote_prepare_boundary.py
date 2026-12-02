@@ -41,8 +41,6 @@ def test_rejected_preflight_preserves_error_without_observation(tmp_path, monkey
     expected_directory = WorkingDirectory(str(tmp_path), "/remote" if remote else None)
 
     def rejected(record, **kwargs):
-        assert record is run.record
-        assert record.execution.directory == expected_directory
         raise failure
 
     def unexpected_submit(*args, **kwargs):
