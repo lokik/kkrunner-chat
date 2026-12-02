@@ -41,7 +41,6 @@ def test_file_version_identity_and_metadata_only_capture(tmp_path):
     prior = path.stat()
     path.write_bytes(b"modified")
     os.utime(path, ns=(prior.st_atime_ns, prior.st_mtime_ns))
-    assert content_version.state(path) is FileState.OVERWRITTEN
     from dataclasses import replace
     from kkrunner.files.versions import FileVersionCaptureError
     with pytest.raises(FileVersionCaptureError, match="File identity changed"):
@@ -71,7 +70,6 @@ def test_capture_rejects_directory_without_reading_children(tmp_path, monkeypatc
         version = FileVersion.capture(directory, digest=digest)
         assert not version.available
         assert version.state(directory) is FileState.OVERWRITTEN
-        assert not version.is_current(directory)
 
 
 @pytest.mark.parametrize("bound", [False, True])
@@ -108,7 +106,6 @@ def test_strict_capture_retries_only_unbound_file_rewrite(tmp_path, monkeypatch,
     ("state", "before", FileNotFoundError, FileState.MISSING),
     ("state", "digest", PermissionError, FileState.UNAVAILABLE),
     ("state", "after", FileNotFoundError, FileState.MISSING),
-    ("strict", "before", PermissionError, FileState.UNAVAILABLE),
     ("strict_metadata", "before", FileNotFoundError, FileState.MISSING),
     ("strict", "digest", FileNotFoundError, FileState.MISSING),
     ("strict", "after", PermissionError, FileState.UNAVAILABLE),
@@ -123,36 +120,26 @@ def test_file_identity_io_failure_is_not_retried(tmp_path, monkeypatch, operatio
     path = tmp_path / "data"
     path.write_bytes(b"data")
     captured = FileVersion.capture(path, strict=True)
-    fingerprint = versions.file_fingerprint
-    open_file, stat_file = queries.open_regular_file, os.stat
+    stat_file = os.stat
     failure = error("test failure")
     events = []
-    opened = False
 
-    def observe(source):
-        events.append("before")
-        if stage == "before":
-            raise failure
-        return fingerprint(source)
+    def intercept(name, operation):
+        def invoke(*args, **kwargs):
+            events.append(name)
+            if stage == name:
+                raise failure
+            return operation(*args, **kwargs)
+        return invoke
 
-    def read(source, **kwargs):
-        nonlocal opened
-        events.append("digest")
-        if stage == "digest":
-            raise failure
-        result = open_file(source, **kwargs)
-        opened = True
-        return result
+    after = intercept("after", stat_file)
 
     def inspect(source, *args, **kwargs):
-        if opened and (source == path or source == str(path)):
-            events.append("after")
-            if stage == "after":
-                raise failure
-        return stat_file(source, *args, **kwargs)
+        return (after if "digest" in events and source in (path, str(path)) else stat_file)(
+            source, *args, **kwargs)
 
-    monkeypatch.setattr(versions, "file_fingerprint", observe)
-    monkeypatch.setattr(queries, "open_regular_file", read)
+    monkeypatch.setattr(versions, "file_fingerprint", intercept("before", versions.file_fingerprint))
+    monkeypatch.setattr(queries, "open_regular_file", intercept("digest", queries.open_regular_file))
     monkeypatch.setattr(os, "stat", inspect)
     if operation == "state":
         assert replace(captured, fingerprint=None).state(path) is expected

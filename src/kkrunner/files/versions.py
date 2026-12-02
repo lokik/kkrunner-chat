@@ -119,22 +119,20 @@ class FileVersion:
         try:
             if fingerprint is None:
                 fingerprint = file_fingerprint(resolved)
-            content_digest = None
             if expected is not None and expected.digest is None and expected.fingerprint is None:
                 raise FileVersionCaptureError(f"No observed identity for {path}")
             if not stat_module.S_ISREG(fingerprint.mode):
                 if strict:
                     raise FileVersionCaptureError(f"Expected file at {resolved}")
-            elif expected is not None and expected.fingerprint is not None and (
+                return cls(fingerprint)
+            if expected is not None and expected.fingerprint is not None and (
                     fingerprint.size != expected.fingerprint.size
                     or expected.digest is None and fingerprint != expected.fingerprint):
                 raise FileVersionCaptureError(f"File identity changed before capture: {resolved}")
-            elif (digest and previous is not None and fingerprint == previous.fingerprint
-                    and (not strict or previous.digest is not None)):
-                if sync:
-                    observe_file_contents(resolved, fingerprint, digest=False, sync=True)
-                return previous
-            elif digest:
+            reuse = (digest and previous is not None and fingerprint == previous.fingerprint
+                     and (not strict or previous.digest is not None))
+            content_digest = None
+            if digest and not reuse:
                 for _ in range(_STABLE_CAPTURE_ATTEMPTS if strict and expected is None else 1):
                     after, content_digest = observe_file_contents(resolved, fingerprint, sync=sync)
                     if content_digest is not None:
@@ -146,10 +144,10 @@ class FileVersion:
                         break
                 if strict and content_digest is None:
                     raise FileVersionCaptureError(f"Cannot capture stable contents of {resolved}")
-            current = cls(fingerprint, content_digest)
+            current = previous if reuse else cls(fingerprint, content_digest)
             if expected is not None and not expected.matches(current):
                 raise FileVersionCaptureError(f"File identity changed before capture: {resolved}")
-            if sync and not digest:
+            if sync and (reuse or not digest):
                 observe_file_contents(resolved, fingerprint, digest=False, sync=True)
             return current
         except OSError:
