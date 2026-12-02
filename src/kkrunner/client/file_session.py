@@ -442,12 +442,12 @@ def discover_results(target, files, *, require_outputs, local_stream_decision=No
 
 
 def collect_results(target, files, *, sync=True, digest_regular_files=True, observed=None):
-    """Collect the materialized membership; execution status is irrelevant."""
-    if files.outputs.captured_at is not None:
-        raise RuntimeError("File finalization requires uncaptured output")
-    if files.outputs.declarations is not None:
-        raise ValueError("File collection requires materialized output membership")
+    """Collect materialized membership, returning partial files and any failure."""
     try:
+        if files.outputs.captured_at is not None:
+            raise RuntimeError("File finalization requires uncaptured output")
+        if files.outputs.declarations is not None:
+            raise ValueError("File collection requires materialized output membership")
         if file_transport.requires_file_transfer(target, shared_filesystem=files.shared_filesystem):
             files, error = _collect_remote_results(
                 target, files, policy=files.output_sync,
