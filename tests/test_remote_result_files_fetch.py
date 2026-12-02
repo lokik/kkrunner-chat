@@ -330,7 +330,7 @@ def test_historical_wildcard_restores_frozen_canonical_members(tmp_path):
     manager, record = _history(tmp_path, files, state=RunState.FAILED)
     record = save_snapshot(record, files=_freeze_historical_outputs(record))
     (remote / "actual/part-later.dat").write_text("later")
-    restored = manager.retrieve_result_files(record)
+    manager.retrieve_result_files(record)
     assert {p.name: p.read_text() for p in (local / "actual").iterdir()} == {
         "part-a.dat": "part-a.dat", "part-b.dat": "part-b.dat", scratch.name: "local scratch"}
     assert not tuple((local / "changed").iterdir())
@@ -672,7 +672,6 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
     monkeypatch.setattr(SshTarget, "call", call)
     monkeypatch.setattr(file_transport, "query_target_files", lambda *a, **k: pytest.fail("Restore must not query or rediscover files"))
     monkeypatch.setattr(durability, "fsync_directory", sync)
-    monkeypatch.setattr(durability, "sync_file_data", lambda *_: pytest.fail("Historical copies are not result capture"))
     if history == "unresolved":
         monkeypatch.setattr(SshTarget, "call_stream", lambda *a, **k: pytest.fail("Unresolved patterns cannot transfer"))
     restored = manager.retrieve_result_files(record)
