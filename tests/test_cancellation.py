@@ -946,11 +946,11 @@ def test_native_observer_retires_before_terminal_publication(monkeypatch):
     publish = job._record_received
     seen = []
 
-    def record(status, **facts):
+    def record(operation, status, **facts):
         assert job._observer is None
         job.stop_observation()
         seen.append(status.state)
-        return publish(status, **facts)
+        return publish(operation, status, **facts)
 
     monkeypatch.setattr(job, "_record_received", record)
     drive_native(job)

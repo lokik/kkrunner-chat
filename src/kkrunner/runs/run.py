@@ -614,15 +614,14 @@ class Run:
         """Unsubscribe without stopping observation of the calculation."""
         self._output_observers.remove(callback)
 
-    def _record_received(self, status, **facts):
-        # Reapply an already confirmed native reply if its synchronous
-        # publication was interrupted; never retry the backend operation.
+    @staticmethod
+    def _record_received(publish, status, **facts):
+        """Retry an interrupted publication of known facts, never native I/O."""
         try:
-            self._record_native(status, **facts)
+            publish(status, **facts)
         except KeyboardInterrupt as interrupted:
-            self._record_native(status, **facts)
+            publish(status, **facts)
             return interrupted
-        return None
 
     def _submit_native(self, record, request, *, follow_options, submit_only=False):
         """Submit on the caller; return accepted identity, status and any deferred interruption."""
@@ -692,7 +691,7 @@ class Run:
             except (TypeError, ValueError) as exc:
                 return error or exc, interrupted
             if status.state.is_terminal:
-                publication_interrupt = self._record_received(status, before=record)
+                publication_interrupt = self._record_received(self._record_native, status, before=record)
                 interrupted = interrupted or publication_interrupt
         return error, interrupted
 
@@ -739,7 +738,7 @@ class Run:
         except SubmissionNotStarted as exc:
             # A definite rejection is a confirmed native fact too. Keep
             # that failure primary even if publishing it was interrupted.
-            self._record_received(exc.status or ExecutionStatus(
+            self._record_received(self._record_native, exc.status or ExecutionStatus(
                 RunState.FAILED, failure_phase=FailurePhase.SUBMISSION, message=str(exc),
             ))
             raise
@@ -750,7 +749,7 @@ class Run:
             cause = exc.__cause__ if isinstance(exc, KeyboardInterrupt) else None
             self._observation_lost(str(cause or exc), before=before)
             raise
-        publication_interrupt = self._record_received(status, before=before, backend_id=identity)
+        publication_interrupt = self._record_received(self._record_native, status, before=before, backend_id=identity)
         # Requests queued before the accepted identity was known must be
         # dispatched before a submission callback can wait for them.
         with self._control_lock:
@@ -800,7 +799,7 @@ class Run:
                         if delivery is not None:
                             reply = status, *delivery
                         else:
-                            publication_interrupt = self._record_received(status, before=queried)
+                            publication_interrupt = self._record_received(self._record_native, status, before=queried)
                             interrupted = interrupted or publication_interrupt
         if reply is None:
             # The caller settles its owned invocation before declaring loss.
@@ -812,7 +811,7 @@ class Run:
         if not status.state.is_terminal and not self.state.is_terminal:
             status = replace(status, state=RunState.UNKNOWN, failure_phase=None,
                              message=status.message or "Observation ended without terminal backend status")
-        publication_interrupt = self._record_received(status, before=before)
+        publication_interrupt = self._record_received(self._record_native, status, before=before)
         interrupted = interrupted or publication_interrupt
         if output_error is not None:
             _logger.warning("Output delivery failed: %s", output_error)
@@ -925,6 +924,7 @@ class Run:
             self._commit_record(RunRecord.begin_submission)
 
     def _publish_cancellation(self, status, before):
+        """Publish cancellation facts only; neither collect nor process files."""
         with self._lock:
             if self.record.store is not None and self._observation_lock is None:
                 self._commit_record(run_observation.apply_file_observation, status=status, before=before)
@@ -975,11 +975,8 @@ class Run:
                     if error is not None:
                         raise error
                     if status is not None:
-                        try:
-                            self._publish_cancellation(status, before)
-                        except KeyboardInterrupt as exc:
-                            self._publish_cancellation(status, before)
-                            interrupted = interrupted or exc
+                        publication_interrupt = self._record_received(self._publish_cancellation, status, before=before)
+                        interrupted = interrupted or publication_interrupt
         except BaseException as exc:
             failure = exc
             if interrupted is not None:
