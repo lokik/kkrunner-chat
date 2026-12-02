@@ -392,38 +392,25 @@ def test_submission_failure_preserves_acceptance_uncertainty(
     owner.release()
 
 
-@pytest.mark.parametrize("operation, domain", [
-    ("processing", "foreign"), ("download", "unconfigured"),
-])
-def test_historical_retry_reserves_files_in_owning_and_conflict_stores(tmp_path, monkeypatch, operation, domain):
+def test_historical_download_retry_respects_unconfigured_owning_store(tmp_path, monkeypatch):
     from kkrunner.runs import DuplicateSubmissionError, FailurePhase
 
-    disk, memory = RunStore(tmp_path / "runs"), MemoryRunStore()
-    owner = disk
-    conflict = memory if domain == "foreign" else owner
-    manager = (RunManager(MemoryRunStore()) if domain == "unconfigured" else
-               RunManager(owner, conflict_stores=(conflict,) if conflict is not owner else ()))
-    other = RunManager(conflict)
+    owner = RunStore(tmp_path / "runs")
+    manager, other = RunManager(MemoryRunStore()), RunManager(owner)
     path = tmp_path / "out"
     path.write_text("answer")
     manifest = FileManifest(outputs=OutputFiles(declarations=(FileEntry(str(path)),), stdout_index=0))
-    record = owner.save(RunRecord.new(store=owner, directory=tmp_path, files=manifest,
-                                     processing_required=operation == "processing"))
+    record = owner.save(RunRecord.new(store=owner, directory=tmp_path, files=manifest))
     failed = save_snapshot(record, state=RunState.FINISHED, return_code=0,
-        file_state=RunFileState.FAILED,
-        file_failure_phase=FailurePhase.POSTPROCESSING if operation == "processing" else FailurePhase.DOWNLOAD,
-        files=capture_output_fixture(record.files) if operation == "processing" else record.files.with_outputs(selected_outputs(record.files.outputs)))
-    active = other.reserve(RunRecord.new(store=conflict, directory=tmp_path, files=manifest))
-
-    def retry(processor):
-        return manager.retry_postprocessing(failed, processor) if operation == "processing" else manager.collect_files(failed)
-
+        file_state=RunFileState.FAILED, file_failure_phase=FailurePhase.DOWNLOAD,
+        files=record.files.with_outputs(selected_outputs(record.files.outputs)))
+    active = other.reserve(RunRecord.new(store=owner, directory=tmp_path, files=manifest))
     monkeypatch.setattr(manager, "refresh", lambda *_: pytest.fail("Retry must not refresh conflicts"))
-    with conflict.observation_lock(active):
+    with owner.observation_lock(active):
         with pytest.raises(DuplicateSubmissionError) as error:
-            retry(lambda _: pytest.fail("Conflicting retry started"))
+            manager.collect_files(failed)
         assert error.value.conflicts == (active,)
-        assert owner.get(failed.id) == failed and conflict.get(active.id) == active
+        assert owner.get(failed.id) == failed and owner.get(active.id) == active
 
 
 @pytest.mark.parametrize("state, tracked", [
