@@ -1,5 +1,8 @@
 """End-to-end supervisor lifecycle tests, independent of the SSH transport."""
 
+from kkrunner.backends.implementations.supervised.streams import SupervisorStreams
+from tests._helpers import read_frames as receive
+from kkrunner.backends import SupervisedBackend
 import asyncio
 import json
 import os
@@ -172,7 +175,6 @@ async def test_cancel_reads_complete_ack_and_reobserves_status(tmp_path, monkeyp
                                      "terminal_receipt", "progress_oserror", "native_runtimeerror"])
 @async_test
 async def test_supervisor_persists_file_diagnosis_separately_from_exit(tmp_path, monkeypatch, failure, _spec):
-    from kkrunner.backends.implementations.supervised.streams import SupervisorStreams
     from kkrunner.backends.implementations.supervised.mailbox import read_receipt
 
     original = remote_process_worker.publish_state
@@ -369,8 +371,6 @@ async def test_failed_launch_publishes_same_failure_and_clears_old_output(tmp_pa
 @pytest.mark.parametrize("output,named_stderr", [(True, False), (True, True), (False, True)])
 @async_test
 async def test_preconnected_supervisor_respects_initial_subscription(tmp_path, monkeypatch, output, named_stderr, _spec):
-    from tests._helpers import read_frames as receive
-
     _mock_terminal_publication(monkeypatch, lambda *args, **kwargs: None)
     marker = tmp_path / "started"
     payload = b"first\n" if output else b"x" * 1048576
@@ -434,9 +434,6 @@ async def test_preconnected_supervisor_respects_initial_subscription(tmp_path, m
 
 @pytest.mark.parametrize("owner", [False, True])
 def test_supervisor_resumes_named_cursors_but_not_unrecorded_bytes(tmp_path, owner):
-    from kkrunner.backends.implementations.supervised.streams import SupervisorStreams
-    from tests._helpers import read_frames as receive
-
     async def check(path):
         streams = SupervisorStreams({"out": str(tmp_path / "out"), "err": None}, can_cancel=lambda: True)
         client, supervisor = socket.socketpair()
@@ -498,9 +495,6 @@ async def _wait_for_pending_exit(receipt_id):
 @pytest.mark.parametrize("scenario", ["cancel", "disconnect", "natural_exit", "acknowledged"])
 @async_test
 async def test_supervisor_completion_with_backpressured_observer(tmp_path, scenario, _spec):
-    from kkrunner.backends import SupervisedBackend
-    from tests._helpers import read_frames as receive
-
     cancelled = scenario in ("cancel", "disconnect")
     detached = scenario == "acknowledged"
     size = 8 * 1024 * 1024 if cancelled else 4 * 1024 * 1024 if detached else 540 * 1024
@@ -597,8 +591,6 @@ async def test_supervisor_completion_with_backpressured_observer(tmp_path, scena
 
 @async_test
 async def test_spool_failure_stops_process_despite_other_backpressured_channel(tmp_path, monkeypatch, _spec):
-    from kkrunner.backends.implementations.supervised.streams import SupervisorStreams
-
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
     publish = SupervisorStreams.publish
 
@@ -641,8 +633,6 @@ async def test_spool_failure_stops_process_despite_other_backpressured_channel(t
 @pytest.mark.parametrize("exit_code", [0, 7])
 @async_test
 async def test_exited_process_with_open_output_pipe_reports_native_exit_and_pending_output(tmp_path, monkeypatch, exit_code, _spec):
-    from kkrunner.backends import SupervisedBackend
-
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
 
     # A descendant temporarily keeps the stdout pipe open after its
@@ -748,8 +738,6 @@ def test_supervisor_releases_its_input_handle_after_spawn(tmp_path, monkeypatch,
 
 @async_test
 async def test_interrupted_output_drain_does_not_publish_terminal_receipt(tmp_path, monkeypatch, _spec):
-    from kkrunner.backends.implementations.supervised.streams import SupervisorStreams
-
     reported = []
 
     entered = asyncio.Event()

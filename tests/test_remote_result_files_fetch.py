@@ -1,3 +1,10 @@
+from kkrunner.execution import ExecutionStatus
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from kkrunner.backends.config import BackendConfig
+from kkrunner.files import transfer
+from tests._helpers import capture_output_fixture
+from kkrunner.runs import FailurePhase
 from pathlib import Path
 from dataclasses import replace
 from kkrunner import RunStore, RunManager
@@ -90,7 +97,6 @@ def _one_result_history(tmp_path, manager=None, *, filesystem_id=None):
 
 
 def _freeze_historical_outputs(record):
-    from kkrunner.execution import ExecutionStatus
 
     session = attached_file_fixture(record.execution.target, record.files)
     return discover_fixture(session, ExecutionStatus(RunState.CANCELLED))
@@ -194,8 +200,6 @@ def test_historical_batch_preserves_confirmed_versions_and_independent_member_fa
 @pytest.mark.parametrize("collision", [False, True])
 def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatch, collision):
     """The same temporary reservation protects all paths without holding submission locks."""
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Event
     from kkrunner import MemoryRunStore
     from kkrunner.runs import DuplicateSubmissionError
     from kkrunner.files.transfer import send_archive
@@ -309,8 +313,6 @@ def test_historical_wildcard_restores_frozen_canonical_members(tmp_path):
 
 
 def test_restore_results_without_original_execution_backend(tmp_path, monkeypatch):
-    from kkrunner.backends.config import BackendConfig
-
     local, remote = paired_directories(tmp_path)
     entry = FileEntry(local / "result.dat", remote / "result.dat")
     Path(entry.remote_path).write_text("historical result")
@@ -419,8 +421,6 @@ def test_historical_aliases_share_transfer_and_retry_without_replacing_existing_
 def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, state, route, failure):
     from subprocess import CalledProcessError
     from kkrunner.backends import SupervisedBackend
-    from kkrunner.execution import ExecutionStatus
-    from kkrunner.files import transfer
     from kkrunner.files.queries import discover_members
     from kkrunner.files.transfer import send_archive
 
@@ -519,9 +519,6 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
 
 @pytest.mark.parametrize("mapped", [True, False])
 def test_ended_file_collection_needs_mapping_not_original_backend(tmp_path, monkeypatch, mapped):
-    from kkrunner.backends.config import BackendConfig
-    from kkrunner.execution import ExecutionStatus
-
     local, remote = paired_directories(tmp_path)
     (remote / "stdout").write_text("result")
     target = SshTarget("loopback")
@@ -559,8 +556,6 @@ def test_ended_file_collection_needs_mapping_not_original_backend(tmp_path, monk
 
 
 def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatch):
-    from tests._helpers import capture_output_fixture
-
     local, remote = paired_directories(tmp_path)
     output = local / "result.dat"
     output.write_text("original result")
@@ -594,7 +589,6 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
 def test_ended_collection_retry_keeps_published_members(
     tmp_path, monkeypatch, kind, pattern, policy, remove_source, rewrite,
 ):
-    from kkrunner.execution import ExecutionStatus
 
     local, remote = paired_directories(tmp_path)
     for name in ("first-1.dat", "second-1.dat"):
@@ -614,7 +608,6 @@ def test_ended_collection_retry_keeps_published_members(
     )
     monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
     calls = []
-    from kkrunner.files import transfer
     publish = transfer._publish_staged_file
     fail_publication = True
 
@@ -681,8 +674,6 @@ def test_ended_collection_retry_keeps_published_members(
 
 @pytest.mark.parametrize("fail_kind", ["output", "cache", "directory_only"])
 def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, monkeypatch, fail_kind):
-    from kkrunner.execution import ExecutionStatus
-
     local, remote = paired_directories(tmp_path)
     if fail_kind == "directory_only":
         (local / "tree.dat").mkdir()
@@ -798,7 +789,6 @@ def test_historical_restore_records_common_failure_for_every_member(tmp_path, mo
 
 
 def test_historical_retrieval_uses_final_canonical_version(tmp_path):
-
     local, remote = paired_directories(tmp_path)
     inputs, outputs = [], []
     for name in ("in-place", "repeated-output"):
@@ -838,7 +828,6 @@ def test_historical_retrieval_uses_final_canonical_version(tmp_path):
 
 @pytest.mark.parametrize("history", ["captured", "uncaptured", "failed_discovery", "input_only", "unresolved", "merged"])
 def test_history_restores_only_recorded_members_without_discovery(tmp_path, monkeypatch, history):
-    from kkrunner.runs import FailurePhase
     from kkrunner.files.queries import discover_members
     from kkrunner.support import durability
 
@@ -947,8 +936,6 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
 
 @pytest.mark.parametrize("published, optional", [(False, False), (True, True)])
 def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, optional):
-
-    from kkrunner.execution import ExecutionStatus
     from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
 
     local, remote = paired_directories(tmp_path)
@@ -994,7 +981,6 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
 
 @pytest.mark.parametrize("case", ["same", "changed", "metadata-only", "retained"])
 def test_collection_preserves_previous_identity(tmp_path, case):
-    from kkrunner.execution import ExecutionStatus
     from kkrunner.files.versions import FileVersionCaptureError
 
     local, remote = paired_directories(tmp_path)
@@ -1045,8 +1031,6 @@ def test_collection_preserves_previous_identity(tmp_path, case):
 
 
 def test_interrupted_history_publication_commits_completed_members(tmp_path, monkeypatch):
-    from kkrunner.files import transfer
-
     local, remote = paired_directories(tmp_path)
     entries = []
     for name in ("result[1].dat", "result[2].dat"):
@@ -1097,9 +1081,6 @@ def test_interrupted_history_publication_commits_completed_members(tmp_path, mon
 
 
 def test_interrupted_historical_restore_releases_reserved_files_without_blocking_loop(tmp_path, monkeypatch):
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Event
-
     from kkrunner.support.client_loop import run_on_client_loop_sync
 
     manager, record = _one_result_history(tmp_path)
@@ -1147,8 +1128,6 @@ def test_interrupted_historical_restore_releases_reserved_files_without_blocking
 
 
 def test_download_retry_rejects_unrelated_file_failure_before_reservation(tmp_path):
-    from kkrunner.runs import FailurePhase
-
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = RunRecord.new(store=manager.store, directory=tmp_path, target=SshTarget("cluster"), remote_directory="/remote",
         files=FileManifest(mapping=FileMapping(tmp_path, "/remote"),
@@ -1167,8 +1146,6 @@ def test_download_retry_rejects_unrelated_file_failure_before_reservation(tmp_pa
 
 
 def test_local_history_retrieval_cannot_restore_missing_file(tmp_path):
-    from tests._helpers import capture_output_fixture
-
     path = tmp_path / "out"
     path.write_text("result")
     files = capture_output_fixture(FileManifest(outputs=named_outputs(stdout=FileEntry(path))))
