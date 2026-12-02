@@ -96,17 +96,21 @@ def follow_record(record, on_output, *, from_start=False):
 def apply_file_observation(record, *, status=None, before=None, collect=False,
                             retrieve_ended=False):
     """Merge facts and settle a stored record under its file reservation."""
-    if status is not None and status.output_pending is not None:
+    if status is not None and (not status.state.is_terminal or status.output_pending is True):
         record = record.update_native(status, before=before)
         status = None
     if status is None and not record.file_completion_pending:
         return record
     with ExitStack() as ownership:
-        store, owned = ownership.enter_context(file_ownership(record, required=False))
-        if status is not None:
-            record = record.update_native(status, before=before, recover_unobserved=owned is not None)
-        elif owned is not None:
-            record = resolve_record(record, store)
+        owned = None
+        try:
+            store, owned = ownership.enter_context(file_ownership(record, required=False))
+        finally:
+            # Native facts must be recorded even if claiming the files fails.
+            if status is not None:
+                record = record.update_native(status, before=before, recover_unobserved=owned is not None)
+            elif owned is not None:
+                record = resolve_record(record, store)
         if owned is not None and record.file_completion_pending:
             return finish_observed_files(
                 record, ownership, collect=collect, retrieve_ended=retrieve_ended,

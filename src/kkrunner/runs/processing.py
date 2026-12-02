@@ -34,8 +34,6 @@ def collection_fields(record, *, files=None, collection_error=None):
     settle_failed = files is None or collection_error is None or producer_error is not None
     files = record.files if files is None else files
     target = record.execution.target
-    phase = message = None
-    state = RunFileState.FAILED
     if producer_error is not None:
         phase, message = FailurePhase.OUTPUT, producer_error
     elif collection_error is not None:
@@ -46,12 +44,12 @@ def collection_fields(record, *, files=None, collection_error=None):
         phase = collection_failure_phase(target, files, record.file_state)
         message = failed.availability_message or "File collection failed"
     elif files.outputs.captured_at is not None:
-        state = RunFileState.READY
+        return dict(files=files, file_state=RunFileState.READY, file_failure_phase=None, file_message=None)
     else:
         return None
-    if state == RunFileState.FAILED and settle_failed:
+    if settle_failed:
         files = files.with_outputs(files.outputs.publish_results(pending=("failed", message)))
-    return dict(files=files, file_state=state, file_failure_phase=phase, file_message=message)
+    return dict(files=files, file_state=RunFileState.FAILED, file_failure_phase=phase, file_message=message)
 
 
 class ProcessingPending(RuntimeError):

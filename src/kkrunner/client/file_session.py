@@ -464,10 +464,7 @@ def collect_results(target, files, *, sync=True, digest_regular_files=True):
                 return files, error
         from kkrunner.files.availability import snapshot_result_files
 
-        files = snapshot_result_files(
-            files, sync=sync, digest_regular_files=digest_regular_files,
-        )
-        return files, None
+        return snapshot_result_files(files, sync=sync, digest_regular_files=digest_regular_files), None
     except Exception as exc:
         return files.with_outputs(files.outputs.publish_results(pending=("failed", str(exc)))), exc
     except BaseException as exc:
