@@ -172,38 +172,6 @@ def test_cancel_acceptance_preserves_observed_native_identity_and_state(monkeypa
                     ["scontrol"] if state == "finished" else ["scontrol", "sacct"])
 
 
-@pytest.mark.parametrize("queue_state, expected, commands", [
-    ("PENDING", RunState.QUEUED, ["squeue"]),
-    ("COMPLETED", RunState.FINISHED, ["squeue", "squeue", "scontrol"]),
-])
-def test_refresh_reuses_live_slurm_recovery_status(tmp_path, monkeypatch, queue_state, expected, commands):
-    from kkrunner import RunStore
-    from kkrunner.backends.config import BackendConfig
-    from kkrunner.runs.manager import RunManager
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = reserve_submitting(manager, RunRecord.new(store=manager.store,
-        directory=tmp_path, backend=BackendConfig("slurm"), submission_key="recover-live",
-    ))
-    marker = slurm.submission_marker("recover-live")
-    calls = []
-
-    def output(argv):
-        calls.append(argv[0])
-        if argv[0] == "squeue":
-            return f"123|{marker}|{queue_state}\n"
-        assert argv[0] == "scontrol"
-        assert manager.store.get(record.id).execution.backend_id is not None
-        return f"JobId=123 JobName={marker} JobState=COMPLETED ExitCode=0:0"
-
-    monkeypatch.setattr(slurm, "_scheduler_output", output)
-    recovered, = manager.refresh((record,))
-    assert recovered.state == expected
-    assert decode_slurm_handle(recovered.execution.backend_id)[1][0] == "123"
-    assert recovered.return_code == (0 if expected.is_terminal else None)
-    assert calls == commands
-
-
 @pytest.mark.parametrize("invalid", ["cardinality", "state", "base_exception", "unknown", "transport"])
 def test_failed_slurm_batch_releases_all_waiters_without_stopping_shared_loop(monkeypatch, invalid):
     bounded = invalid in ("unknown", "transport")
@@ -471,8 +439,9 @@ def test_slurm_follow_reads_only_subscribed_files(monkeypatch, tmp_path, remote,
     ("queue", "valid"), ("accounting", "valid"), ("queue", "ambiguous"),
     ("queue", "running"), ("queue", "conflict"), ("queue", "terminal_conflict"),
     ("accounting", "ambiguous"), ("accounting", "delayed"), ("accounting", "error"),
+    ("queue", "refresh_pending"), ("queue", "refresh_completed"),
 ])
-def test_slurm_recovery_checks_identity_and_remains_retryable(monkeypatch, source, scenario):
+def test_slurm_recovery_checks_identity_and_remains_retryable(monkeypatch, tmp_path, source, scenario):
     from datetime import datetime
     marker = slurm.submission_marker("run")
     since = "2026-10-13T08:00:00+02:00"
@@ -485,7 +454,11 @@ def test_slurm_recovery_checks_identity_and_remains_retryable(monkeypatch, sourc
         if argv[0] == "squeue":
             if source == "accounting":
                 return "123|wrong-marker|RUNNING\n"
-            suffix = "|PENDING"
+            suffix = "|COMPLETED" if scenario == "refresh_completed" else "|PENDING"
+        elif argv[0] == "scontrol":
+            assert scenario == "refresh_completed"
+            assert manager.store.get(record.id).execution.backend_id is not None
+            return f"JobId=456 JobName={marker} JobState=COMPLETED ExitCode=0:0"
         else:
             assert argv[0] == "sacct"
             assert argv == ("sacct", "-M", "test", "--local", "-X", "--duplicates", "-n", "-P",
@@ -512,6 +485,19 @@ def test_slurm_recovery_checks_identity_and_remains_retryable(monkeypatch, sourc
     def recover():
         return SlurmBackend.recover("run", {"cluster": "test"}, submitted_at=since)
 
+    if scenario.startswith("refresh_"):
+        from kkrunner import RunStore
+        from kkrunner.runs.manager import RunManager
+        manager = RunManager(RunStore(tmp_path / "runs"))
+        record = reserve_submitting(manager, RunRecord.new(store=manager.store,
+            directory=tmp_path, backend=BackendConfig("slurm"), submission_key="run"))
+        recovered, = manager.refresh((record,))
+        finished = scenario == "refresh_completed"
+        assert recovered.state == (RunState.FINISHED if finished else RunState.QUEUED)
+        assert decode_slurm_handle(recovered.execution.backend_id) == (None, ("456", marker))
+        assert recovered.return_code == (0 if finished else None)
+        assert calls == (["squeue", "squeue", "scontrol"] if finished else ["squeue"])
+        return
     if scenario == "ambiguous":
         with pytest.raises(RuntimeError, match="Multiple Slurm jobs"):
             recover()
