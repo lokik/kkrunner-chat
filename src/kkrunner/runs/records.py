@@ -245,15 +245,12 @@ class RunRecord:
         if self.state.is_terminal:
             return self if status is None else self.update_native(status, before=before)
         return self.update_native(ExecutionStatus(
-            RunState.SUBMITTING if self.submission_recovery_pending and backend_id is None else RunState.UNKNOWN,
+            RunState.SUBMITTING if (self.state == RunState.SUBMITTING
+                                    and self.execution.backend_id is None and backend_id is None) else RunState.UNKNOWN,
             return_code=None if status is None else status.return_code,
             message=message if status is None else status.message or message or "Observation ended without terminal backend status",
             file_error=None if status is None else status.file_error,
         ), before=before, backend_id=backend_id)
-
-    @property
-    def submission_recovery_pending(self):
-        return self.state == RunState.SUBMITTING and self.execution.backend_id is None
 
     @property
     def native_observation_pending(self):
@@ -261,10 +258,15 @@ class RunRecord:
         return not self.state.is_terminal or self.file_state in (RunFileState.NEW, RunFileState.WAITING)
 
     @property
-    def native_status_queryable(self):
-        return (self.native_observation_pending and self.execution.available
-                and self.execution.backend_id is not None
-                and self.file_state not in (RunFileState.PREPROCESSING, RunFileState.READY, RunFileState.POSTPROCESSING))
+    def native_query(self):
+        """Select an independent backend operation, if needed and available."""
+        if (not self.native_observation_pending or self.file_state in
+                (RunFileState.PREPROCESSING, RunFileState.READY, RunFileState.POSTPROCESSING)
+                or not self.execution.available):
+            return None
+        if self.execution.backend_id is not None:
+            return "status"
+        return "recover" if self.is_active and self.state == RunState.SUBMITTING else None
 
     @property
     def file_completion_pending(self):

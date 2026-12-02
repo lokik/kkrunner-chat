@@ -34,7 +34,7 @@ def status_record(record):
     Use recorded facts when the execution is terminal, not submitted, or
     cannot be independently observed with the recorded configuration.
     """
-    if not record.state.is_terminal and record.native_status_queryable:
+    if not record.state.is_terminal and record.native_query == "status":
         (_, status), = backend_execution.status_executions(record.execution)
         return record_facts(record, status=status)
     return record_facts(record)
@@ -137,22 +137,17 @@ def _recover_submission_owned(record):
     except UnsupportedCapability as exc:
         return record.update_native(ExecutionStatus(
             RunState.UNKNOWN, message=str(exc) or "Submission recovery is not supported by this client",
-        )), False
+        )), None
     except (OSError, SubprocessError, ValueError, RuntimeError) as exc:
-        return record.observation_lost(message=str(exc)), False
+        return record.observation_lost(message=str(exc)), None
     if recovery is None:
-        return record, False
+        return record, None
 
     backend_id, status, failure = recovery
     recovered = record.update_native(status, backend_id=backend_id, recover_unobserved=True)
     if failure is not None:
         raise failure
-    return recovered, status is None
-
-
-def _submission_recoverable(record):
-    return (record.is_active and record.execution.available and record.submission_recovery_pending
-            and record.file_state not in (RunFileState.READY, RunFileState.POSTPROCESSING))
+    return recovered, recovered.native_query if status is None else None
 
 
 def _refresh_owned(record, *, retrieve_ended):
@@ -171,17 +166,17 @@ def _refresh_owned(record, *, retrieve_ended):
             latest = record._update(settle) if owned is not None else resolve_record(record, store)
         except FileNotFoundError:
             if record.file_state == RunFileState.PREPROCESSING:
-                return None, False
+                return None, None
             raise
 
         # A stale completion request does not become a native status query.
-        query = not record.file_completion_pending
+        query = None if record.file_completion_pending else latest.native_query
         if owned is not None:
-            if query and _submission_recoverable(latest):
+            if query == "recover":
                 latest, query = _recover_submission_owned(latest)
             if latest.file_completion_pending:
-                return finish_observed_files(latest, ownership, retrieve_ended=retrieve_ended), False
-        return latest, query and latest.native_status_queryable
+                return finish_observed_files(latest, ownership, retrieve_ended=retrieve_ended), None
+        return latest, query
 
 
 def refresh_records(records, *, already_read=False, retrieve_ended=False):
@@ -201,18 +196,18 @@ def refresh_records(records, *, already_read=False, retrieve_ended=False):
     for key, record in current.items():
         fresh = already_read
         while True:
+            query = record.native_query
             if (record.file_state == RunFileState.PREPROCESSING
-                    or _submission_recoverable(record) or record.file_completion_pending):
+                    or record.file_completion_pending or query == "recover"):
                 record, query = _refresh_owned(record, retrieve_ended=retrieve_ended)
                 break
-            query = record.native_status_queryable
             if query or fresh:
                 break
             # A caller's snapshot with no actionable facts may be stale.
             record = resolve_record(record, record.store)
             fresh = True
         current[key] = record
-        if query:
+        if query == "status":
             queries.append(key)
 
     if queries:
