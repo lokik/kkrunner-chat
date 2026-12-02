@@ -11,6 +11,7 @@ from kkrunner.files.availability import prepare_target_outputs
 from kkrunner.files.streams import deliver_output, open_new_output
 from kkrunner.support.decorators import depends_on, portable
 from kkrunner.support.growing_file_tail import controlled_named_files
+from kkrunner.support.procfs import read_boot_id
 
 from .process import cancel_process, cancel_unavailable_reason, direct_identity, direct_status, observe_process, wait_detached_process
 
@@ -31,13 +32,16 @@ class DirectBackend(Backend):
 
     @staticmethod
     @portable
-    @depends_on(direct_status, observe_process, collect_statuses)
+    @depends_on(direct_status, observe_process, collect_statuses, read_boot_id)
     def status(remote_ids):
-        return collect_statuses(lambda identity: direct_status(*next(observe_process(identity))), remote_ids)
+        from functools import cache
+
+        read_boot = cache(read_boot_id)
+        return collect_statuses(lambda identity: direct_status(*next(observe_process(identity, read_boot))), remote_ids)
 
     @staticmethod
     @portable
-    @depends_on(direct_status, observe_process, controlled_named_files)
+    @depends_on(direct_status, observe_process, controlled_named_files, read_boot_id)
     async def follow(
         remote_id, *, emit,
         stdout_offset=0, stderr_offset=0, poll_interval=0.2,
@@ -54,7 +58,7 @@ class DirectBackend(Backend):
         import asyncio
 
         async def completion():
-            for state, error in observe_process(remote_id):
+            for state, error in observe_process(remote_id, read_boot_id):
                 if state != "running":
                     return direct_status(state, error)
                 await asyncio.sleep(poll_interval)

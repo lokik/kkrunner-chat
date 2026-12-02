@@ -139,8 +139,8 @@ def ps_group_state(pid):
 
 
 @portable
-@depends_on(read_boot_id, read_process_stat, read_ps_process, leader_state, linux_group_state, ps_group_state)
-def observe_group(pid, start, boot):
+@depends_on(read_process_stat, read_ps_process, leader_state, linux_group_state, ps_group_state)
+def observe_group(pid, start, boot, read_boot):
     """Observe the group best effort, assuming its members are visible to us.
 
     This does not make identity verification and signalling atomic.
@@ -155,7 +155,7 @@ def observe_group(pid, start, boot):
         return
     read = read_process_stat if linux else read_ps_process
     try:
-        if linux and read_boot_id() != boot:
+        if linux and read_boot() != boot:
             yield "finished", "Process belongs to an earlier boot; exit code unavailable"
             return
         while True:
@@ -175,7 +175,7 @@ def observe_group(pid, start, boot):
 
 @portable
 @depends_on(parse_direct_identity, observe_group)
-def observe_process(remote_id):
+def observe_process(remote_id, read_boot):
     """Decode once, then observe only dynamic group facts."""
     try:
         identity = parse_direct_identity(remote_id)
@@ -184,7 +184,7 @@ def observe_process(remote_id):
     except ValueError:
         yield "unknown", "Invalid direct process identity"
     else:
-        yield from observe_group(*identity)
+        yield from observe_group(*identity, read_boot)
 
 
 @portable
@@ -195,7 +195,7 @@ def direct_status(state, error):
 
 
 @portable
-@depends_on(observe_group, parse_direct_identity, direct_status)
+@depends_on(observe_group, parse_direct_identity, direct_status, read_boot_id)
 def cancel_process(remote_id, *, timeout=1.0):
     """Stop the verified original Linux group, including surviving descendants."""
     import os
@@ -205,7 +205,7 @@ def cancel_process(remote_id, *, timeout=1.0):
     pid, start, boot = parse_direct_identity(remote_id, ("linux",))
     if type(timeout) not in (int, float) or not 0 <= timeout <= 30:
         raise ValueError("Cancellation timeout must be between 0 and 30 seconds")
-    observations = observe_group(pid, start, boot)
+    observations = observe_group(pid, start, boot, read_boot_id)
     state, error = next(observations)
     if state != "running":
         return direct_status(state, error)
