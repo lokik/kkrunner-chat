@@ -516,8 +516,7 @@ def test_direct_cancel_after_observation_close_uses_native_identity():
 
         execution = native_call_run(BackendConfig("direct"), Transport(), backend_id="native-job", detached=True)
         execution._call = Call()
-        assert await asyncio.to_thread(execution._close_call) == (None, None, None)
-        assert execution._close_call() == (None, None, None)
+        assert await asyncio.to_thread(execution._close_native) == (None, None)
         status, error, interrupted = execution._cancel_native(execution.record)
         assert error is interrupted is None
         assert status.state == RunState.CANCELLED and status.return_code == -15

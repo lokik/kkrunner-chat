@@ -590,13 +590,6 @@ class Run:
             facts = execution.target.call(operation, request), None
         return (*confirm_submission(*facts), interrupted)
 
-    def _close_call(self):
-        if self._call is None:
-            return None, None, None
-        result = wait_on_client_loop(self._call.close, cancel_on_interrupt=False)
-        self._call = None
-        return result
-
     def _cancel_native(self, record):
         """Return native status, native error and any deferred caller interruption.
 
@@ -753,9 +746,12 @@ class Run:
                 except KeyboardInterrupt as exc:
                     interrupted = interrupted or exc
         finally:
-            facts, error, close_interrupt = self._close_call()
-            if error is not None:
-                _logger.warning("Backend observation cleanup failed: %s", error)
+            facts = close_interrupt = None
+            if self._call is not None:
+                facts, error, close_interrupt = wait_on_client_loop(self._call.close, cancel_on_interrupt=False)
+                self._call = None
+                if error is not None:
+                    _logger.warning("Backend observation cleanup failed: %s", error)
         return facts, interrupted or close_interrupt
 
     def _execute_native(self, *, request=None, on_submitted=None, submit_only=False):
