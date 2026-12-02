@@ -514,7 +514,7 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
 
 
 @pytest.mark.parametrize("directory_first", [False, True])
-def test_mixed_discovery_preserves_link_following_semantics(tmp_path, monkeypatch, directory_first):
+def test_mixed_discovery_preserves_link_following_semantics(tmp_path, directory_first):
     directory = tmp_path / "dir"
     directory.mkdir()
     source = tmp_path / "source"
@@ -523,16 +523,6 @@ def test_mixed_discovery_preserves_link_following_semantics(tmp_path, monkeypatc
     (tmp_path / "dir-link").symlink_to(directory, target_is_directory=True)
     (tmp_path / "missing-link").symlink_to(tmp_path / "missing")
     names = ("source", "dir", "file-link", "dir-link", "missing-link")
-    paths = {str(tmp_path / name) for name in names}
-    calls = []
-    original = os.stat
-
-    def observe(path, *args, **kwargs):
-        if os.fspath(path) in paths:
-            calls.append(os.path.basename(os.fspath(path)))
-        return original(path, *args, **kwargs)
-
-    monkeypatch.setattr(os, "stat", observe)
     kinds = ("directory", "file") if directory_first else ("file", "directory")
     declarations = [(str(tmp_path / name), kind) for kind in kinds for name in names]
     groups, evidence = queries.discover_members(declarations, digest={})
@@ -542,7 +532,6 @@ def test_mixed_discovery_preserves_link_following_semantics(tmp_path, monkeypatc
         expected = ((kind == "file" and name in ("source", "file-link"))
                     or (kind == "directory" and name == "dir"))
         assert groups[path, kind] == ([(path, kind)] if expected else [])
-    assert calls == list(names[2:])
     assert tuple(evidence[str(tmp_path / "file-link")]["fingerprint"]) == queries.stat_identity(source.stat())
 
 

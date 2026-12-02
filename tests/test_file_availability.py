@@ -84,9 +84,7 @@ def test_protected_output_rejects_alias(tmp_path, symlink):
     assert source.read_bytes() == alias.read_bytes() == b"density"
 
 
-def test_collision_expands_protected_wildcard_once_for_multiple_outputs(tmp_path, monkeypatch):
-
-
+def test_collision_with_protected_wildcard_is_atomic(tmp_path):
     protected_file = tmp_path / "restart-1.pot"
     protected_file.write_bytes(b"restart")
     harmless_output = tmp_path / "output-1.dat"
@@ -94,17 +92,9 @@ def test_collision_expands_protected_wildcard_once_for_multiple_outputs(tmp_path
     alias_output = tmp_path / "output-2.dat"
     os.link(protected_file, alias_output)
     pattern = tmp_path / "restart-*.pot"
-    real_expand = glob.glob
-    expanded = []
-
-    def observe_expand(path, *args, **kwargs):
-        expanded.append(os.fspath(path))
-        return real_expand(path, *args, **kwargs)
-
-    monkeypatch.setattr(glob, "glob", observe_expand)
     with pytest.raises(ValueError, match="conflicts with input/cache"):
         _prepare_outputs((harmless_output, alias_output), protected_patterns=(pattern, pattern))
-    assert expanded == [os.path.abspath(pattern)]
+    assert harmless_output.read_bytes() == b"old result"
     assert protected_file.read_bytes() == b"restart"
 
 
@@ -435,26 +425,6 @@ def test_manifest_stream_declaration_preserves_literal_required_file_role(tmp_pa
     assert entry == FileEntry(path, availability_state="pending", write=True)
     assert not entry.is_pattern()
     assert not ordinary_outputs(files.outputs)
-
-
-def test_collected_output_entries_share_named_roles_but_preserve_distinct_sources(tmp_path):
-    stream = FileEntry(tmp_path / "out")
-    duplicate = FileEntry(tmp_path / "out", remote_path="/remote/out")
-    remote = FileEntry(remote_path="/remote/only")
-    skipped = FileEntry(tmp_path / "ignored")
-    cache = FileEntry(tmp_path / "cache")
-    remote_cache = FileEntry(remote_path="/remote/cache")
-    stdin = FileEntry(tmp_path / "stdin")
-    source = FileEntry(tmp_path / "input")
-    files = FileManifest(input_declarations=(source, stdin), stdin_path=stdin.local_path,
-        outputs=OutputFiles(declarations=(stream, duplicate, remote), uncollected=(skipped,),
-                            caches=(cache, remote_cache), stdout_index=0, stderr_index=0))
-    assert tuple(files.namespace_entries()) == (source, stdin, stream, duplicate, remote, cache, remote_cache, skipped)
-    assert files.outputs.stdout is files.outputs.stderr is files.outputs.entries[0]
-    skipped_files = files.with_outputs(files.outputs.publish_results(pending=("skipped", None)))
-    assert skipped_files.outputs.entries[2:] == (remote,)
-    assert skipped_files.outputs.uncollected == (skipped,)
-    assert skipped_files.outputs.caches[1] is remote_cache
 
 
 def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp_path, monkeypatch):

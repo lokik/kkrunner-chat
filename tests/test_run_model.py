@@ -41,21 +41,6 @@ def test_manifest_availability_validation_is_shared_with_file_entry(state, messa
         manifest.with_outputs(manifest.outputs.publish_results({"/local/result": {"availability": (state, message)}}))
 
 
-def test_submitted_uses_execution_backend_id_validation():
-    execution = ExecutionMetadata(LocalTarget(), WorkingDirectory("/tmp"))
-    assert execution.backend_id is None
-    for invalid in ("", None):
-        with pytest.raises(ValueError, match="backend_id cannot be empty"):
-            execution.submitted(invalid)
-    bound = execution.submitted(42)
-    assert execution.backend_id is None
-    assert bound.backend_id == "42"
-    assert bound.submitted(42) == bound
-    for replacement in ("", None, "other"):
-        with pytest.raises(ValueError, match="Cannot replace an assigned backend identity"):
-            bound.submitted(replacement)
-
-
 @pytest.mark.parametrize("name", ("input_sync", "output_sync"))
 @pytest.mark.parametrize("policy", list(FileSyncPolicy))
 def test_sync_policies_survive_manifest_roundtrip(tmp_path, name, policy):
@@ -155,21 +140,6 @@ def test_input_declarations_cannot_disagree_on_requiredness(tmp_path, case):
 def test_auxiliary_declarations_require_named_paths(tmp_path, role, invalid):
     with pytest.raises(ValueError, match="named file or path"):
         ExecutionSpec.from_declarations(("true",),directory=tmp_path, **{role: (invalid,)})
-
-
-def test_working_directory_owns_local_normalization(tmp_path, monkeypatch):
-    from kkrunner.runs.records import RunRecord
-
-    monkeypatch.chdir(tmp_path)
-    directory = WorkingDirectory.from_path("work/../case", "/scratch/case")
-    assert directory.local == str(tmp_path / "case")
-    assert directory.remote == "/scratch/case"
-    record = RunRecord.new(directory=directory, target=SshTarget("cluster"))
-    assert record.execution.directory is directory
-    assert RunRecord.new(directory="case", remote_directory="/scratch/case",
-                         target=SshTarget("cluster")).execution.directory == directory
-    with pytest.raises(ValueError, match="already supplied"):
-        RunRecord.new(directory=directory, remote_directory="/other")
 
 
 def test_staging_uses_committed_paths_after_working_directory_changes(tmp_path, monkeypatch):

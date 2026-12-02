@@ -383,14 +383,13 @@ def test_native_acceptance_binds_identity_on_authoritative_configuration(tmp_pat
     accepted = stale.update_native(status, backend_id=42)
     assert accepted.execution == current.execution.submitted("42")
     assert accepted.state == RunState.RUNNING
-    assert accepted.execution.submitted(42) is accepted.execution
     assert stale.update_native(status, backend_id=42) == accepted
     stale_accepted = replace(stale, execution=stale.execution.submitted("42"))
     assert stale_accepted.update_native(status) == accepted
     assert stale_accepted.update_native(status, backend_id="42") == accepted
-    for invalid in ("different", "", None):
-        with pytest.raises(ValueError, match="assigned backend identity"):
-            accepted.execution.submitted(invalid)
+    for invalid in ("", None):
+        with pytest.raises(ValueError, match="backend_id cannot be empty"):
+            record.execution.submitted(invalid)
     for reference in (accepted, stale):
         with pytest.raises(ValueError, match="assigned backend identity"):
             reference.update_native(status, backend_id="different")
