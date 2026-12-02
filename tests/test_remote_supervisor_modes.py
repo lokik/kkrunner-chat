@@ -468,22 +468,37 @@ async def _wait_for_pending_exit(receipt_id):
     return await asyncio.wait_for(pending(), 5)
 
 
-@pytest.mark.parametrize("scenario", ["cancel", "disconnect", "natural_exit", "acknowledged"])
+@pytest.mark.parametrize("scenario", ["cancel", "disconnect", "natural_exit", "acknowledged", "spool_failure"])
 @async_test
-async def test_supervisor_completion_with_backpressured_observer(tmp_path, scenario, _spec):
+async def test_supervisor_completion_with_backpressured_observer(tmp_path, monkeypatch, scenario, _spec):
+    spool_failure = scenario == "spool_failure"
     cancelled = scenario in ("cancel", "disconnect")
     detached = scenario == "acknowledged"
     size = 8 * 1024 * 1024 if cancelled else 4 * 1024 * 1024 if detached else 540 * 1024
-    expected = "cancelled" if cancelled else "finished"
+    expected = "failed" if spool_failure else "cancelled" if cancelled else "finished"
 
     command = f"import os; os.write(1, b'x' * {size})"
     if cancelled:
         command = "from pathlib import Path; import time; Path('started').touch(); " + command + "; time.sleep(20)"
+    if spool_failure:
+        publish = SupervisorStreams.publish
+
+        async def fail_stdout(self, kind, data):
+            if kind == "out":
+                raise OSError("disk full")
+            await publish(self, kind, data)
+
+        monkeypatch.setattr(SupervisorStreams, "publish", fail_stdout)
+        command = ("import os, threading, time; "
+                   "threading.Thread(target=lambda: os.write(2, b'x' * (8 * 1024 * 1024)), daemon=True).start(); "
+                   "time.sleep(.2); os.write(1, b'fail'); time.sleep(20)")
     spec = _spec(tmp_path, None, detached=detached, argv=[sys.executable, "-c", command])
     key = "backpressured-run"
     spec["receipt_id"] = mailbox.receipt_id_for_submission(key)
     if not detached:
-        spec["channels"] = {"out": None, "err": None}
+        spec["channels"]["err"] = None
+        if not spool_failure:
+            spec["channels"]["out"] = None
     client = _initial_connection(spec, backpressure=True)
     task = asyncio.create_task(remote_process_worker._run(spec))
 
@@ -517,7 +532,9 @@ async def test_supervisor_completion_with_backpressured_observer(tmp_path, scena
                   else await _wait_for_pending_exit(spec["receipt_id"]))
         remote_id = _remote_id(spec)
         assert native["state"] == expected
-        assert (native["return_code"] == 0) is not cancelled
+        assert (native["return_code"] == 0) is (not cancelled and not spool_failure)
+        if spool_failure:
+            assert native["failure_phase"] == "execution"
         assert SupervisedBackend.status([remote_id])[0] == native
         assert SupervisedBackend.recover(key, {}) == {"remote_id": remote_id}
         assert not task.done()
@@ -534,9 +551,12 @@ async def test_supervisor_completion_with_backpressured_observer(tmp_path, scena
             assert SupervisedBackend.acknowledge(remote_id)
             assert SupervisedBackend.recover(key, {}) is None
 
-        if scenario == "disconnect":
+        if scenario == "disconnect" or spool_failure:
             client.close()
             await asyncio.wait_for(task, 5)
+            if spool_failure:
+                assert receipt()["state"] == "failed"
+                assert "disk full" in receipt()["file_error"]
             acknowledge_finished()
             return
 
@@ -573,45 +593,6 @@ async def test_supervisor_completion_with_backpressured_observer(tmp_path, scena
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-
-
-@async_test
-async def test_spool_failure_stops_process_despite_other_backpressured_channel(tmp_path, monkeypatch, _spec):
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
-    publish = SupervisorStreams.publish
-
-    async def fail_stdout(self, kind, data):
-        if kind == "out":
-            raise OSError("disk full")
-        await publish(self, kind, data)
-
-    monkeypatch.setattr(SupervisorStreams, "publish", fail_stdout)
-
-    spec = _spec(tmp_path, None, detached=False, argv=[
-        sys.executable, "-c",
-        "import os, threading, time; "
-        "threading.Thread(target=lambda: os.write(2, b'x' * (8 * 1024 * 1024)), daemon=True).start(); "
-        "time.sleep(.2); os.write(1, b'fail'); time.sleep(20)",
-    ])
-    spec["channels"]["err"] = None
-    client = _initial_connection(spec, backpressure=True)
-    task = asyncio.create_task(remote_process_worker._run(spec))
-    try:
-        native = await _wait_for_pending_exit(spec["receipt_id"])
-        assert native["state"] == "failed"
-        assert native["return_code"] != 0
-        assert native["failure_phase"] == "execution"
-        assert mailbox.read_receipt(spec["receipt_id"])["status"]["output_pending"] is True
-        # Disconnect releases the blocked live-only channel. The file
-        # failure and native exit must survive the loss of observation.
-        client.close()
-        await asyncio.wait_for(task, 5)
-        outcome = mailbox.read_receipt(spec["receipt_id"])["status"]
-        assert outcome["state"] == "failed"
-        assert "disk full" in outcome["file_error"]
-    finally:
-        client.close()
-        await asyncio.wait_for(task, 5)
 
 
 @pytest.mark.parametrize("exit_code", [0, 7])
