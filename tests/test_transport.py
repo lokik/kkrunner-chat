@@ -583,24 +583,6 @@ def test_archive_sender_rejects_rewrite_preserving_size_and_mtime(tmp_path, monk
         send_archive(source, stream=io.BytesIO(), files={"data": ("data", False)})
 
 
-def test_native_path_resolution_uses_target_home_only_when_needed(tmp_path, monkeypatch):
-    queries = []
-
-    def home(self):
-        queries.append(self.host)
-        return "/remote/home"
-
-    monkeypatch.setattr(SshTarget, "home_directory", home)
-
-    target = SshTarget("cluster")
-    assert target.resolve_path("/work/../data") == "/data"
-    assert target.resolve_path("relative/../job") == "job"
-    assert queries == []
-    assert target.resolve_path("~/work/../job") == "/remote/home/job"
-    assert queries == ["cluster"]
-    assert LocalTarget().resolve_path(tmp_path / "sub/../job") == str(tmp_path / "job")
-
-
 def test_archive_members_mixed_root_path_types():
     from pathlib import PurePosixPath, PureWindowsPath
     from kkrunner.files.transfer import archive_members

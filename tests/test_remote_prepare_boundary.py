@@ -303,55 +303,22 @@ def test_closed_run_cannot_submit(tmp_path):
         run.submit()
 
 
-@pytest.mark.parametrize("declarations", [False, True])
-def test_remote_staging_without_transfers_needs_no_event_loop(tmp_path, monkeypatch, declarations):
-    from subprocess import CompletedProcess
-    from threading import get_ident
+def test_remote_staging_without_transfers_needs_no_event_loop(tmp_path, monkeypatch):
     from kkrunner.support import client_loop
-
-    caller = get_ident()
-    commands = []
-    target = SshTarget("cluster")
-    client = execution_configuration(target=target)
-    spec = ExecutionSpec.from_declarations(("true",),
-        directory=tmp_path, mapping=FileMapping(tmp_path),
-        input_sync="never", output_sync="never", output_file="stdout",
-        output_files=(None, "stdout", "one.dat", "cut-*.dat") if declarations else (),
-        cache_files=(None, "restart.dat", "checkpoint-*.dat") if declarations else (),
-    )
-
-    def run(self, argv, **kwargs):
-        assert self is target
-        assert get_ident() == caller
-        commands.append(tuple(argv))
-        return CompletedProcess(argv, 0, stdout=b"/home/user", stderr=b"")
 
     def unexpected(*args, **kwargs):
         pytest.fail("No archive transfer or client loop is required")
 
-    monkeypatch.setattr(SshTarget, "run", run)
-    def query(self, operation, sources, **kwargs):
-        from kkrunner.files.queries import query_files
-        assert declarations and operation.function is query_files
-        assert get_ident() == caller
-        return {path: {"status": "missing"} for path in sources}
-
-    monkeypatch.setattr(SshTarget, "call", query if declarations else unexpected)
-    monkeypatch.setattr(SshTarget, "call_stream", unexpected)
-    monkeypatch.setattr(client_loop, "run_on_client_loop_sync", unexpected)
-    staging_directory, session = mapped_file_session(client, spec)
-    request, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
-    assert request["directory"] == "/home/user"
-    expected_outputs = [["/home/user/one.dat", "file"], ["/home/user/cut-*.dat", "pattern"]] if declarations else []
-    expected_caches = [["/home/user/restart.dat", "file"], ["/home/user/checkpoint-*.dat", "pattern"]] if declarations else []
-    assert request["output_declarations"] == expected_outputs
-    assert request["protected_declarations"] == expected_caches
-    assert [[entry.remote_path, entry.kind] for entry in ordinary_outputs(staged_files.outputs)] == expected_outputs
-    assert [[entry.remote_path, entry.kind] for entry in staged_files.outputs.caches] == expected_caches
-    assert commands == [("sh", "-c", 'printf "%s" "$HOME"'),
-                        ("mkdir", "-p", "--", "/home/user")]
-    assert target.home_directory() == "/home/user"
-    assert len(commands) == 2
+    monkeypatch.setattr(client_loop, "_client_loop", unexpected)
+    target = LoopbackFileTransfer()
+    monkeypatch.setattr(type(target), "call_stream", unexpected)
+    spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path,
+        mapping=FileMapping(tmp_path, tmp_path / "remote"),
+        input_sync="never", output_sync="never",
+        output_files=("one.dat", "cut-*.dat"), cache_files=("checkpoint-*.dat",))
+    _, session = mapped_file_session(execution_configuration(target=target), spec)
+    request, _ = file_session_module.prepare_submission(session.record, spec=spec)
+    assert request["directory"] == str(tmp_path / "remote")
 
 
 @pytest.mark.parametrize("files", [

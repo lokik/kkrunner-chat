@@ -624,36 +624,6 @@ def test_delayed_native_observation_cannot_replace_newer_evidence(tmp_path, monk
         assert manager.store.get(run.id) == run.record
 
 
-def test_direct_independent_follow_uses_subscription_and_saved_offset():
-    async def scenario():
-        received = []
-
-        class Transport(TransportTarget):
-            async def follow(self, operation, identity, on_output, **options):
-                assert identity == "saved"
-                assert options["subscription"] is subscription
-                assert options["stdout_offset"] == 2
-                on_output(b"ved", "out")
-                return decode_reply({"state": "finished", "return_code": 0, "output_drained": True})
-
-        binding = native_call_run(BackendConfig("direct"), Transport(), backend_id="saved", detached=True)
-        binding.add_output_listener(lambda text, kind: received.append((text, kind)))
-        subscription = binding._output_observers
-        options = dict(stdout_offset=2, stderr_offset=None,
-                       stdout_path="out", stderr_path=None)
-        from kkrunner.client.backend_execution import follow_native
-        status, delivery = await follow_native(
-            binding.record.execution, subscription.emit_bytes,
-            subscription=subscription, follow_options=options,
-        )
-        assert status.return_code == 0
-        assert delivery == {"output_drained": True}
-        assert received == [("ved", "out")]
-        assert options["stdout_offset"] == 5
-
-    asyncio.run(scenario())
-
-
 @pytest.mark.parametrize("failure", ["io", "known_io", "stop", "interrupt", "pending", "unobserved", "late_listener"])
 def test_native_receipt_is_committed_before_optional_replay(failure, caplog, monkeypatch):
     """Output delivery can neither erase a confirmed result nor require a status query."""

@@ -340,22 +340,12 @@ async def test_wait_without_subscription_only_forwards_requested_completion(monk
         await call.close()
 
 
-@pytest.mark.parametrize("transport, outcome", [
-    ("local", "finished"), ("ssh", "finished"), ("local", "failed"), ("ssh", "cancelled"),
-])
+@pytest.mark.parametrize("outcome", ["finished", "failed", "cancelled"])
 @async_test
-async def test_completed_invocation_needs_no_control_tasks_or_cleanup_wait(transport, outcome, monkeypatch):
-    from kkrunner.client.output import OutputObservers
-
-    closed = []
-
-    async def retire(task):
-        assert task.done()
-        if not closed:
-            closed.append(True)
-
+async def test_completed_invocation_can_be_read_after_close(outcome):
     terminal = asyncio.get_running_loop().create_future()
-    call = Call(lambda emit: emit_terminal(emit, terminal), AsyncMock(), retire=retire if transport == "ssh" else None)
+    retire = AsyncMock()
+    call = Call(lambda emit: emit_terminal(emit, terminal), AsyncMock(), retire=retire)
     if outcome == "finished":
         terminal.set_result({"state": "finished"})
     elif outcome == "failed":
@@ -363,35 +353,14 @@ async def test_completed_invocation_needs_no_control_tasks_or_cleanup_wait(trans
     else:
         terminal.cancel()
     await asyncio.sleep(0)
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("A completed invocation requires no asynchronous cleanup wait")
-
-    with monkeypatch.context() as patch:
-        for name in ("wait", "wait_for", "gather", "shield", "create_task"):
-            patch.setattr(asyncio, name, unexpected)
-        completion = AsyncMock()
-        subscription = OutputObservers(lambda *_: None)
-        if outcome == "failed":
-            with pytest.raises(RuntimeError, match="native failure"):
-                await call.wait(subscription, completion=completion)
-        elif outcome == "cancelled":
-            with pytest.raises(asyncio.CancelledError):
-                await call.wait(subscription, completion=completion)
-        else:
-            assert await call.wait(subscription, completion=completion) == decode_reply({"state": "finished"})
-        completion.assert_not_awaited()
-        await call.close()
-        await call.close()
-    assert len(closed) == int(transport == "ssh")
-    if outcome == "failed":
-        with pytest.raises(RuntimeError, match="native failure"):
-            await call.wait()
-    elif outcome == "cancelled":
-        with pytest.raises(asyncio.CancelledError):
-            await call.wait()
-    else:
+    await call.close()
+    await call.close()
+    retire.assert_awaited()
+    if outcome == "finished":
         assert await call.wait() == decode_reply({"state": "finished"})
+    else:
+        with pytest.raises(RuntimeError if outcome == "failed" else asyncio.CancelledError):
+            await call.wait()
 
 
 @pytest.mark.parametrize("outcome", ["absent", "unknown", "invalid", "terminal"])

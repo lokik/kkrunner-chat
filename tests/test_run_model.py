@@ -129,6 +129,9 @@ def test_manifest_preserves_stdin_declaration_and_excludes_streams_from_outputs(
         str(tmp_path / "input.dat"), str(tmp_path / "aux.dat"),
     )
     assert tuple(entry.local_path for entry in ordinary_outputs(manifest.outputs)) == (str(tmp_path / "result"),)
+    with (tmp_path / "input.dat").open("w+") as handle:
+        files = FileManifest.from_declarations(directory=tmp_path, input_file=handle, stdin=handle)
+        assert files.input is files.stdin and files.input.write
 
 
 @pytest.mark.parametrize("case", ["primary-optional", "primary-alias", "optional-first", "required-first"])
