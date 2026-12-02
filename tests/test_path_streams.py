@@ -56,6 +56,7 @@ def test_direct_merged_named_output(tmp_path, detached, borrowed_role, remote):
 @pytest.mark.parametrize("remote,backend,detached,subscription", [
     (False, SupervisedBackend, False, "never"),
     (True, SupervisedBackend, False, "during"),
+    (True, SupervisedBackend, False, "live"),
     (False, SupervisedBackend, True, "accepted"),
     (False, SupervisedBackend, True, "replay"),
     (True, DirectBackend, True, "submitted"),
@@ -93,15 +94,16 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
 
     target = TracedSsh("loopback", python_command=(sys.executable,)) if remote else TracedLocal()
     replay = subscription == "replay"
+    live = subscription == "live"
     spec = ExecutionSpec.from_declarations(
         (sys.executable, "-c",
          "from pathlib import Path; import sys, time; print('ready', flush=True); "
-         + ("print('live-before', file=sys.stderr, flush=True); " if replay else "")
+         + ("print('live-before', file=sys.stderr, flush=True); " if replay or live else "")
          + "Path('started').touch(); "
          + "exec('while not Path(\"release\").exists(): time.sleep(.01)'); print('done'); "
-         + ("print('live-after', file=sys.stderr, flush=True)" if replay else "pass")),
+         + ("print('live-after', file=sys.stderr, flush=True)" if replay or live else "pass")),
         directory=local,
-        output_file="stdout.txt",
+        output_file=None if live else "stdout.txt",
         mapping=FileMapping(local_root=local, remote_root=target_root) if remote else FileMapping(),
     )
     ready = Event()
@@ -117,7 +119,7 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
 
     run = configured_run(client, 
         spec, tracked=False, detached=detached,
-        output_listener=listener if subscription in ("before", "replay") else None,
+        output_listener=listener if subscription in ("before", "replay", "live") else None,
     )
     cursors = []
     if replay:
@@ -149,16 +151,16 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
         observation = pool.submit(drive)
         try:
             deadline = time.monotonic() + 5
-            while not (target_root / "stdout.txt").exists() or (
-                (target_root / "stdout.txt").read_bytes() != b"ready\n"
-            ):
+            while (not (target_root / "started").exists() if live else
+                   not (target_root / "stdout.txt").exists() or
+                   (target_root / "stdout.txt").read_bytes() != b"ready\n"):
                 assert time.monotonic() < deadline
                 time.sleep(.01)
-            if subscription not in ("before", "accepted", "replay"):
+            if subscription not in ("before", "accepted", "replay", "live"):
                 assert observed == []
             if subscription == "during":
                 run.add_output_listener(listener)
-            if subscription in ("before", "during", "accepted", "replay"):
+            if subscription in ("before", "during", "accepted", "replay", "live"):
                 assert ready.wait(5)
         finally:
             (target_root / "release").touch()
@@ -169,8 +171,12 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
         assert outcome.return_code is None
     else:
         assert outcome.return_code == 0
-    assert (local / "stdout.txt").read_bytes() == b"ready\ndone\n"
-    if subscription in ("before", "during", "accepted", "replay"):
+    if live:
+        assert not (local / "stdout.txt").exists()
+        assert "".join(text for text, kind in received if kind == "err") == "live-before\nlive-after\n"
+    else:
+        assert (local / "stdout.txt").read_bytes() == b"ready\ndone\n"
+    if subscription in ("before", "during", "accepted", "replay", "live"):
         assert "".join(text for text, kind in received if kind == "out") == "ready\ndone\n"
         assert b"".join(data for kind, data in observed if kind == "out") == b"ready\ndone\n"
     else:

@@ -242,6 +242,18 @@ def test_run_requires_explicit_refresh_of_conflicting_reservation(
         return original(target, operation, *args, **kwargs)
 
     monkeypatch.setattr(type(client.target), "call", invoke)
+    if old_store == "same":
+        output = tmp_path / "out"
+        for role in ("stdin", "output_file"):
+            with output.open("r+") as stream:
+                stream.write("buffered")
+                borrowed = configured_run(client, ExecutionSpec.from_declarations(
+                    spec.argv, directory=tmp_path, **{role: stream}), tracked=manager)
+                with pytest.raises(DuplicateSubmissionError):
+                    borrowed.run()
+                borrowed.close()
+                assert not stream.closed and output.read_text() == "previous result\n"
+            output.write_text("previous result\n")
     with pytest.raises(DuplicateSubmissionError) as error:
         run.run()
     assert operations == []
