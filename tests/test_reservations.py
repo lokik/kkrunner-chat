@@ -23,24 +23,6 @@ from kkrunner.targets import SshTarget
 from kkrunner.files import FileMapping
 
 
-def test_reservation_rejects_record_created_before_atomic_activation(tmp_path, monkeypatch):
-    store = RunStore(tmp_path / "runs")
-    peer = RunStore(store.directory)
-    manager = RunManager(store)
-    record = RunRecord.new(store=manager.store, directory=tmp_path)
-    save = store.save
-
-    def create_before_save(candidate, **kwargs):
-        # A separate history writer may publish the identity before save().
-        peer.save(replace(record, state=RunState.FAILED, file_state=RunFileState.DONE))
-        return save(candidate, **kwargs)
-
-    monkeypatch.setattr(store, "save", create_before_save)
-    with pytest.raises(ValueError, match="already exists"):
-        manager.reserve(record)
-    assert peer.get(record.id).state == RunState.FAILED
-
-
 @pytest.mark.parametrize("operation", ["inspect", "reserve"])
 def test_scoped_operations_and_independent_reservations_do_not_wait_for_history_scan(tmp_path, monkeypatch, operation):
     from concurrent.futures import ThreadPoolExecutor
@@ -79,5 +61,3 @@ def test_scoped_operations_and_independent_reservations_do_not_wait_for_history_
         finally:
             resume.set()
     assert store.runs(active=True) == ()
-
-

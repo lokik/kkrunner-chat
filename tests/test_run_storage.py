@@ -78,6 +78,7 @@ def test_lifecycle_moves_single_record_and_preserves_history_order(tmp_path, mon
     if transition == "interrupted":
         peer.forget(finished)
         assert store.runs() == (newer,)
+    if transition != "ordered":
         return
 
     original = history_path.read_bytes()

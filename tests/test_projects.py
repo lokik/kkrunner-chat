@@ -92,55 +92,54 @@ def test_repository_validates_parent_and_persists_declared_schema(tmp_path, monk
     assert overwritten.generation == newer.generation + 1
     assert (overwritten.name, overwritten.parent_id, overwritten.directory) == (stale.name, stale.parent_id, stale.directory)
     assert set(repository.projects()) == {saved, overwritten}
+    from kkrunner.support.file_locks import FileLock
+
+    def denied(self, *, blocking=True):
+        raise PermissionError("lock denied")
+
+    monkeypatch.setattr(FileLock, "acquire", denied)
+    with pytest.raises(ProjectRepositoryError, match="Cannot lock project repository") as exc:
+        repository.save(overwritten.modify(name="Denied"))
+    assert isinstance(exc.value.__cause__, PermissionError)
+    assert repository.project(overwritten.id) == overwritten
 
 
-def test_repository_lock_serializes_generation_check_and_write(tmp_path):
-    if multiprocessing.get_start_method(allow_none=True) == "spawn":
-        pytest.skip("lock timing test relies on inherited process primitives")
-    repository = ProjectRepository(tmp_path / "projects")
-    project = repository.create("Original")
-    started = multiprocessing.Event()
-    finished = multiprocessing.Event()
-    with repository._hierarchy_lock():
-        process = multiprocessing.Process(
-            target=_save_while_locked, args=(repository.directory, project.id, started, finished)
-        )
-        process.start()
-        assert started.wait(timeout=2)
-        time.sleep(0.1)
-        assert not finished.is_set()
-    process.join(timeout=3)
-    assert process.exitcode == 0
-    assert finished.is_set()
-    assert repository.project(project.id).name == "Worker"
-
-
-def test_forest_listing_serializes_with_hierarchy_changes(tmp_path):
+def test_hierarchy_lock_serializes_reader_and_cross_process_writer(tmp_path):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
 
-    writer = ProjectRepository(tmp_path / "projects")
-    reader = ProjectRepository(writer.directory)
-    parent = writer.create("Parent")
-    child = writer.create("Child", parent_id=parent.id)
-    started, finished = Event(), Event()
+    repository = ProjectRepository(tmp_path / "projects")
+    parent = repository.create("Parent")
+    child = repository.create("Child", parent_id=parent.id)
+    reader = ProjectRepository(repository.directory)
+    started, finished = multiprocessing.Event(), multiprocessing.Event()
+    reader_started = Event()
+    process = multiprocessing.Process(target=_save_while_locked,
+        args=(repository.directory, parent.id, started, finished))
 
     def read():
-        started.set()
-        try:
-            return reader.projects()
-        finally:
-            finished.set()
+        reader_started.set()
+        return reader.projects()
 
     with ThreadPoolExecutor(max_workers=1) as pool:
-        with writer._hierarchy_lock():
-            future = pool.submit(read)
-            assert started.wait(2)
-            assert not finished.wait(0.1)
-            # Simulate the metadata publication of a leaf deletion while
-            # holding the same hierarchy lock as delete().
-            writer._json_path(child.id).unlink()
-        assert future.result(timeout=3) == (parent,)
+        try:
+            with repository._hierarchy_lock():
+                process.start()
+                assert started.wait(5)
+                future = pool.submit(read)
+                assert reader_started.wait(2)
+                assert not finished.wait(.1) and not future.done()
+                repository._json_path(child.id).unlink()
+            observed, = future.result(timeout=5)
+            process.join(timeout=5)
+            assert process.exitcode == 0 and finished.is_set()
+        finally:
+            if process.pid is not None and process.is_alive():
+                process.terminate()
+                process.join()
+    updated = repository.project(parent.id)
+    assert updated.name == "Worker" and updated.generation == parent.generation + 1
+    assert observed in (parent, updated)
 
 
 def test_move_validates_parent_chain_and_rejects_cycles(tmp_path):
@@ -171,22 +170,6 @@ def test_move_validates_parent_chain_and_rejects_cycles(tmp_path):
         repository.project(grandchild.id)
     assert repository.project(detached.id) == detached
     assert repository.project(ROOT_A).parent_id == ROOT_B
-
-
-def test_project_mutation_reports_hierarchy_lock_failure_without_writing(tmp_path, monkeypatch):
-    from kkrunner.support.file_locks import FileLock
-
-    repository = ProjectRepository(tmp_path / "projects")
-    project = repository.create("Original")
-
-    def denied(self, *, blocking=True):
-        raise PermissionError("lock denied")
-
-    monkeypatch.setattr(FileLock, "acquire", denied)
-    with pytest.raises(ProjectRepositoryError, match="Cannot lock project repository") as exc:
-        repository.save(project.modify(name="Changed"))
-    assert isinstance(exc.value.__cause__, PermissionError)
-    assert repository.project(project.id) == project
 
 
 def test_hierarchy_validation_is_not_limited_by_python_recursion_depth():
