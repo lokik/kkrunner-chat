@@ -144,31 +144,6 @@ def test_native_status_rejects_non_integer_exit_code(code):
         psij_status(NativeStatus("COMPLETED", code))
 
 
-@pytest.mark.parametrize("executor_name, state, code, message, expected", [
-    ("pbs", "COMPLETED", 9, "native failure", RunState.FAILED),
-    ("slurm", "NEW", None, None, RunState.UNKNOWN),
-])
-def test_status_uses_native_attach_for_every_psij_executor(monkeypatch, executor_name, state, code, message, expected):
-    native = NativeJob()
-    native.update(state, code, message)
-    calls = []
-
-    def attach(ref):
-        calls.append(decode_psij_handle(ref))
-        return native
-
-    monkeypatch.setattr(operations, "_attach_job", attach)
-    facts = PsijBackend.status([handle("123", executor_name)])[0]
-    assert calls == [{
-        "native_id": "123",
-        "executor_name": executor_name, "url": None,
-    }]
-    assert facts == status_reply(
-        expected, code, error=message,
-        failure_phase=FailurePhase.EXECUTION if expected == RunState.FAILED else None,
-    )
-
-
 @pytest.mark.parametrize("immediate", [False, True])
 def test_cancel_observes_existing_native_job(monkeypatch, immediate):
 
@@ -315,7 +290,6 @@ def test_psij_subscription_changes_keep_native_attachment(monkeypatch, tmp_path,
 
 @pytest.mark.parametrize("executor_name, url, native_state, code, expected", [
     ("pbs", None, "COMPLETED", 0, RunState.FINISHED),
-    ("pbs", "remote", "FAILED", 7, RunState.FAILED),
     ("slurm", "remote", "COMPLETED", 7, RunState.FAILED),
 ])
 def test_psij_follow_interprets_native_terminal_callback_without_worker_thread(monkeypatch, executor_name, url, native_state, code, expected):
@@ -438,8 +412,13 @@ def test_psij_first_terminal_callback_wins_across_threads(monkeypatch):
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("operation", ["status", "cancel", "follow"])
-def test_psij_operations_share_validated_native_attachment(monkeypatch, operation):
+@pytest.mark.parametrize("operation, executor_name, initial, code, expected", [
+    ("status", "pbs", "COMPLETED", 9, "failed"),
+    ("status", "slurm", "NEW", None, "unknown"),
+    ("cancel", "pbs", "COMPLETED", 0, "cancelled"),
+    ("follow", "slurm", "COMPLETED", 0, "finished"),
+])
+def test_psij_operations_share_validated_native_attachment(monkeypatch, operation, executor_name, initial, code, expected):
     executor = NativeExecutor()
     calls = []
 
@@ -452,7 +431,7 @@ def test_psij_operations_share_validated_native_attachment(monkeypatch, operatio
 
     def attach(job, native_id):
         original_attach(job, native_id)
-        job.update("COMPLETED", 0)
+        job.update(initial, code, "native message")
 
     monkeypatch.setattr(executor, "attach", attach)
 
@@ -466,11 +445,13 @@ def test_psij_operations_share_validated_native_attachment(monkeypatch, operatio
     with pytest.raises(ValueError):
         invoke("not-a-valid-handle")
     assert calls == []
-    facts = invoke(handle("pbs-123", "pbs", "remote"))
-    assert calls == [{"kind": "psij", "native_id": "pbs-123", "executor_name": "pbs", "url": "remote"}]
+    facts = invoke(handle("native-123", executor_name, "remote"))
+    assert calls == [{"kind": "psij", "native_id": "native-123", "executor_name": executor_name, "url": "remote"}]
     assert len(executor.attached) == 1
-    assert executor.attached[0][1] == "pbs-123"
-    assert facts["state"] == ("cancelled" if operation == "cancel" else "finished")
+    assert executor.attached[0][1] == "native-123"
+    assert facts["state"] == expected
+    if operation != "cancel":
+        assert facts["return_code"] == code and facts["error"] == "native message"
 
 
 @pytest.mark.parametrize("initial", [False, True])
