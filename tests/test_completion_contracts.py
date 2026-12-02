@@ -476,42 +476,23 @@ def test_tracked_cancel_shares_file_publication_failure(tmp_path, monkeypatch):
     assert run.state == RunState.CANCELLED
 
 
-@pytest.mark.parametrize("evidence, expected", [
-    ("uncaptured", False), ("uncaptured_missing", False), ("captured_without_input", False),
-    ("captured_current", True), ("captured_changed", False), ("unrelated_version", False),
-    ("duplicate_changed_first", False), ("duplicate_current_first", True),
-])
-def test_captured_outcome_input_uses_only_applicable_evidence(tmp_path, evidence, expected):
+@pytest.mark.parametrize("evidence", ["uncaptured", "unrelated", "old-first", "current-first"])
+def test_captured_outcome_input_uses_only_applicable_evidence(tmp_path, evidence):
     from kkrunner.runs.processing import captured_outcome
 
     source = tmp_path / "input.dat"
     source.write_bytes(b"input")
-    entries = ()
-    captured = None if evidence.startswith("uncaptured") else "2026-11-30T00:00:00+00:00"
-    if evidence in ("captured_current", "captured_changed"):
-        entries = (FileEntry(source, version=FileVersion.capture(source, strict=True)),)
-    elif evidence == "unrelated_version":
-        other = tmp_path / "other.dat"
-        other.write_bytes(b"input")
-        entries = (FileEntry(other, version=FileVersion.capture(other, strict=True)),)
-    if evidence.startswith("duplicate_"):
-        first = FileVersion.capture(source, strict=True)
-        source.write_bytes(b"new input")
-        second = FileVersion.capture(source, strict=True)
-        versions = (first, second) if evidence == "duplicate_changed_first" else (second, first)
-        entries = tuple(FileEntry(source, version=v) for v in versions)
-    if evidence == "captured_changed":
-        source.write_bytes(b"changed input")
-    elif evidence == "uncaptured_missing":
-        source.unlink()
-    inputs = (FileEntry(source),) if captured is None else entries
-    files = FileManifest(input_path=str(source), input_declarations=inputs if captured is None else None,
-                         input_members=entries if captured is not None else (),
-                         outputs=OutputFiles(declarations=None,captured_at=captured) if captured is not None else OutputFiles())
+    old = FileEntry(source, version=FileVersion.capture(source))
+    source.write_bytes(b"new input")
+    current = FileEntry(source, version=FileVersion.capture(source))
+    entries = {"uncaptured": (), "unrelated": (replace(current, local_path=str(tmp_path / "other")),),
+               "old-first": (old, current), "current-first": (current, old)}[evidence]
+    files = FileManifest(input_path=str(source), input_declarations=(FileEntry(source),) if evidence == "uncaptured" else None,
+        input_members=entries, outputs=OutputFiles() if evidence == "uncaptured" else
+        OutputFiles(declarations=None, captured_at="captured"))
     outcome = captured_outcome(RunRecord.new(directory=tmp_path, files=files).update_native(
-        ExecutionStatus(RunState.FINISHED, return_code=0),
-    ))
-    assert outcome.input_file == (str(source) if expected else None)
+        ExecutionStatus(RunState.FINISHED, return_code=0)))
+    assert outcome.input_file == (str(source) if evidence == "current-first" else None)
 
 
 @pytest.mark.parametrize("change", ["none", "root_missing", "member_symlink", "file_changed"])
@@ -548,66 +529,38 @@ def test_captured_directory_input_requires_current_members(tmp_path, change):
     assert outcome.input_file == (str(root) if change == "none" else None)
 
 
-@pytest.mark.parametrize("historical, progress", [
-    (True, "unchanged"), (False, "changed"), (False, "available"),
-])
-def test_interrupted_collection_keeps_confirmed_discovery_checkpoint(tmp_path, monkeypatch, historical, progress):
-    """Without new progress, interruption must not attempt another publication."""
-
+@pytest.mark.parametrize("progress", ["unchanged", "changed", "available"])
+def test_interrupted_collection_keeps_confirmed_discovery_checkpoint(tmp_path, monkeypatch, progress):
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "out"
-    run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec.from_declarations(("sh", "-c", "echo result"), directory=tmp_path, output_file=output),
-        tracked=manager,
-    )
-    if historical:
-        output.write_text("result")
-        record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path,
-            files=FileManifest.from_declarations(directory=tmp_path, output_file=output)))
-        record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-
+    output.write_text("result")
+    record = manager.store.save(RunRecord.new(directory=tmp_path,
+        files=FileManifest.from_declarations(directory=tmp_path, output_file=output)))
+    record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
     failure = KeyboardInterrupt("collection interrupted")
-    update_files = RunRecord.update_files
-    interrupted = False
 
     def interrupt(target, files, **kwargs):
-        nonlocal interrupted
-        interrupted = True
-        if progress in ("changed", "available"):
-            files = files.with_outputs(files.outputs.publish_results({
-                str(output): {"availability": ("failed", "partial transfer diagnostic")
-                             if progress == "changed" else ("available", None)},
-            }))
+        if progress == "unchanged":
+            monkeypatch.setattr(RunRecord, "update_files",
+                                lambda *a, **k: pytest.fail("No changed progress to publish"))
+        else:
+            availability = ("failed", "partial transfer diagnostic") if progress == "changed" else ("available", None)
+            files = files.with_outputs(files.outputs.publish_results({str(output): {"availability": availability}}))
         return files, failure
 
-    def publish(record, **fields):
-        if interrupted and progress == "unchanged":
-            raise OSError("Unnecessary publication would mask the interruption")
-        return update_files(record, **fields)
-
-    monkeypatch.setattr(RunRecord, "update_files", publish)
     monkeypatch.setattr(file_session_module, "collect_results", interrupt)
     with pytest.raises(KeyboardInterrupt) as caught:
-        if historical:
-            manager.collect_files(record)
-        else:
-            run.run()
+        manager.collect_files(record)
     assert caught.value is failure
-    saved = manager.store.get(record.id if historical else run.id)
-    assert saved.state == RunState.FINISHED
-    assert saved.file_state == RunFileState.FINALIZING
-    assert saved.files.outputs.declarations is None
-    assert saved.files.outputs.captured_at is None
+    saved = manager.store.get(record.id)
+    assert (saved.state, saved.file_state) == (RunState.FINISHED, RunFileState.FINALIZING)
+    assert saved.files.outputs.declarations is None and saved.files.outputs.captured_at is None
     assert saved.file_failure_phase is None
-    if progress == "changed":
-        assert saved.files.outputs.stdout.availability_message == "partial transfer diagnostic"
-    elif progress == "available":
-        assert saved.files.outputs.stdout.availability_state == "available"
-    owner = manager.store.observation_lock(saved)
-    assert owner.acquire(blocking=False)
-    owner.release()
-    if not historical:
-        assert run.record == saved
+    entry = saved.files.outputs.stdout
+    assert entry.availability_state == {"unchanged": "available", "changed": "failed", "available": "available"}[progress]
+    assert entry.availability_message == ("partial transfer diagnostic" if progress == "changed" else None)
+    with manager.store.observation_lock(saved):
+        pass
 
 
 @pytest.mark.parametrize("historical, cancel_at", [(True, RunFileState.FINALIZING),

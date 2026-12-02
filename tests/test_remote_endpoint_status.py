@@ -35,23 +35,6 @@ def _run(native_id, *, backend="psij", submission_key=None):
     )
 
 
-def test_read_only_status_keeps_native_and_file_failures_separate():
-    from dataclasses import replace
-    from kkrunner.execution import ExecutionStatus
-    from kkrunner.runs.observation import record_facts
-
-    record = replace(_run("native"), state=RunState.FAILED, return_code=7,
-        failure_phase=FailurePhase.EXECUTION, message="execution failed",
-        file_state=RunFileState.FAILED, file_failure_phase=FailurePhase.DOWNLOAD,
-        file_message="download failed")
-    observed = ExecutionStatus(RunState.FAILED, return_code=8,
-        failure_phase=FailurePhase.OUTPUT, message="native observation",
-        file_error="uncommitted publication failure")
-    facts = record_facts(record, status=observed)
-    assert (facts["return_code"], facts["error"], facts["failure_phase"]) == (8, "native observation", "output")
-    assert (facts["file_state"], facts["file_error"], facts["file_failure_phase"]) == ("failed", "download failed", "download")
-
-
 @pytest.mark.parametrize("from_start", [False, True])
 def test_read_only_confirmed_follow_needs_no_native_backend(monkeypatch, from_start):
     from dataclasses import replace

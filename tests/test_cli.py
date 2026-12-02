@@ -24,24 +24,32 @@ def test_client_parser_uses_persisted_run_id_or_explicit_handle(capsys):
     assert "Invalid remote execution id" in capsys.readouterr().err
 
 
-def test_client_status_for_active_run_does_not_need_file_manifest(monkeypatch, capsys, tmp_path):
+@pytest.mark.parametrize("failed", [False, True])
+def test_client_status_for_active_run_does_not_need_file_manifest(monkeypatch, capsys, tmp_path, failed):
     from kkrunner import RunFileState, RunState
     from kkrunner.backends import SupervisedBackend
     from kkrunner.backends.config import BackendConfig
     from kkrunner.targets import LocalTarget
-    from kkrunner.runs import ExecutionMetadata, WorkingDirectory
+    from kkrunner.runs import ExecutionMetadata, WorkingDirectory, FailurePhase
     from kkrunner_cli import client
 
     execution = ExecutionMetadata(LocalTarget(), WorkingDirectory(str(tmp_path)), "native-job",
                                   backend=BackendConfig("kkrunner"))
-    record = SimpleNamespace(id="run-abc", state=RunState.QUEUED, file_state=RunFileState.WAITING,
-                             return_code=None, message=None, failure_phase=None,
-                             file_failure_phase=None, file_message=None, execution=execution)
+    record = SimpleNamespace(id="run-abc", state=RunState.QUEUED,
+        file_state=RunFileState.FAILED if failed else RunFileState.WAITING,
+        return_code=None, message=None, failure_phase=None,
+        file_failure_phase=FailurePhase.DOWNLOAD if failed else None,
+        file_message="download failed" if failed else None, execution=execution)
     monkeypatch.setattr(client, "_record", lambda args: record)
-    monkeypatch.setattr(SupervisedBackend, "status", staticmethod(
-        lambda identities: [{"state": "running", "return_code": None}]))
+    observed = {"state": "failed", "return_code": 7, "error": "execution failed",
+                "failure_phase": "execution", "file_error": "uncommitted failure"} if failed else {"state": "running"}
+    monkeypatch.setattr(SupervisedBackend, "status", staticmethod(lambda identities: [observed]))
     result = client.main(["--store", "/runs", "status", "run-abc"])
-    assert result["state"] == "running" and result["file_state"] == "waiting"
+    assert result["state"] == observed["state"]
+    assert result["file_state"] == record.file_state.value
+    if failed:
+        assert (result["return_code"], result["error"], result["failure_phase"]) == (7, "execution failed", "execution")
+        assert (result["file_error"], result["file_failure_phase"]) == ("download failed", "download")
     assert json.loads(capsys.readouterr().out) == result
 
 
@@ -61,6 +69,8 @@ def test_client_cancel_uses_authoritative_history(tmp_path, monkeypatch, capsys,
     else:
         current = record
     monkeypatch.setattr(client, "_record", lambda args: record)
+    monkeypatch.setattr("kkrunner.targets.LocalTarget.call",
+                        lambda *a, **k: pytest.fail("No native cancellation without an identity"))
     args = ["--store", str(store.directory), "cancel", record.id]
     if finished:
         assert client.main(args)["state"] == "finished"

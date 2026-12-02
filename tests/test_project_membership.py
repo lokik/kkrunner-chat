@@ -43,8 +43,13 @@ def test_move_running_and_completed_runs_preserves_live_status_updates(tmp_path)
     done = _run(store, tmp_path, project_id=first.id)
     running = _run(store, tmp_path, project_id=first.id, state=RunState.RUNNING)
 
-    moved = projects.reassign_runs((done.id, running.id), second.id,
-                                  expected_project_ids={done.id: first.id, running.id: first.id})
+    ids = (done.id, running.id)
+    with pytest.raises((FileNotFoundError, KeyError)):
+        projects.reassign_runs(ids, "123456781234123412341234567890ab")
+    with pytest.raises(FileNotFoundError):
+        projects.reassign_runs((done.id, dated_id("missing")), second.id)
+    assert (store.get(done.id), store.get(running.id)) == (done, running)
+    moved = projects.reassign_runs(ids, second.id, expected_project_ids=dict.fromkeys(ids, first.id))
     for original, updated in zip((done, running), moved):
         assert updated.project_id == second.id
         assert (updated.id, updated.created_at, updated.execution, updated.files, updated.metadata) == (
@@ -60,32 +65,12 @@ def test_move_running_and_completed_runs_preserves_live_status_updates(tmp_path)
     assert completed.project_id == second.id
     assert completed.state == RunState.FINISHED
     assert store.get(running.id).project_id == second.id
-
-
-def test_move_prevalidates_missing_and_stale_selection_then_releases_lock(tmp_path):
-    projects = ProjectRepository(tmp_path / "projects")
-    first = projects.create("First")
-    second = projects.create("Second")
-    store = projects.run_store
-    original = _run(store, tmp_path, project_id=first.id)
-
-    with pytest.raises((FileNotFoundError, KeyError)):
-        projects.reassign_runs((original.id,), "123456781234123412341234567890ab")
-    assert store.get(original.id) == original
-    with pytest.raises(FileNotFoundError):
-        projects.reassign_runs((original.id, dated_id("missing")), second.id)
-    assert store.get(original.id) == original
-    stale = _run(store, tmp_path, project_id=first.id)
-    projects.reassign_runs((stale.id,), second.id)
-    ids = (original.id, stale.id)
+    projects.reassign_runs((done.id,), first.id)
     with pytest.raises(ProjectRepositoryError, match="moved by another"):
         projects.reassign_runs(ids, None, expected_project_ids=dict.fromkeys(ids, first.id))
-    assert store.get(original.id) == original
-    assert store.get(stale.id).project_id == second.id
-    moved, = projects.reassign_runs((original.id,), second.id)
-    assert moved.project_id == second.id
-    projects.reassign_runs((original.id,), None)
-    assert store.get(original.id).project_id is None
+    assert store.get(done.id).project_id == first.id
+    projects.reassign_runs((done.id,), None)
+    assert store.get(done.id).project_id is None
 
 
 @pytest.mark.parametrize("move_at, fails", [("before_claim", False), ("processing", False), ("processing", True)])
