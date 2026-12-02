@@ -132,7 +132,9 @@ def test_file_spec_identity_includes_metadata_not_just_path():
     optional = FileSpec("data", optional=True)
     directory = FileSpec("data", kind="directory")
     assert plain == FileSpec("data")
-    assert len({plain, FileSpec("data"), optional, directory, "data"}) == 4
+    assert len({plain, FileSpec("data"), optional, directory, FileSpec("data", collect=False), "data"}) == 5
+    with pytest.raises(TypeError, match="collect"):
+        FileSpec("data", collect=0)
     assert plain != "data"
     assert os.fspath(plain) == os.fspath(optional) == os.fspath(directory) == "data"
     with pytest.raises(TypeError):
@@ -774,3 +776,12 @@ def test_file_path_uses_names_without_flushing(tmp_path):
     assert file_path(object(), tmp_path) is None
     with pytest.raises(ValueError, match="named file"):
         file_path(object(), tmp_path, required=True)
+
+
+@pytest.mark.parametrize("role", ["input_files", "cache_files", "output_file", "error_file"])
+def test_collect_false_requires_an_auxiliary_output(tmp_path, role):
+    from kkrunner import FileSpec
+    entry = FileSpec("uncollected", collect=False)
+    with pytest.raises(ValueError, match="collect=False"):
+        ExecutionSpec.from_declarations(("true",), directory=tmp_path,
+            **{role: (entry,) if role.endswith("files") else entry})

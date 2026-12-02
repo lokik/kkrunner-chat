@@ -446,19 +446,27 @@ def test_result_publication_updates_identity_and_availability_together(tmp_path)
         OutputFiles().publish_results({str(path): {"version": version}})
 
 
-def test_file_state_reads_final_literal_versions(tmp_path):
+def test_file_state_reads_final_literal_versions(tmp_path, monkeypatch):
     from kkrunner.files import FileEntry, FileManifest, OutputFiles
 
     path = tmp_path / "out"
     path.write_text("before")
     path.write_text("after")
     final = FileVersion.capture(path)
+    untouched = tmp_path / "untouched"
+    untouched.write_text("other")
     files = FileManifest(outputs=OutputFiles(declarations=None,
-        members=(FileEntry(path, version=final),), stdout_index=0, stderr_index=0,
+        members=(FileEntry(path, version=final), FileEntry(untouched, version=FileVersion.capture(untouched))),
+        stdout_index=0, stderr_index=0,
         captured_at="2026-11-30T12:00:00+00:00"))
 
     assert files.outputs.state is FileState.CURRENT
     path.write_text("different")
+    original = FileVersion.state
+    def observe(version, candidate):
+        assert os.fspath(candidate) != str(untouched), "No further observation is needed"
+        return original(version, candidate)
+    monkeypatch.setattr(FileVersion, "state", observe)
     assert files.outputs.state is FileState.OVERWRITTEN
 
 
@@ -578,3 +586,37 @@ def test_manifest_version_selection_preserves_original_and_last_receipt(tmp_path
             FileEntry(path, version=final), FileEntry(path))))
     assert [entry.version for entry in files.versioned_entries()] == [final, first, original]
     assert [entry.version for entry in files.versioned_entries(original_input=True)] == [original]
+
+
+def test_staging_keeps_original_input_versions_after_collection(tmp_path):
+    from kkrunner import ExecutionSpec, FileSpec, RunState
+    from kkrunner.execution import ExecutionStatus
+    from kkrunner.client.file_session import prepare_submission
+    from ._helpers import execution_configuration, mapped_file_session, attached_file_fixture, discover_and_collect, input_versions, input_version
+    import sys
+
+    source, tree, cache, out = (tmp_path / name for name in ("input", "tree", "cache", "out"))
+    tree.mkdir()
+    member = tree / "member"
+    member.write_text("initial member")
+    cache.write_text("old cache")
+    with source.open("w+") as stream:
+        stream.write("launch input")
+        spec = ExecutionSpec.from_declarations((sys.executable,), directory=tmp_path,
+            stdin=stream, input_files=(FileSpec(tree, kind="directory"),), output_file=out, cache_files=(cache,))
+        _, staging = mapped_file_session(execution_configuration(), spec)
+        _, before = prepare_submission(staging.record, spec=spec)
+        assert source.read_text() == "launch input"
+        assert input_version(before, source).is_current(source)
+    assert input_version(before, member).is_current(member)
+    source.write_text("different input")
+    member.write_text("different member")
+    cache.write_text("new cache")
+    out.write_text("result")
+    result = discover_and_collect(attached_file_fixture(staging.target, before),
+        ExecutionStatus(RunState.FINISHED, return_code=0))
+    assert input_versions(result) == input_versions(before)
+    assert all(entry.version.state(entry.local_path) is FileState.OVERWRITTEN
+               for entry in result.inputs if entry.version is not None)
+    assert result.outputs.stdout.version.is_current(out)
+    assert result.outputs.caches[0].availability_state == "available"

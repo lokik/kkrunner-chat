@@ -1782,3 +1782,42 @@ def test_historical_copy_does_not_require_result_durability(tmp_path, monkeypatc
     restored = manager.retrieve_result_files(manager.store.get(record.id))
     assert path.read_text() == "original"
     assert restored.files.outputs == files.outputs
+
+
+def test_download_retry_rejects_unrelated_file_failure_before_reservation(tmp_path):
+    from kkrunner import RunManager, RunStore
+    from kkrunner.runs import FailurePhase
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    record = RunRecord.new(directory=tmp_path, target=SshTarget("cluster"), remote_directory="/remote",
+        files=FileManifest(mapping=FileMapping(tmp_path, "/remote"),
+            outputs=named_outputs(stdout=FileEntry(tmp_path / "run.out", "/remote/run.out"))))
+    bad = save_snapshot(manager.store.save(record), state=RunState.FAILED, return_code=17,
+        failure_phase=FailurePhase.EXECUTION, file_state=RunFileState.FAILED,
+        file_failure_phase=FailurePhase.FILES)
+    competing = RunRecord.new(directory=tmp_path, target=record.execution.target,
+        remote_directory="/remote", files=record.files)
+    with manager.store.observation_lock(competing):
+        reserved = manager.reserve(competing)
+        with pytest.raises(ValueError, match="Only failed downloads"):
+            manager.collect_files(bad.id)
+        assert manager.store.get(reserved.id) == reserved
+    assert manager.store.get(bad.id) == bad
+
+
+def test_local_history_retrieval_cannot_restore_missing_file(tmp_path):
+    from kkrunner import RunManager, RunStore
+    from tests._helpers import capture_output_fixture
+
+    path = tmp_path / "out"
+    path.write_text("result")
+    files = capture_output_fixture(FileManifest(outputs=named_outputs(stdout=FileEntry(path))))
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    record = manager.store.save(RunRecord.new(directory=tmp_path, files=files))
+    record = save_snapshot(record, state=RunState.FINISHED, return_code=0, file_state=RunFileState.DONE,
+        execution=record.execution.submitted("historical"))
+    path.unlink()
+    assert manager.retrieve_result_files(record) == record
+    assert manager.store.get(record.id) == record
+    assert not path.exists()
+    assert record.files.outputs.stdout.version.state(path) is FileState.MISSING

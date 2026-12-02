@@ -984,3 +984,56 @@ def test_unknown_native_outcome_never_calls_processor(tmp_path, monkeypatch):
     assert outcome.return_code is None and outcome.files is None
     assert runner.state == RunState.UNKNOWN and runner.result is outcome
     assert runner.record.failure_phase is None and not processed
+
+
+@pytest.mark.parametrize("route, state, code", [
+    ("cancelled", RunState.CANCELLED, None),
+    ("sync_failure", RunState.FAILED, 17),
+    ("shared_failure", RunState.FAILED, 17),
+    ("remote_failure", RunState.FINISHED, 0),
+])
+def test_collection_keeps_native_outcome_and_existing_file_diagnostics(tmp_path, monkeypatch, route, state, code):
+    from kkrunner.files import availability
+    from kkrunner.targets import SshTarget
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    remote = route in ("shared_failure", "remote_failure")
+    client = execution_configuration(SupervisedBackend, target=SshTarget("cluster") if remote else None)
+    path = tmp_path / "run.out"
+    path.write_text("diagnostic")
+    files = FileManifest(outputs=named_outputs(stdout=FileEntry(
+        path, "/remote/run.out" if remote else None, availability_state="pending")),
+        mapping=FileMapping(tmp_path, "/remote", shared_filesystem=route == "shared_failure") if remote else None)
+    if remote:
+        files = files.with_outputs(files.outputs.publish_results({
+            str(path): {"availability": ("failed", "file observation failed")}}))
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path,
+        target=client.target, backend=client.backend, remote_directory="/remote" if remote else None,
+        files=files, processing_required=not remote))
+    record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
+                           execution=record.execution.submitted("native-job"))
+
+    def call(target, operation, identity):
+        assert operation.method == "acknowledge" and identity == "native-job"
+        return True
+    monkeypatch.setattr(type(client.target), "call", call)
+    if route == "sync_failure":
+        def fail_sync(path, fingerprint):
+            raise OSError("cannot synchronize diagnostic")
+        monkeypatch.setattr(availability, "sync_file_data", fail_sync)
+
+    phase = FailurePhase.EXECUTION if state == RunState.FAILED else None
+    saved = manager.collect_files(record.update_native(ExecutionStatus(
+        state, return_code=code, failure_phase=phase, message="native outcome")))
+    assert (saved.state, saved.return_code, saved.failure_phase, saved.message) == (
+        state, code, phase, "native outcome")
+    assert path.read_text() == "diagnostic"
+    if route == "cancelled":
+        assert saved.file_state == RunFileState.DONE
+        assert saved.files.outputs.stdout.version.is_current(path)
+    else:
+        assert saved.file_state == RunFileState.FAILED
+        assert saved.file_failure_phase == (FailurePhase.FILES if route == "sync_failure" else FailurePhase.DISCOVERY)
+        assert ("cannot synchronize diagnostic" if route == "sync_failure" else "file observation failed") in saved.file_message
+        assert saved.files.outputs.captured_at is None
+    assert manager.store.get(record.id) == saved

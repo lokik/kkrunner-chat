@@ -57,7 +57,12 @@ def test_durable_write_orders_file_fsync_before_publication_and_directory_fsync(
     assert list(tmp_path.iterdir()) == [path]
 
 
-def test_durable_write_creates_private_file_and_missing_parents(tmp_path):
+@pytest.mark.parametrize("chmod_supported", [True, False])
+def test_durable_write_creates_private_file_and_missing_parents(tmp_path, monkeypatch, chmod_supported):
+    if not chmod_supported:
+        def fail_chmod(*args, **kwargs):
+            raise OSError("chmod unsupported")
+        monkeypatch.setattr(durability.os, "chmod", fail_chmod)
     path = tmp_path / "state" / "receipts" / "state.json"
     previous_umask = os.umask(0)
     try:

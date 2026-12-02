@@ -1712,3 +1712,74 @@ def test_never_materializes_only_present_inputs_without_hashing_auxiliaries(tmp_
     assert calls == ["main.dat"]
     assert request["argv"] == ["unused", str(remote / "main.dat"),
                                str(remote / "retained.dat"), "absent.dat"]
+
+
+def test_named_stream_collection_uses_the_same_content_comparison(tmp_path):
+    from ._helpers import collect_fixture, file_fixture
+    from tests._helpers import named_outputs, selected_outputs
+    from kkrunner.files import FileEntry, FileManifest
+    from kkrunner.execution import ExecutionStatus
+    from .transfer_helpers import LoopbackFileTransfer
+
+    out, err, remote_out, remote_err = (tmp_path / name for name in
+        ("local.out", "local.err", "remote.out", "remote.err"))
+    for path, data in ((out, b"bad!"), (err, b"error"), (remote_out, b"same"), (remote_err, b"error")):
+        path.write_bytes(data)
+    before = err.stat().st_mtime_ns
+    files = FileManifest(outputs=named_outputs(
+        stdout=FileEntry(out, remote_out, availability_state="pending"),
+        stderr=FileEntry(err, remote_err, availability_state="pending")), mapping=FileMapping(tmp_path, tmp_path))
+    session = file_fixture(LoopbackFileTransfer(), files.with_outputs(selected_outputs(files.outputs)))
+    collect_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0))
+    assert out.read_bytes() == b"same"
+    assert err.read_bytes() == b"error" and err.stat().st_mtime_ns == before
+    assert session.files.outputs.first_failed_file is None
+
+
+@pytest.mark.parametrize("remote, excluded", [(False, "literal"), (True, "pattern")])
+def test_output_globs_exclude_protected_and_uncollected_members(tmp_path, remote, excluded):
+    from kkrunner.files import FileSpec
+    from kkrunner.files.snapshots import matching_file
+    from kkrunner.runs.conflicts import FileReference, FileReservation
+    from kkrunner.runs.records import RunRecord
+
+    local, target = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    target.mkdir()
+    (local / "input.dat").write_text("input")
+    (local / "cache.dat").write_text("old cache")
+    (local / "protected").mkdir()
+    (local / "protected" / "inside.dat").write_text("directory input")
+    producer = target if remote else local
+    (producer / "scratch.dat").write_text("stale scratch")
+    scratch = "scratch.dat"
+    if excluded == "pattern":
+        (local / "alias").symlink_to(local, target_is_directory=True)
+        scratch = local / "alias" / "scratch*.dat"
+    spec = ExecutionSpec.from_declarations(
+        (sys.executable, "-c",
+         "from pathlib import Path; "
+         "assert Path('input.dat').read_text() == 'input'; "
+         "assert Path('protected/inside.dat').read_text() == 'directory input'; "
+         "assert not Path('scratch.dat').exists(); "
+         "Path('cache.dat').write_text('new cache'); "
+         "Path('scratch.dat').write_text('temporary'); "
+         "Path('result.dat').write_text('result')"),
+        directory=local, input_files=("input.dat", FileSpec("protected", kind="directory")),
+        cache_files=("cache.dat",),
+        output_files=("**/*.dat", "input*.dat",
+                      FileSpec(scratch, kind="file" if excluded == "literal" else "pattern", collect=False)),
+        mapping=FileMapping(local, target), output_sync="always")
+    if not remote:
+        _, writes = FileReservation.from_record(RunRecord.new(directory=local, files=spec.files)).local
+        assert FileReference(str(local / "scratch.dat")) in writes
+    run = configured_run(_executor() if remote else execution_configuration(), spec, tracked=False)
+    assert run.run().return_code == 0
+    assert {Path(path) for path in run.record.files.outputs.versions_by_path()} == {local / "result.dat"}
+    assert (producer / "scratch.dat").read_text() == "temporary"
+    assert (local / "scratch.dat").exists() is not remote
+    assert (local / "cache.dat").read_text() == "new cache"
+    assert matching_file(run.record.files, local / "scratch.dat") is None
+    assert matching_file(run.record.files, local / "input.dat") is None
+    assert matching_file(run.record.files, local / "protected" / "inside.dat") is None
+    assert matching_file(run.record.files, local / "cache.dat") is not None
