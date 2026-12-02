@@ -70,7 +70,7 @@ def test_lifecycle_moves_single_record_and_preserves_history_order(tmp_path, mon
             patch.setattr(peer, "_records_in_directory", observe)
             observed = tuple(peer.iter_records()) if transition == "unordered" else peer.runs(active=False if transition == "history" else None)
         finished, = completed
-        assert len(observed) == 2 and set(observed) == {finished, newer}
+        assert len(observed) == 2 and {record.id: record for record in observed} == {finished.id: finished, newer.id: newer}
         if transition != "unordered":
             assert observed == (finished, newer)
     assert _records(store) == {history_path, store._path(newer)}
