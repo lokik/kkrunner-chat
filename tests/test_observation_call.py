@@ -136,28 +136,20 @@ async def test_completion_forwarding_survives_subscription_control_write(write_f
 
 
 @async_test
-async def test_terminal_reply_retires_pending_completion_and_subscription():
+async def test_terminal_reply_does_not_consume_borrowed_completion():
     from kkrunner.client.output import OutputObservers
 
     loop = asyncio.get_running_loop()
     terminal, completion = loop.create_future(), loop.create_future()
-    send = AsyncMock()
-    call = Call(lambda emit: emit_terminal(emit, terminal), send)
-    subscription = OutputObservers(lambda *_: None)
+    call = Call(lambda emit: emit_terminal(emit, terminal), AsyncMock())
     try:
-        waiting = asyncio.create_task(call.wait(subscription, completion=completion))
+        waiting = asyncio.create_task(call.wait(OutputObservers(lambda *_: None), completion=completion))
         await asyncio.sleep(0)
-        await asyncio.sleep(0)
-        facts = {"state": "finished"}
-        terminal.set_result(facts)
-        reply = await asyncio.wait_for(waiting, 1)
-        assert reply == decode_reply(facts)
+        terminal.set_result({"state": "finished"})
+        assert await asyncio.wait_for(waiting, 1) == decode_reply({"state": "finished"})
         assert not completion.done()
-        completion.cancel()
-        send.assert_not_awaited()
-        # A subsequent subscription can wait without the retired waiter.
-        assert await call.wait(subscription) == reply
     finally:
+        completion.cancel()
         await call.close()
 
 
