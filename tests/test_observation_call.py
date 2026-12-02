@@ -194,26 +194,31 @@ def test_terminal_reply_retires_pending_completion_and_subscription():
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("state, fails", [
-    (None, False), (None, True), ("running", False), ("running", True),
-    ("not-a-native-state", False), ("not-a-native-state", True),
+@pytest.mark.parametrize("state, outcome_state, failure_at", [
+    (None, "failed", None), (None, "failed", "before"),
+    ("running", "failed", None), ("running", "failed", "before"),
+    ("not-a-native-state", "failed", None), ("not-a-native-state", "failed", "before"),
+    (None, "failed", "after"), (None, "unknown", "after"), (None, "unknown", None),
 ])
-def test_submission_prefers_real_acceptance_over_invocation_result(state, fails, monkeypatch):
+def test_submission_prefers_real_acceptance_over_invocation_result(state, outcome_state, failure_at, monkeypatch):
     from kkrunner.backends.contracts import ObservationUnavailable, confirm_submission
 
     async def exercise():
         acceptance = {"state": state, "remote_id": "job"}
-        outcome = {"state": "failed"}
+        outcome = {"state": outcome_state}
         failure = RuntimeError("invocation failed")
         ended = asyncio.Event()
+        authoritative = failure_at != "before" and (outcome_state == "failed" or failure_at is None)
 
         async def invoke(emit):
             try:
                 if state is not None:
                     await emit("started", acceptance)
-                if fails:
+                if failure_at == "before":
                     raise failure
                 await emit("terminal", outcome)
+                if failure_at == "after":
+                    raise failure
             finally:
                 ended.set()
 
@@ -232,7 +237,7 @@ def test_submission_prefers_real_acceptance_over_invocation_result(state, fails,
                     assert error.value.backend_id == "job"
                 elif state is not None:
                     assert await call.wait(acceptance=True) == (acceptance, None)
-                elif fails:
+                elif not authoritative:
                     with pytest.raises(RuntimeError) as error:
                         await call.wait(acceptance=True)
                     assert error.value is failure
@@ -240,7 +245,7 @@ def test_submission_prefers_real_acceptance_over_invocation_result(state, fails,
                     receipt = await call.wait(acceptance=True)
                     assert receipt == ({}, decode_reply(outcome)[0])
                     assert receipt[1] is (await call.wait())[0]
-                if fails:
+                if not authoritative:
                     with pytest.raises(RuntimeError) as error:
                         await call.wait()
                     assert error.value is failure

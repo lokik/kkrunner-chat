@@ -29,6 +29,9 @@ class Call:
             await invoke(self.emit)
             if not self._receipt.done():
                 raise ObservationUnavailable("Execution stream ended without terminal frame")
+            if self._accepted is not None and not self._accepted.done():
+                # A nonterminal result without identity is usable only after clean transport completion.
+                self._accepted.set_result(({}, self._receipt.result()[0]))
 
         self._task = None
         self._task = asyncio.create_task(run())
@@ -50,7 +53,7 @@ class Call:
                     if submitting and isinstance(data, dict) and data.get("remote_id") is not None:
                         self._accepted.set_result((data, None))
                     raise StreamProtocolError("Invalid terminal frame outcome") from exc
-                if submitting and data.get("remote_id") is not None:
+                if submitting and (reply[0].state.is_terminal or data.get("remote_id") is not None):
                     # A final response can also be the only submission reply.
                     # Share its decoded state, without carrying identity through observation.
                     self._accepted.set_result((
@@ -88,22 +91,19 @@ class Call:
         status, _ = self._receipt.result()
         return status is None or status.state.is_terminal
 
-    def _ready(self, acceptance=False):
-        return ((acceptance and self._accepted.done())
-                or self._confirmed() or self._task.done())
-
-    def _result(self, acceptance=False):
-        if acceptance and self._accepted.done():
-            return self._accepted.result()
-        if not self._confirmed():
-            try:
-                self._task.result()
-            except ObservationUnavailable as exc:
-                if self._output_error is not None:
-                    raise OSError(self._output_error) from exc
-                raise
-        reply = self._receipt.result()
-        return ({}, reply[0]) if acceptance else reply
+    def _result(self, future):
+        """Return the chosen receipt, or None while still waiting."""
+        if future.done() and (future is self._accepted or self._confirmed()):
+            return future.result()
+        if not self._task.done():
+            return None
+        try:
+            self._task.result()
+        except ObservationUnavailable as exc:
+            if self._output_error is not None:
+                raise OSError(self._output_error) from exc
+            raise
+        return future.result()
 
     async def follow(self, subscription=None, *, completion=None):
         """Own an independent observation through transport retirement."""
@@ -156,11 +156,12 @@ class Call:
 
     async def wait(self, subscription=None, *, completion=None, acceptance=False):
         """Await acceptance or outcome, optionally forwarding observation controls."""
-        if acceptance and self._accepted is None:
+        future = self._accepted if acceptance else self._receipt
+        if future is None:
             raise RuntimeError("An existing execution has no submission to confirm")
 
-        if self._ready(acceptance):
-            return self._result(acceptance)
+        if (result := self._result(future)) is not None:
+            return result
 
         async def forward_output():
             while self._output_error is None:
@@ -183,21 +184,20 @@ class Call:
         try:
             try:
                 pending = {self._task, *controls}
-                if not self._receipt.done():
-                    pending.add(self._receipt)
-                if acceptance:
-                    pending.add(self._accepted)
-                while not self._ready(acceptance):
+                if not future.done():
+                    pending.add(future)
+                while True:
                     done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-                    if not self._ready(acceptance):
-                        for task in done:
-                            task.result()
+                    if (result := self._result(future)) is not None:
+                        return result
+                    for task in done:
+                        task.result()
             finally:
                 for task in controls:
                     task.cancel()
                 if controls:
                     await asyncio.gather(*controls, return_exceptions=True)
         except asyncio.CancelledError:
-            if not self._ready(acceptance):
+            if (result := self._result(future)) is None:
                 raise
-        return self._result(acceptance)
+            return result
