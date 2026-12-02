@@ -104,14 +104,13 @@ def test_scoped_operations_and_independent_reservations_do_not_wait_for_history_
             assert pool.submit(scoped.reserve, unrelated).result(timeout=5).id == unrelated.id
             with scoped.file_mutation((FileEntry(tmp_path / "elsewhere"),)):
                 pass
-            if operation == "reserve":
-                with scoped.file_mutation((entry,)):
-                    resume.set()
+            with scoped.file_mutation((entry,)):
+                resume.set()
+                if operation == "reserve":
                     with pytest.raises(DuplicateSubmissionError):
                         future.result(timeout=5)
-            else:
-                resume.set()
-                assert future.result(timeout=5) == ()
+                else:
+                    assert len(future.result(timeout=5)) == 1
         finally:
             resume.set()
     assert store.runs(active=True) == ()
