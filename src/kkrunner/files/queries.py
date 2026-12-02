@@ -170,7 +170,7 @@ def directory_entries(root):
 
 @portable
 @depends_on(directory_entries)
-def directory_members(paths, *, root=None, metadata=None):
+def directory_members(paths, *, root=None, observe=None):
     """Discover each outermost literal tree once, preserving requested membership."""
     import errno
     import os
@@ -209,15 +209,15 @@ def directory_members(paths, *, root=None, metadata=None):
             if not stat.S_ISDIR(info.st_mode):
                 raise ValueError(f"Declared directory is not a directory: {path}")
             members = [(path, "directory")]
-            if metadata is not None:
-                metadata[os.fspath(path)] = info
+            if observe is not None:
+                observe(os.fspath(path), "directory", info)
             for relative, kind, info in directory_entries(path):
                 member = path / relative
                 if kind not in ("file", "directory"):
                     raise ValueError(f"Invalid directory member: {member}")
                 members.append((member, kind))
-                if metadata is not None:
-                    metadata[os.fspath(member)] = info
+                if observe is not None:
+                    observe(os.fspath(member), kind, info)
         trees[path] = members
 
     return {value: [(os.fspath(member), kind) for member, kind in trees[path]]
@@ -237,6 +237,7 @@ def discover_members(declarations, *, root=None, reject_file_aliases=False, dige
     using the same digest selection as query_files.
     """
     import os
+    from functools import cache
     from pathlib import Path
 
     declarations = [(os.fsdecode(path), kind) for path, kind in declarations]
@@ -256,21 +257,19 @@ def discover_members(declarations, *, root=None, reject_file_aliases=False, dige
                 path = boundary / path
         return os.fspath(path.absolute())
 
-    # Membership-only requests retain only kinds; evidence requests retain
-    # the stat observations themselves, never a parallel metadata dictionary.
     observed = {}
+
+    def remember(path, kind, info):
+        observed[path] = kind if digest is None else info
+
     trees = directory_members(
-        (literal(path) for path, kind in declarations if kind == "tree"), root=boundary,
-        metadata=observed if digest is not None else None,
+        (literal(path) for path, kind in declarations if kind == "tree"), root=boundary, observe=remember,
     )
-    if digest is None:
-        observed.update(member for members in trees.values() for member in members)
     observed.update((path, None) for path, members in trees.items() if not members)
     expanded = expand_file_patterns(
         (path for path, kind in declarations if kind == "pattern"), root=boundary,
     )
     followed = {}
-    resolved = {}
 
     def kind_of(info):
         return _file_kind(info.st_mode) if digest is not None and info is not None else info
@@ -289,15 +288,14 @@ def discover_members(declarations, *, root=None, reject_file_aliases=False, dige
                 observations[path] = None
         return observations[path]
 
+    @cache
     def resolve(path):
-        if path not in resolved:
-            actual = Path(path).resolve()
-            try:
-                actual.relative_to(real_root)
-            except ValueError as exc:
-                raise ValueError(f"Expanded file {actual} is outside source root {root}") from exc
-            resolved[path] = actual
-        return resolved[path]
+        actual = Path(path).resolve()
+        try:
+            actual.relative_to(real_root)
+        except ValueError as exc:
+            raise ValueError(f"Expanded file {actual} is outside source root {root}") from exc
+        return actual
 
     def regular(path, *, pattern):
         kind = kind_of(observe(path, follow=True))

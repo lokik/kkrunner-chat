@@ -743,11 +743,11 @@ def test_mixed_discovery_reuses_tree_member_observations(tmp_path, monkeypatch):
     requests = [
         (str(tree), "tree"), (str(tree / "*.dat"), "pattern"), (str(member), "file"),
     ]
-    baseline = queries.discover_members(requests)
+    baseline, evidence = queries.discover_members(requests, digest={})
     # os.walk may itself lstat a child directory before descending into it.
     # Adding literal declarations must cause no extra observations.
     baseline_calls = calls[:]
-    assert str(member) in baseline_calls and str(directory) in baseline_calls
+    assert str(member) in evidence and str(member) in baseline_calls and str(directory) in baseline_calls
     calls.clear()
     groups = queries.discover_members([
         *requests, (str(directory), "directory"), (str(member), "directory"),
