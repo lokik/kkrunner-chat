@@ -301,8 +301,7 @@ async def controlled_named_files(completion, emit, *, stdout_path=None, stderr_p
                         break
                     if control is not None and controls is None:
                         controls = asyncio.create_task(control.readline())
-                    tasks = [task for task in (waiting if native_pending() else None, controls, tail)
-                             if task is not None]
+                    tasks = [task for task in (waiting, controls, tail) if task is not None]
                     done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                     if waiting in done:
                         facts = waiting.result()
@@ -316,7 +315,7 @@ async def controlled_named_files(completion, emit, *, stdout_path=None, stderr_p
                         if not line:
                             if native_pending() or tail is not None:
                                 raise ConnectionError("File observation disconnected")
-                            continue
+                            break
                         command = line.strip()
                         if command == b"cancel" and cancel is not None:
                             if native_pending():
@@ -344,8 +343,7 @@ async def controlled_named_files(completion, emit, *, stdout_path=None, stderr_p
         finally:
             tasks = [task for task in (waiting, controls, tail) if task is not None]
             for task in tasks:
-                if not task.done():
-                    task.cancel()
+                task.cancel()
             try:
                 if tasks:
                     await asyncio.gather(*tasks, return_exceptions=True)
