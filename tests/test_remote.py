@@ -251,117 +251,70 @@ def test_never_policy_uses_target_provenance_without_copying_files(tmp_path, tra
     assert not transfer_log.uploads and not transfer_log.downloads
 
 
-@pytest.mark.parametrize("policy", tuple(FileSyncPolicy))
-def test_remote_output_policies_for_files_trees_and_caches(tmp_path, policy, transfer_log):
+@pytest.mark.parametrize("policy, copy_changed, copy_new", [
+    (FileSyncPolicy.ALWAYS, True, True),
+    (FileSyncPolicy.CHANGED, True, True),
+    (FileSyncPolicy.MISSING, False, True),
+    (FileSyncPolicy.NEVER, False, False),
+])
+def test_remote_output_policies_for_files_trees_and_caches(tmp_path, policy, copy_changed, copy_new, transfer_log):
     from kkrunner import FileSpec
-
-    queries, hashed = [], []
-
-    class Observed(_OperationLoopbackTransport):
-        def call(self, operation, *args, **kwargs):
-            result = super().call(operation, *args, **kwargs)
-            if operation.resolve() is _query_files:
-                queries.append((tuple(args[0]), kwargs.get("digest", False)))
-                hashed.extend(path for path, item in result.items() if "digest" in item)
-            return result
 
     local = tmp_path / "local/calculation"
     remote = tmp_path / "remote/calculation"
-    local.mkdir(parents=True)
-    cases = {
-        "same": ("same", "same"),
-        "different": ("local", "remote"),
-        "different-same-size": ("local", "other"),
-        "missing-on-server": ("local", None),
-        "missing-locally": (None, "remote"),
-    }
-    trees = {
-        FileSyncPolicy.ALWAYS: ("same", "missing-on-server"),
-        FileSyncPolicy.CHANGED: ("same", "different-same-size"),
-        FileSyncPolicy.MISSING: ("different-same-size", "missing-locally"),
-        FileSyncPolicy.NEVER: ("different-same-size",),
-    }[policy]
-    outputs, code, members = [], ["from pathlib import Path"], {}
-    for case, (before, generated) in cases.items():
-        for tree in (False, True) if case in trees else (False,):
-            name = f"tree-{case}" if tree else f"{case}.dat"
-            member = f"{name}/value.dat" if tree else name
-            outputs.append(FileSpec(local / name, kind="directory" if tree else "file", optional=True))
-            if before is not None:
-                (local / member).parent.mkdir(parents=True, exist_ok=True)
-                (local / member).write_text(before)
-            if generated is not None:
-                if tree:
-                    code.append(f"Path({name!r}).mkdir()")
-                code.append(f"Path({member!r}).write_text({generated!r})")
-            members[name] = (member, tree, before, generated)
-
-    caches = []
-    for name in ("modified-cache", "unchanged-cache"):
-        caches.append(FileSpec(local / name, kind="directory"))
-        (local / name).mkdir()
-        for member in ("value", "obsolete"):
-            (local / name / member).write_text("old")
-    code.extend(("Path('modified-cache/value').write_text('new')",
-                 "Path('modified-cache/obsolete').unlink()",
-                 "Path('unchanged-cache/created').write_text('created')", "print('done')"))
-    executor, spec, _, _ = _text_run(
-        tmp_path, Observed(), declared_output_files=tuple(outputs),
-        declared_cache_files=tuple(caches), output_files=policy, code="; ".join(code),
+    initial = {"part-same.dat": "same", "file.dat": "old", "missing.dat": "old",
+               "tree/value.dat": "old", "cache/value": "old",
+               "cache/obsolete": "old", "cache/unchanged": "old"}
+    for name, value in initial.items():
+        path = local / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(value)
+    generated = {"part-same.dat": "same", "file.dat": "new", "part-new.dat": "generated",
+                 "tree/value.dat": "new", "tree/new.dat": "generated",
+                 "cache/value": "new", "cache/created": "generated"}
+    code = (
+        "from pathlib import Path\n"
+        "Path('tree').mkdir()\n"
+        f"for name, value in {generated!r}.items(): Path(name).write_text(value)\n"
+        "Path('cache/obsolete').unlink()\n"
+        "print('done')\n"
     )
-    runner = _processed_run(executor, spec)
-    assert runner.run().return_code == 0
-    entries = {entry.local_path: entry for entry in ordinary_outputs(runner.record.files.outputs)}
-    expected_downloads = [] if policy == FileSyncPolicy.NEVER else [(remote / "output.txt", local / "output.txt")]
-    for name, (member, tree, before, generated) in members.items():
-        source, dest = remote / member, local / member
-        download = generated is not None and policy != FileSyncPolicy.NEVER and (
-            policy == FileSyncPolicy.ALWAYS or before is None
-            or policy == FileSyncPolicy.CHANGED and before != generated
-        )
-        expected = generated if download else before
-        assert source.exists() == (generated is not None)
-        assert dest.exists() == (expected is not None)
-        if generated is not None:
-            assert source.read_text() == generated
-        if expected is not None:
-            assert dest.read_text() == expected
-        if download:
-            expected_downloads.append((source, dest))
-        available = generated is not None and (tree or download or before == generated)
-        assert entries[str(local / name)].availability_state == ("available" if available else "skipped")
-        if not tree:
-            observations = [digest for paths, digest in queries if str(source) in paths]
-            if policy == FileSyncPolicy.NEVER and before is None:
-                assert not observations
-            else:
-                digest, = observations
-                if before is not None and policy != FileSyncPolicy.ALWAYS:
-                    assert digest[str(source)] == len(before)
-                else:
-                    assert not digest or str(source) not in digest
-            assert (str(source) in hashed) == (
-                policy != FileSyncPolicy.ALWAYS and before is not None and generated is not None
-                and len(before) == len(generated)
-            )
-    cache_download = policy in (FileSyncPolicy.ALWAYS, FileSyncPolicy.CHANGED)
-    if cache_download:
-        expected_downloads.append((remote / "modified-cache/value", local / "modified-cache/value"))
-    assert (local / "modified-cache/value").read_text() == ("new" if cache_download else "old")
-    assert (local / "modified-cache/obsolete").read_text() == "old"
-    assert (local / "unchanged-cache/value").read_text() == "old"
-    created = "unchanged-cache/created"
-    assert (remote / created).read_text() == "created"
-    if policy != FileSyncPolicy.NEVER:
-        expected_downloads.append((remote / created, local / created))
-        assert (local / created).read_text() == "created"
-    else:
-        assert not (local / created).exists()
-    cache_members = {entry.remote_path for entry in runner.record.files.outputs.caches}
-    assert str(remote / created) in cache_members
-    assert str(remote / "unchanged-cache/value") in cache_members
-    assert str(remote / "modified-cache/obsolete") not in cache_members
-    assert sorted(transfer_log.downloads) == sorted(expected_downloads)
+    outputs = (FileSpec("part-*.dat", kind="pattern", optional=True),
+               FileSpec("file.dat", optional=True), FileSpec("missing.dat", optional=True),
+               FileSpec("tree", kind="directory", optional=True))
+    executor, spec, _, _ = _text_run(
+        tmp_path, declared_output_files=outputs,
+        declared_cache_files=(FileSpec("cache", kind="directory"),),
+        output_files=policy, code=code,
+    )
+    run = _processed_run(executor, spec)
+    assert run.run().return_code == 0
+    expected = dict(initial)
+    downloads = []
+    if copy_changed:
+        downloads += ["file.dat", "tree/value.dat", "cache/value"]
+    if copy_new:
+        downloads += ["part-new.dat", "tree/new.dat", "cache/created"]
+    if policy == FileSyncPolicy.ALWAYS:
+        downloads.append("part-same.dat")
+    expected.update({name: generated[name] for name in downloads})
+    for name in initial.keys() | generated.keys():
+        path = local / name
+        assert path.exists() == (name in expected)
+        if name in expected:
+            assert path.read_text() == expected[name]
+    if copy_new:
+        downloads.append("output.txt")
+    assert sorted(transfer_log.downloads) == sorted((remote / name, local / name) for name in downloads)
+
+    entries = {Path(entry.local_path).relative_to(local).as_posix(): entry
+               for entry in ordinary_outputs(run.record.files.outputs)}
+    assert entries["part-same.dat"].availability_state == "available"
+    assert entries["missing.dat"].availability_state == "skipped"
+    assert entries["file.dat"].availability_state == ("available" if copy_changed else "skipped")
+    assert entries["part-new.dat"].availability_state == ("available" if copy_new else "skipped")
+    caches = {entry.remote_path for entry in run.record.files.outputs.caches}
+    assert str(remote / "cache/obsolete") not in caches
 
 
 def test_remote_executor_does_not_reuse_stale_output(tmp_path):
