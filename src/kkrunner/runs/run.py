@@ -321,7 +321,7 @@ class Run:
             raise RuntimeError(f"Run is already {record.state.value}")
         manager = self.manager
         handles = ()
-        accepted = False
+        finish_required = False
         error = None
         try:
             with self._lock:
@@ -368,8 +368,8 @@ class Run:
                 validate_inputs(self._record.files)
 
             def confirmed():
-                nonlocal accepted
-                accepted = True
+                nonlocal finish_required
+                finish_required = not submit_only
                 if on_submitted is not None:
                     # Notification is not part of the launch transaction.
                     try:
@@ -386,14 +386,14 @@ class Run:
                 _close_distinct(closing)
                 self._release_observation()
         except BaseException as exc:
-            if submit_only or not accepted:
+            if not finish_required:
                 self._finish_failed_submission(exc, handles=handles)
                 if self._exception is not exc:
                     raise self._exception from exc
                 raise
             error = exc
         finally:
-            if accepted and not submit_only:
+            if finish_required:
                 self._finish(handles=handles, error=error)
 
     def _adopt_submission_namespace(self):
