@@ -41,6 +41,8 @@ chosen per run and its existence is checked under the submission lock.
 Explicitly supplied stores are shared across projects; file reservations still
 prevent conflicting runs in different projects.
 
+Project working directories retain their absolute lexical pathname, including symbolic links.
+Actual filesystem identity is established by the calculation's file preparation.
 Project snapshots are immutable. ``project.modify(...)`` returns an edited
 snapshot; persist it using ``repository.save(edited)``. Its generation is the expected generation.
 Stale generations raise :class:`~kkrunner.projects.ProjectConflictError`. Deleting a root,
