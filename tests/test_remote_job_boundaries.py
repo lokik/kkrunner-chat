@@ -149,31 +149,42 @@ def test_wait_does_not_observe_abandoned_files(tmp_path, monkeypatch):
     assert run.state is RunState.RUNNING
 
 
-@pytest.mark.parametrize("download_fails, code", [(False, 0), (True, 17)])
-def test_remote_collection_precedes_processing_and_preserves_native_exit(tmp_path, monkeypatch, download_fails, code):
-    from kkrunner.files import FileMapping
-    from kkrunner.files import transport
+@pytest.mark.parametrize("remote, code, download_fails", [
+    (False, 0, False), (False, 7, False), (True, 0, False), (True, 17, True),
+])
+def test_collection_precedes_processing_and_preserves_native_exit(tmp_path, monkeypatch, remote, code, download_fails):
+    from kkrunner import RunManager, MemoryRunStore
+    from kkrunner.files import FileMapping, transport
     from tests.transfer_helpers import LoopbackSshTransport
 
-    local, remote = tmp_path / "local", tmp_path / "remote"
+    local = tmp_path / "local"
     local.mkdir()
+    target_dir = tmp_path / "remote" if remote else local
+    manager = RunManager(MemoryRunStore()) if code == 7 else False
+    expected = RunState.FAILED if code else RunState.FINISHED
     seen = []
 
     def process(outcome):
         assert (local / "stdout").read_text() == "answer\n"
-        assert outcome.return_code == 0
+        assert (outcome.state, outcome.return_code) == (expected, code)
+        assert run.state == expected and run.file_state == RunFileState.POSTPROCESSING
+        assert run.result is None
+        if manager:
+            assert manager.store.get(run.id).file_state == RunFileState.POSTPROCESSING
         seen.append(outcome)
         return outcome
 
+    options = dict(mapping=FileMapping(local, target_dir)) if remote else {}
     run = Run.create(ExecutionSpec.from_declarations(
-        (sys.executable, "-c", f"print('answer'); raise SystemExit({code})"),directory=local, output_file="stdout",
-                           mapping=FileMapping(local, remote)), target=LoopbackSshTransport(), process_result=process)
-
-    def fail_transfer(*args, **kwargs):
-        assert (remote / "stdout").read_text() == "answer\n"
-        raise OSError("download unavailable")
+        (sys.executable, "-c", f"print('answer'); raise SystemExit({code})"),
+        directory=local, output_file="stdout", **options),
+        target=LoopbackSshTransport() if remote else LocalTarget(),
+        tracked=manager, process_result=process)
 
     if download_fails:
+        def fail_transfer(*args, **kwargs):
+            assert (target_dir / "stdout").read_text() == "answer\n"
+            raise OSError("download unavailable")
         monkeypatch.setattr(transport, "get_files", fail_transfer)
         with pytest.raises(OSError, match="download unavailable"):
             run.run()
@@ -184,10 +195,13 @@ def test_remote_collection_precedes_processing_and_preserves_native_exit(tmp_pat
         assert not seen
     else:
         result = run.run()
-        assert seen == [result]
-        assert result.return_code == 0
-    assert (remote / "stdout").read_text() == "answer\n"
-    assert (run.state, run.record.return_code) == (RunState.FAILED if code else RunState.FINISHED, code)
+        assert seen == [result] and result.return_code == code
+        assert run.file_state == RunFileState.POSTPROCESSED
+        assert run.record.finished_at is not None
+        if manager:
+            assert manager.store.get(run.id) == run.record
+    assert (target_dir / "stdout").read_text() == "answer\n"
+    assert (run.state, run.record.return_code) == (expected, code)
     assert run.record.failure_phase == (FailurePhase.EXECUTION if code else None)
 
 

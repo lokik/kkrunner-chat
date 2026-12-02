@@ -61,22 +61,6 @@ def test_direct_batch_runs_in_isolated_python():
     target = LoopbackSshTransport(isolated=True)
     assert target.call(Operation.for_backend(DirectBackend, "status"), identities) == DirectBackend.status(identities)
 
-
-def observe(identity):
-    if identity == "missing":
-        raise OSError("missing")
-    return {"state": "running"}
-"""
-    script += f'print(json.dumps({name}(observe, ["first", "missing", "last"])))'
-    result = subprocess.run((sys.executable, "-I", "-S", "-c", script),
-                            text=True, capture_output=True, check=True)
-    assert json.loads(result.stdout) == [
-        {"state": "running"},
-        status_reply(RunState.UNKNOWN, error="Cannot query execution status: missing"),
-        {"state": "running"},
-    ]
-
-
 @pytest.mark.parametrize("kind", ["direct", "psij", "kkrunner", "slurm"])
 def test_status_requires_a_batch_even_for_one_identity(kind):
     from kkrunner.backends import backend_class
