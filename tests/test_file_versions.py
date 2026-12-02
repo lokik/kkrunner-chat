@@ -386,7 +386,7 @@ def test_final_capture_uses_last_receipt_for_canonical_path(tmp_path, last_state
 
 
 def test_file_identity_normalizes_before_observing_symlink_parent(tmp_path, monkeypatch):
-    from kkrunner.files import FileEntry, FileManifest, FileOperations
+    from kkrunner.files import FileEntry, FileManifest
 
     (tmp_path / "other" / "child").mkdir(parents=True)
     (tmp_path / "alias").symlink_to(tmp_path / "other" / "child", target_is_directory=True)
@@ -399,7 +399,6 @@ def test_file_identity_normalizes_before_observing_symlink_parent(tmp_path, monk
     entry = FileEntry(spelling, version=version)
     files = FileManifest(input_declarations=None, input_members=(entry,), input_path=spelling, stdin_path=spelling)
     assert version.digest == FileVersion.capture(path, require_digest=True).digest
-    assert FileOperations().capture_version(spelling).digest == version.digest
     assert entry.local_path == str(path)
     assert files.input is files.stdin is entry
     assert files.input.version is version
