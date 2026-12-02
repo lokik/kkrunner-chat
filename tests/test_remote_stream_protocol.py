@@ -18,7 +18,7 @@ from kkrunner.targets.implementations.ssh.follow import follow_framed_command, o
 from kkrunner.execution import RunState
 from kkrunner.backends.contracts import ObservationUnavailable
 from kkrunner.remote.stream import (
-    STREAM_MAGIC, StreamProtocolError, receive_frames, stream_protocol,
+    STREAM_MAGIC, StreamProtocolError, stream_protocol,
 )
 
 
@@ -91,43 +91,27 @@ async def test_framed_transport_preserves_output_and_receipt_despite_helper_fail
         await call.close()
 
 
-@pytest.mark.parametrize("payload", [
-    None, b"[]", b'{"output_drained":true}', b'{"state":"invalid"}', b"{invalid",
-])
+@pytest.mark.parametrize("payload", [None, b"[]", b'{"output_drained":true}', b'{"state":"invalid"}', b"{invalid"])
 @async_test
 async def test_invocation_requires_valid_terminal_facts(payload):
     from kkrunner.remote.stream import _HEADER
 
     prefix = STREAM_MAGIC + _PROTOCOL.encode("out", b"partial")
-    process = _FinishedCommand(prefix if payload is None else prefix + _HEADER.pack(b"T", 0, len(payload)) + payload)
+    suffix = b"" if payload is None else _HEADER.pack(b"T", 0, len(payload)) + payload
     chunks = []
     with pytest.raises(ObservationUnavailable if payload is None else StreamProtocolError,
                        match="without terminal frame" if payload is None else "terminal frame|status frame JSON"):
-        await observe_command(process, lambda data, kind, offset: chunks.append((kind, data)))
+        await observe_command(_FinishedCommand(prefix + suffix),
+                              lambda data, kind, offset: chunks.append((kind, data)))
     assert chunks == [("out", b"partial")]
-
-
-def test_frame_header_distinguishes_clean_eof_from_truncation():
-    from kkrunner.remote.stream import _HEADER
-
-    async def check():
-        complete = STREAM_MAGIC + _PROTOCOL.encode("out", b"data")
-        assert [frame async for frame in read_frames(_reader_with(complete))] == [
-            ("out", None, b"data"),
-        ]
+    if payload is None:
         header = _HEADER.pack(b"O", 0, 4)
-        for size in range(1, len(header)):
+        for suffix in [*(header[:size] for size in range(1, len(header))), header + b"ab"]:
+            chunks.clear()
             with pytest.raises(ObservationUnavailable, match="middle of a frame"):
-                await _consume_frames(complete + header[:size])
-        with pytest.raises(ObservationUnavailable, match="middle of a frame"):
-            await _consume_frames(complete + header + b"ab")
-
-    async def _consume_frames(data):
-        async def emit(*args, **kwargs):
-            pass
-        await receive_frames(_reader_with(data), emit)
-
-    asyncio.run(check())
+                await observe_command(_FinishedCommand(prefix + suffix),
+                                      lambda data, kind, offset: chunks.append((kind, data)))
+            assert chunks == [("out", b"partial")]
 
 
 def test_ssh_supervised_observer_attaches_before_live_only_program_launch(tmp_path, monkeypatch):
@@ -155,6 +139,7 @@ def test_ssh_supervised_observer_attaches_before_live_only_program_launch(tmp_pa
         "out": "first\n", "err": "warning\n",
     }
     assert marker.exists()
+
 
 
 @async_test

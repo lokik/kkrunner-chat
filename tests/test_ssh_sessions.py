@@ -27,7 +27,13 @@ def _remote_pid(delay=0):
 
 
 @portable
-def _remote_error():
+def _remote_error(kind="value"):
+    if kind == "permission":
+        raise PermissionError(13, "application error")
+    if kind == "missing":
+        raise FileNotFoundError(2, "application error")
+    if kind == "runtime":
+        raise RuntimeError("application error")
     raise ValueError("application error")
 
 
@@ -181,17 +187,6 @@ def _json_contract_case(case):
     return {"value": (1, 2)}
 
 
-def test_rpc_reply_reconstructs_supported_errors():
-    from kkrunner.targets.rpc import RemoteOperationError, decode_operation_reply, operation_reply_value
-
-    for kind, number in ((ValueError, None), (PermissionError, 13), (FileNotFoundError, 2), (RuntimeError, None)):
-        reply = {"version": 1, "error": {"type": kind.__name__, "message": "failure", "errno": number}}
-        with pytest.raises(RemoteOperationError if kind is RuntimeError else kind, match="failure") as exc:
-            operation_reply_value(decode_operation_reply(json.dumps(reply)))
-        if number is not None:
-            assert exc.value.errno == number
-
-
 @pytest.mark.parametrize("invalid", [
     None, "not-json", '{"version": 2, "result": 1}', '{"version": 1}',
     '{"version": 1, "error": {"message": "missing type"}}',
@@ -307,6 +302,7 @@ def test_failed_session_start_reaps_worker_and_allows_retry(loopback, monkeypatc
 
 
 def test_ssh_calls_share_session_and_reply_contract(loopback):
+    from kkrunner.targets.rpc import RemoteOperationError
     target = replace(loopback, python_command=(sys.executable, "-I", "-S"))
     pid = Operation.standalone(_remote_pid)
     operation = Operation.standalone(_json_contract_case)
@@ -316,11 +312,15 @@ def test_ssh_calls_share_session_and_reply_contract(loopback):
         assert await target.call_async(Operation.standalone(_remote_value), value) == value
         for op, args, error, match in (
             (operation, ("nonfinite",), ValueError, "Out of range float"),
-            (Operation.standalone(_remote_error), (), ValueError, "application error"),
+            *((Operation.standalone(_remote_error), (kind,), error, "application error")
+              for kind, error in (("value", ValueError), ("permission", PermissionError),
+                                  ("missing", FileNotFoundError), ("runtime", RemoteOperationError))),
             (Operation.standalone(_remote_value), (object(),), TypeError, "serializable"),
         ):
-            with pytest.raises(error, match=match):
+            with pytest.raises(error, match=match) as exc:
                 await target.call_async(op, *args)
+            if error in (PermissionError, FileNotFoundError):
+                assert exc.value.errno == (13 if error is PermissionError else 2)
             assert await target.call_async(pid) == first
         return await target.call_async(pid)
 
