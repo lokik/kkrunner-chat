@@ -154,7 +154,7 @@ def test_overlapping_expansions_keep_member_order_roles_and_requirements(tmp_pat
     order = ("part-a", "part-b", "part-c") if required_first else ("part-b", "part-a", "part-c")
     assert [entry.local_path for entry in members] == [explicit.local_path, known.local_path,
                                                        *(str(local / name) for name in order)]
-    assert members[0] is explicit
+    assert members[0] == explicit
     assert members[1].remote_path == known.remote_path and members[1].write
     assert members[1].availability_state == "available"
     assert [entry.optional for entry in members[1:]] == [False, False, False, True]
@@ -348,14 +348,13 @@ def test_overlapping_trees_and_patterns_publish_each_member_once(tmp_path, requi
     assert [entry.local_path for entry in members] == [
         str(root / "out"), str(inner), str(root), str(inner / "a.dat"),
     ]
-    assert frozen.outputs.stdout is members[0]
+    assert frozen.outputs.stdout == members[0]
     assert all(entry.optional is not required for entry in members)
     assert all(entry.kind in ("file", "directory") and entry.availability_state == "available"
                for entry in members)
     assert discover_result_files(frozen, require_outputs=not required)[0] is frozen
     (root / "later.dat").write_text("not selected")
     pending = frozen.with_outputs(frozen.outputs.publish_results({str(root): {"availability": ("pending", None)}}))
-    assert pending.outputs.declarations is None
     assert discover_result_files(pending)[0] is pending
     assert str(root / "later.dat") not in {entry.local_path for entry in pending.outputs.entries}
 

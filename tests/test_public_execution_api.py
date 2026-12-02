@@ -504,6 +504,10 @@ def test_direct_run_does_not_touch_files_before_execution(tmp_path, operation):
     else:
         assert run.backend_id is None
         assert run.state == (kkrunner.RunState.CANCELLED if operation == "cancel" else kkrunner.RunState.NEW)
+        if operation == "close":
+            from kkrunner.backends.contracts import SubmissionNotStarted
+            with pytest.raises(SubmissionNotStarted, match="observation-only"):
+                run.submit()
         assert path.read_text() == "previous output"
 
 
