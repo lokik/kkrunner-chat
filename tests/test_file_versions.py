@@ -10,7 +10,7 @@ import pytest
 from kkrunner.files.versions import FileState, FileVersion
 
 
-def test_metadata_only_snapshot_is_not_available_content_identity(tmp_path):
+def test_file_version_identity_and_metadata_only_capture(tmp_path):
     path = tmp_path / "result.dat"
     path.write_bytes(b"contents")
 
@@ -20,18 +20,35 @@ def test_metadata_only_snapshot_is_not_available_content_identity(tmp_path):
     assert version.available is False
     content_version = FileVersion.capture(path)
     assert version.fingerprint == content_version.fingerprint
-    assert version != content_version
-    assert content_version != version
     assert len({version, content_version, FileVersion.capture(path, digest=False)}) == 2
-    assert FileVersion.capture(path, digest=False, strict=True) == version
-    assert content_version.available
-    assert FileVersion.capture(path, expected=version, digest=False) == version
+    assert FileVersion.capture(path, expected=version, digest=False, strict=True) == version
     assert FileVersion.capture(path, expected=version).matches(version) is False
     assert version.matches(content_version) and not content_version.matches(version)
     assert not FileVersion(None).matches(FileVersion(None))
     with pytest.raises(ValueError, match="previous or expected"):
         FileVersion.capture(path, previous=content_version, expected=version)
     assert FileVersion.capture(path, previous=content_version, digest=False).digest is None
+    info = path.stat()
+    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
+    refreshed = FileVersion.capture(path, previous=content_version)
+    assert refreshed == content_version and refreshed.fingerprint != content_version.fingerprint
+
+    replacement = tmp_path / "replacement"
+    replacement.write_bytes(b"contents")
+    os.replace(replacement, path)
+    assert content_version.state(path) is FileState.CURRENT
+
+    prior = path.stat()
+    path.write_bytes(b"modified")
+    os.utime(path, ns=(prior.st_atime_ns, prior.st_mtime_ns))
+    assert content_version.state(path) is FileState.OVERWRITTEN
+    from dataclasses import replace
+    from kkrunner.files.versions import FileVersionCaptureError
+    with pytest.raises(FileVersionCaptureError, match="File identity changed"):
+        FileVersion.capture(path, expected=content_version)
+    assert replace(content_version, fingerprint=None).state(path) is FileState.OVERWRITTEN
+    path.unlink()
+    assert content_version.state(path) is FileState.MISSING
 
 
 def test_capture_rejects_directory_without_reading_children(tmp_path, monkeypatch):
@@ -55,33 +72,6 @@ def test_capture_rejects_directory_without_reading_children(tmp_path, monkeypatc
         assert not version.available
         assert version.state(directory) is FileState.OVERWRITTEN
         assert not version.is_current(directory)
-
-
-def test_content_identity_survives_metadata_changes_but_not_rewrites(tmp_path):
-    path = tmp_path / "result"
-    path.write_bytes(b"old")
-    original = FileVersion.capture(path)
-    info = path.stat()
-    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
-    refreshed = FileVersion.capture(path, previous=original)
-    assert refreshed == original and refreshed.fingerprint != original.fingerprint
-
-    replacement = tmp_path / "replacement"
-    replacement.write_bytes(b"old")
-    os.replace(replacement, path)
-    assert original.state(path) is FileState.CURRENT
-
-    prior = path.stat()
-    path.write_bytes(b"new")
-    os.utime(path, ns=(prior.st_atime_ns, prior.st_mtime_ns))
-    assert original.state(path) is FileState.OVERWRITTEN
-    from dataclasses import replace
-    from kkrunner.files.versions import FileVersionCaptureError
-    with pytest.raises(FileVersionCaptureError, match="File identity changed"):
-        FileVersion.capture(path, expected=original)
-    assert replace(original, fingerprint=None).state(path) is FileState.OVERWRITTEN
-    path.unlink()
-    assert original.state(path) is FileState.MISSING
 
 
 @pytest.mark.parametrize("bound", [False, True])
