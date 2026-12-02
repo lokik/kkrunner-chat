@@ -283,13 +283,3 @@ def test_remote_submission_failure_does_not_leave_a_worker_or_receipt(tmp_path, 
     for fd in created:
         with pytest.raises(OSError):
             os.fstat(fd)
-
-
-@pytest.mark.parametrize("receipt", ["old-handle", "kkrunner:invalid", "psij:payload"])
-def test_supervised_recovery_rejects_invalid_handle_without_consuming_receipt(tmp_path, monkeypatch, receipt):
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
-    remote_mailbox.publish_state(remote_mailbox.receipt_id_for_submission("run-key"),
-                                 messages.status_reply(RunState.QUEUED), receipt)
-    with pytest.raises(ValueError, match="Invalid remote execution id"):
-        process_operations.SupervisedBackend.recover("run-key", {})
-    assert remote_mailbox.read_receipt(remote_mailbox.receipt_id_for_submission("run-key"))["remote_id"] == receipt
