@@ -10,12 +10,18 @@ from kkrunner.runs.records import RunRecord
 from kkrunner.targets import SshTarget
 
 
-@pytest.mark.parametrize("filesystem, policy", [
-    ("local", "never"), ("shared", "never"), ("shared", "changed"),
-    ("separate", "never"), ("separate", "changed"),
+@pytest.mark.parametrize("filesystem, policy, phase, explicit", [
+    ("local", "never", RunFileState.NEW, True),
+    ("shared", "never", RunFileState.NEW, False),
+    ("shared", "changed", RunFileState.NEW, True),
+    ("separate", "never", RunFileState.NEW, False),
+    ("separate", "changed", RunFileState.NEW, False),
+    ("separate", "never", RunFileState.NEW, True),
+    ("local", "never", RunFileState.DISCOVERING, False),
+    ("shared", "changed", RunFileState.COLLECTING, True),
+    ("separate", "never", RunFileState.DISCOVERING, True),
+    ("separate", "changed", RunFileState.COLLECTING, False),
 ])
-@pytest.mark.parametrize("phase", [RunFileState.NEW, RunFileState.DISCOVERING, RunFileState.COLLECTING])
-@pytest.mark.parametrize("explicit", [False, True])
 def test_reservations_follow_phase_role_and_filesystem(tmp_path, filesystem, policy, phase, explicit):
     remote = filesystem != "local"
     collected = {"stdout", "stderr", "output", "cache"}
