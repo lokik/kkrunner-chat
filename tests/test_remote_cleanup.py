@@ -17,41 +17,6 @@ from kkrunner.runs import WorkingDirectory
 from .transfer_helpers import LoopbackSshTransport
 
 
-def test_remote_cleanup_rejects_symlink_paths_and_mismatched_kinds(tmp_path):
-    root = tmp_path / "run"
-    root.mkdir()
-    outside = tmp_path / "outside"
-    outside.write_text("untouched")
-    (root / "nested").mkdir()
-    literal = root / "metadata.dir"
-    literal.write_text("regular despite suffix")
-    (root / "alias").symlink_to(outside)
-    (root / "linked").symlink_to(tmp_path, target_is_directory=True)
-    paths = [
-        str(root), str(root / "alias"),
-        str(root / "linked" / "outside"), str(root / "nested"),
-    ]
-    outcomes = remote_file_cleanup(
-        {path: ("directory" if path == str(root / "nested") else "file") for path in paths},
-    )
-    assert [item["status"] for item in outcomes] == [
-        "skipped", "skipped", "skipped", "ok",
-    ]
-    assert outcomes[-1]["kind"] == "directory"
-    assert outside.exists()
-    nested = root / "nested"
-    for path, kind in ((literal, "directory"), (nested, "file")):
-        wrong, = remote_file_cleanup({str(path): kind})
-        assert wrong["status"] == "skipped" and "Declared" in wrong["message"]
-    preview = remote_file_cleanup({str(literal): "file", str(nested): "directory"})
-    assert [item["kind"] for item in preview] == ["file", "directory"]
-    assert all(item["status"] == "skipped" for item in remote_file_cleanup(
-        {str(literal): "directory", str(nested): "file"},
-        expected={item["path"]: item for item in preview}))
-    assert literal.read_text() == "regular despite suffix" and nested.is_dir()
-
-
-
 # Cleanup tests attach an in-memory loopback transport; a persisted record
 # intentionally allows only exact reconstructible transport implementations.
 def test_remote_cleanup_respects_selected_manifest_paths_and_kinds(tmp_path):
@@ -62,6 +27,10 @@ def test_remote_cleanup_respects_selected_manifest_paths_and_kinds(tmp_path):
     rogue, unlisted, pattern = work / "not-declared.out", external.parent / "other-run.tau", work / "result*.dat"
     neighbor = shared / "other-project.tau"
     wrong_file, wrong_directory = work / "listed-file", work / "listed-directory"
+    alias, linked = work / "alias", work / "linked"
+    work.mkdir(parents=True)
+    alias.symlink_to(neighbor)
+    linked.symlink_to(shared, target_is_directory=True)
     unrelated = str(work / "unrelated")
     local_input = work / "input"
     kept = (rogue, unlisted, neighbor, pattern, wrong_directory)
@@ -81,6 +50,7 @@ def test_remote_cleanup_respects_selected_manifest_paths_and_kinds(tmp_path):
             outputs=named_outputs((FileEntry(remote_path=wrong_file),
                 FileEntry(tree, tree, kind="tree"),
                 FileEntry(remote_path=wrong_directory, kind="directory"),
+                FileEntry(remote_path=alias), FileEntry(remote_path=linked / neighbor.name),
                 FileEntry(remote_path=pattern, kind="pattern")),
                 stdout=FileEntry(member, member), uncollected=(FileEntry(nested, nested),),
                 caches=(FileEntry(remote_path=external),))),
@@ -97,12 +67,12 @@ def test_remote_cleanup_respects_selected_manifest_paths_and_kinds(tmp_path):
         str(local_input): "file", str(nested): "file", str(member): "file", str(tree): "directory",
     }
     assert deletion_candidates(record.files, remote=True) == {
-        **dict.fromkeys(map(str, (nested, external, member, wrong_file)), "file"),
+        **dict.fromkeys(map(str, (nested, external, member, wrong_file, alias, linked / neighbor.name)), "file"),
         **dict.fromkeys(map(str, (tree, wrong_directory)), "directory"),
     }
     observed = inspect_remote_files(record)
     assert {item["path"] for item in observed if item["status"] == "skipped"} == {
-        str(wrong_file), str(wrong_directory)}
+        str(wrong_file), str(wrong_directory), str(alias), str(linked / neighbor.name)}
     selected = tuple(map(str, (nested, external, member, tree)))
     preview = tuple(item for item in observed if item["status"] == "ok")
     assert {item["path"] for item in preview} == set(selected)
@@ -111,6 +81,9 @@ def test_remote_cleanup_respects_selected_manifest_paths_and_kinds(tmp_path):
     assert {item["path"] for item in directory["contents"]} == {
         str(tree / name) for name in ("nested", "nested/one.tau", "alias", "other.dat")
     }
+    wrong_kinds = {str(member): "directory", str(tree): "file"}
+    assert all(item["status"] == "skipped" for item in remote_file_cleanup(
+        wrong_kinds, expected={item["path"]: item for item in preview if item["path"] in wrong_kinds}))
     deleted = delete_remote_files(record, {item["path"]: item for item in preview})
     assert {item["path"] for item in deleted} == set(selected)
     assert all(item["status"] == "deleted" for item in deleted)
