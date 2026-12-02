@@ -59,7 +59,7 @@ def test_blocking_work_isolated_from_unrelated_execution(tmp_path, monkeypatch, 
         update = RunRecord.update_native
 
         def publish(record, status, **fields):
-            if record.id == first.id and status.state.is_terminal:
+            if record.id == first.id and status.state.is_terminal and fields.get("backend_id") is None:
                 pause()
             return update(record, status, **fields)
 
