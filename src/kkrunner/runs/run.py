@@ -562,13 +562,14 @@ class Run:
         self._output_observers.remove(callback)
 
     @staticmethod
-    def _record_received(publish, status, **facts):
-        """Retry an interrupted publication of known facts, never native I/O."""
+    def _record_received(publish, status, *, interrupted=None, **facts):
+        """Settle known facts despite interruption; retain the first interrupt."""
         try:
             publish(status, **facts)
-        except KeyboardInterrupt as interrupted:
+        except KeyboardInterrupt as exc:
             publish(status, **facts)
-            return interrupted
+            interrupted = interrupted or exc
+        return interrupted
 
     def _submit_native(self, record, request, *, follow_options, submit_only=False):
         """Submit on the caller; return accepted identity, status and any deferred interruption."""
@@ -606,7 +607,7 @@ class Run:
             facts = execution.target.call(operation, request), None
         return (*confirm_submission(*facts), interrupted)
 
-    def _close_call(self):
+    def _close_call(self, *, receipt_recorded=False):
         """Close an owned invocation, preserving native error and caller interruption."""
         call = self._call
         if call is None:
@@ -616,10 +617,10 @@ class Run:
         )
         self._call = None
         record = self.record
-        if (facts is not None and record.execution.backend_id is not None
+        if (facts is not None and (not receipt_recorded or facts[0].output_pending is None)
+                and record.execution.backend_id is not None
                 and (record.native_observation_pending or record.return_code is None)):
-            publication_interrupt = self._record_received(self._record_native, facts[0], before=record)
-            interrupted = interrupted or publication_interrupt
+            interrupted = self._record_received(self._record_native, facts[0], before=record, interrupted=interrupted)
         return error, interrupted
 
     def _cancel_native(self, record):
@@ -675,15 +676,15 @@ class Run:
             self._commit_record(RunRecord.observation_lost, message=str(cause or exc), before=before,
                                 backend_id=exc.backend_id if isinstance(exc, ObservationUnavailable) else None)
             raise
-        publication_interrupt = self._record_received(self._record_native, status, before=before, backend_id=identity)
+        interrupted = self._record_received(self._record_native, status, before=before, backend_id=identity, interrupted=interrupted)
         # Requests queued before the accepted identity was known must be
         # dispatched before a submission callback can wait for them.
         with self._control_lock:
             self._control_lock.notify_all()
         if on_submitted is not None:
             on_submitted()
-        if interrupted is not None or publication_interrupt is not None:
-            raise interrupted or publication_interrupt
+        if interrupted is not None:
+            raise interrupted
 
     def _monitor_native(self, *, follow_options):
         """Observe pending native facts and deliver subscribed output."""
@@ -720,23 +721,21 @@ class Run:
                 except Exception:
                     pass
                 else:
-                    if recovered:
-                        reply = status, {}
-                    elif status.state.is_terminal or status.file_error is not None:
-                        publication_interrupt = self._record_received(self._record_native, status, before=queried)
-                        interrupted = interrupted or publication_interrupt
-        if reply is None:
+                    if status.state.is_terminal or status.file_error is not None:
+                        reply = status, {} if recovered else None
+        if reply is not None:
+            status, delivery = reply
+            if not known:
+                publish = self._record_native if status.state.is_terminal or delivery is None else partial(
+                    self._commit_record, RunRecord.observation_lost)
+                interrupted = self._record_received(publish, status, before=queried if failure is not None else before,
+                                                    interrupted=interrupted)
+        if reply is None or delivery is None:
             # The caller settles its owned invocation before declaring loss.
             stopped = failure is None or (
                 isinstance(failure, asyncio.CancelledError) and self._observation_stopped.is_set()
             )
             return before, failure, interrupted, stopped
-        status, delivery = reply
-        if not known:
-            publish = self._record_native if status.state.is_terminal else partial(
-                self._commit_record, RunRecord.observation_lost)
-            publication_interrupt = self._record_received(publish, status, before=before)
-            interrupted = interrupted or publication_interrupt
         # The native receipt is already committed before optional delivery.
         try:
             backend_execution.complete_output(
@@ -755,7 +754,7 @@ class Run:
         if interrupted is not None:
             raise interrupted
 
-    def _close_native(self):
+    def _close_native(self, *, receipt_recorded):
         with self._control_lock:
             self._native_scope = "closing"
             cancellation = self._cancel_future
@@ -771,7 +770,7 @@ class Run:
                     except KeyboardInterrupt as exc:
                         interrupted = interrupted or exc
         finally:
-            error, close_interrupt = self._close_call()
+            error, close_interrupt = self._close_call(receipt_recorded=receipt_recorded)
             if error is not None:
                 _logger.warning("Backend observation cleanup failed: %s", error)
         return interrupted or close_interrupt
@@ -791,16 +790,18 @@ class Run:
             # Register the native scope before its durable submission boundary.
             prelaunch = self._cancel_future if starting else None
             self._native_scope = "open"
+        receipt_recorded = False
         try:
             try:
                 if starting:
                     self._launch_native(request, prelaunch, follow_options=follow_options,
                                         submit_only=submit_only, on_submitted=on_submitted)
                 loss = None if submit_only else self._monitor_native(follow_options=follow_options)
+                receipt_recorded = not submit_only and loss is None
             finally:
                 # The scope owns pending cancellation from its registration,
                 # not just from the first invocation of the backend.
-                interrupted = self._close_native()
+                interrupted = self._close_native(receipt_recorded=receipt_recorded)
             if loss is not None:
                 before, failure, observation_interrupt, stopped = loss
                 if not self.state.is_terminal:
@@ -895,8 +896,7 @@ class Run:
                     if error is not None:
                         raise error
                     if status is not None:
-                        publication_interrupt = self._record_received(self._publish_observation, status, before=before)
-                        interrupted = interrupted or publication_interrupt
+                        interrupted = self._record_received(self._publish_observation, status, before=before, interrupted=interrupted)
         except BaseException as exc:
             failure = exc
             if interrupted is not None:

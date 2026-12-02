@@ -190,11 +190,11 @@ def test_submission_dispatch_preserves_confirmation_and_request_ownership(backen
         assert run._close_call() == (None, None)
 
 
-@pytest.mark.parametrize("backend, detached, write_fails", [
-    ("kkrunner", False, False), ("direct", False, False),
-    ("direct", True, False), ("direct", True, True),
+@pytest.mark.parametrize("backend, detached, write_fails, observe", [
+    ("kkrunner", False, False, True), ("direct", False, False, True),
+    ("direct", True, False, True), ("direct", True, True, True), ("direct", True, True, False),
 ])
-def test_backend_controls_cancellation_and_retirement(backend, detached, write_fails):
+def test_backend_controls_cancellation_and_retirement(backend, detached, write_fails, observe, monkeypatch):
     import asyncio
     from kkrunner.execution import RunState
     from kkrunner.targets.calls import Call
@@ -204,7 +204,7 @@ def test_backend_controls_cancellation_and_retirement(backend, detached, write_f
         terminal = asyncio.get_running_loop().create_future()
         controls, requests, retired = [], [], []
         facts = {"state": "finished" if write_fails else "cancelled",
-                 "return_code": 0 if write_fails else -15, "output_drained": True}
+                 "return_code": 0 if write_fails else -15, "output_drained": True, "output_pending": True}
 
         async def send(command):
             controls.append(command)
@@ -226,6 +226,13 @@ def test_backend_controls_cancellation_and_retirement(backend, detached, write_f
 
         call = Call(invoke, send, retire=retire)
         run._call = call
+        published, record_native = [], run._record_native
+
+        def publish(status, **kwargs):
+            published.append(status)
+            return record_native(status, **kwargs)
+
+        monkeypatch.setattr(run, "_record_native", publish)
         cancel = asyncio.create_task(asyncio.to_thread(run._cancel_native, run.record))
         try:
             if backend == "kkrunner":
@@ -247,17 +254,13 @@ def test_backend_controls_cancellation_and_retirement(backend, detached, write_f
             assert not retired
             if not terminal.done():
                 terminal.set_result(facts)
-            from kkrunner.client.backend_execution import follow_native
-            observed, delivery = await follow_native(
-                run.record.execution, run._output_observers.emit_bytes, subscription=run._output_observers,
-                call=call, follow_options={
-                    "stdout_path": None, "stderr_path": None,
-                    "stdout_offset": 0, "stderr_offset": None,
-                },
-            )
-            assert observed.state == RunState(facts["state"])
-            assert observed.return_code == facts["return_code"]
-            assert delivery == {"output_drained": True}
+            if not observe:
+                await call.wait()
+                run.stop_observation()
+            await asyncio.to_thread(run._execute_native)
+            assert run.state == RunState(facts["state"])
+            assert run.record.return_code == facts["return_code"]
+            assert published == [decode_job_status(facts)]
         finally:
             if not terminal.done():
                 terminal.set_result(facts)
