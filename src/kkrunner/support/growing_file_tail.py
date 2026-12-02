@@ -138,6 +138,13 @@ def output_sizes(paths, sources, *, required=False):
 
 
 @portable
+def output_remaining(offsets, sizes):
+    """Whether any selected cursor has not reached its observed end."""
+    return any(size > 0 and (offsets[kind] is None or offsets[kind] < size)
+               for kind, size in sizes.items() if kind in offsets)
+
+
+@portable
 @depends_on(open_output_sources)
 def read_output_chunks(paths, offsets, sources, *, max_sizes=None, chunk_size=65536):
     """Read bounded chunks from the original files, never a replacement path.
@@ -172,12 +179,12 @@ def read_output_chunks(paths, offsets, sources, *, max_sizes=None, chunk_size=65
         if data:
             # Commit only after the caller has successfully delivered this
             # chunk. A failed second channel must not consume its bytes.
-            yield kind, data
+            yield kind, offset, data
         offsets[kind] = offset + len(data)
 
 
 @portable
-@depends_on(output_notifications, wait_for_output_change, read_output_chunks, output_sizes)
+@depends_on(output_notifications, wait_for_output_change, read_output_chunks, output_sizes, output_remaining)
 async def follow_growing_files(paths, emit, completion, *, offsets, sources, poll_interval,
                                stop=None, required=False):
     """Drain selected named paths and borrowed sources; None means completion is known."""
@@ -204,18 +211,17 @@ async def follow_growing_files(paths, emit, completion, *, offsets, sources, pol
                 if not active():
                     return False
             copied = False
-            for kind, data in read_output_chunks(paths, offsets, sources, max_sizes=limits):
+            for kind, offset, data in read_output_chunks(paths, offsets, sources, max_sizes=limits):
                 if not active():
                     break
-                pending = emit(kind, data)
+                pending = emit(kind, data, offset=offset)
                 if inspect.isawaitable(pending):
                     await pending
                 copied = True
             if not active():
                 return False
             if limits is not None:
-                if all(size == 0 or offsets[kind] is not None and offsets[kind] >= size
-                       for kind, size in limits.items()):
+                if not output_remaining(offsets, limits):
                     return True
                 if not copied:
                     return False

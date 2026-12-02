@@ -13,7 +13,7 @@ from kkrunner.backends.support.messages import status_reply
 from kkrunner.files.fingerprints import FileFingerprint
 from kkrunner.files.versions import FileVersion
 from kkrunner.files.paths import open_regular_file
-from kkrunner.support.growing_file_tail import close_output_sources, read_output_chunks
+from kkrunner.support.growing_file_tail import close_output_sources, output_remaining, read_output_chunks
 
 
 def record_facts(record, *, status=None):
@@ -73,9 +73,9 @@ def follow_record(record, on_output, *, from_start=False):
                         raise ValueError(f"Captured output has changed or is unavailable: {path}")
                     limits[kind] = info.st_size
                 offsets = dict.fromkeys(paths, 0)
-                while any(offsets[kind] < size for kind, size in limits.items()):
+                while output_remaining(offsets, limits):
                     copied = False
-                    for kind, data in read_output_chunks(paths, offsets, sources, max_sizes=limits):
+                    for kind, _, data in read_output_chunks(paths, offsets, sources, max_sizes=limits):
                         on_output(data, kind)
                         copied = True
                     if not copied:

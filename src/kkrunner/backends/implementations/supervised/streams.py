@@ -12,7 +12,7 @@ from pathlib import Path
 
 from kkrunner.files.streams import _close_distinct, deliver_output, open_new_output, validate_offsets
 from kkrunner.support.durability import fsync_directory
-from kkrunner.support.growing_file_tail import read_output_chunks
+from kkrunner.support.growing_file_tail import output_remaining, read_output_chunks
 from kkrunner.remote.stream import (
     MAX_CHUNK as _CHUNK, STREAM_MAGIC, encode_frame,
 )
@@ -231,17 +231,17 @@ class SupervisorStreams:
             while True:
                 if disconnect_watch.done():
                     return
-                if follower.enabled and any(offset < self._sizes[kind] for kind, offset in follower.offsets.items()):
+                if follower.enabled and output_remaining(follower.offsets, self._sizes):
                     await writer.drain()
                     if not follower.enabled or disconnect_watch.done():
                         continue
                     # No await during iteration: published sizes and open
                     # sources are stable until this batch is sent.
                     copied = False
-                    for kind, data in read_output_chunks(
+                    for kind, offset, data in read_output_chunks(
                         paths, follower.offsets, self._spools, max_sizes=self._sizes, chunk_size=_CHUNK,
                     ):
-                        writer.write(encode_frame(kind, data, offset=follower.offsets[kind]))
+                        writer.write(encode_frame(kind, data, offset=offset))
                         copied = True
                     if not copied:
                         raise RuntimeError("Supervisor spool truncated")

@@ -288,7 +288,7 @@ def emit_to(stdout, stderr):
     from kkrunner.files.streams import deliver_output
     sinks = {"out": stdout, "err": stderr}
 
-    async def emit(kind, data):
+    async def emit(kind, data, *, offset=None):
         await deliver_output(sinks[kind], data)
 
     return emit
