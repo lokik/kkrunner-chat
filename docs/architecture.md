@@ -93,11 +93,12 @@ client acknowledges the terminal receipt after recording file progress that
 allows it to resume without that receipt. Untracked convenience calls that
 return only the result acknowledge it after file finalization. Explicit Run
 handles retain access to the receipt through their backend reference.
-Submission receipts are acknowledged when their backend identity has been
-persisted, including after explicit submission recovery. Status polling does
-not repeat submission ACKs or reconcile historical receipts. The explicit
-reconcile_acknowledgements() method retries lost submission and outcome ACKs
-without changing recorded outcomes.
+The supervisor persists its identity and initial state in one receipt before
+launching the producer, and updates that same receipt until completion.
+Recovery uses the unique submission key to find it. Status polling does not
+reconcile historical receipts. The explicit reconcile_acknowledgements()
+method retries the final receipt acknowledgement without changing recorded
+outcomes.
 Recoverable download failures retain their backend outcome receipt until retry
 finishes; otherwise a later attach would lose authoritative backend completion. JSON writes use atomic replacement, file and directory
 fsync on POSIX; portable Windows directory durability is weaker as documented
@@ -372,8 +373,8 @@ is required for reliable reattachment and completion after client loss. Detached
 execution does not provide a second Run lifecycle.
 
 Submission identity belongs to the backend, not the client RunRecord ID.
-Recoverable backends retain a submission receipt until the client durably
-acknowledges it. Direct backends cannot prove the result of an uncertain
+The supervisor retains its single receipt through final file settlement.
+Slurm recovers identities from the scheduler. Direct backends cannot prove the result of an uncertain
 submission after the connection is lost: they preserve UNKNOWN rather than
 claiming success or automatically launching again. Cross-process exclusive
 postprocessing requires the RunStore coordination available to persisted runs;
