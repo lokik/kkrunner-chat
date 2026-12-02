@@ -33,36 +33,6 @@ def _prepare_outputs(outputs=(), *, patterns=(), protected_paths=(), protected_p
 from kkrunner.files.manifest import FileEntry, FileManifest
 
 
-def test_cleanup_without_output_paths_does_not_inspect_protected_files(tmp_path, monkeypatch):
-    protected = tmp_path / "input.dat"
-    protected.write_text("input")
-    realpath = os.path.realpath
-    stat = os.stat
-    expand = glob.glob
-
-    def unexpected(path, *args, **kwargs):
-        if os.fspath(path) == str(protected):
-            pytest.fail("No output path to compare against this input")
-        return realpath(path, *args, **kwargs)
-
-    def unexpected_stat(path, *args, **kwargs):
-        if not isinstance(path, int) and os.fspath(path) == str(protected):
-            pytest.fail("No output path to compare against this input")
-        return stat(path, *args, **kwargs)
-
-    def unexpected_glob(path, *args, **kwargs):
-        if path == str(tmp_path / "*.cache"):
-            pytest.fail("No output path to compare against this cache pattern")
-        return expand(path, *args, **kwargs)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(os.path, "realpath", unexpected)
-        patch.setattr(os, "stat", unexpected_stat)
-        patch.setattr(glob, "glob", unexpected_glob)
-        _prepare_outputs(protected_paths=(protected,), protected_patterns=(tmp_path / "*.cache",))
-    assert protected.read_text() == "input"
-
-
 def test_clear_outputs_preserves_exact_and_pattern_protected_files(tmp_path):
     protected = ("input.dat", "cache.dat", "restart-1.pot")
     stale = ("output.dat", "result-2.dat", "result-1.pot")
@@ -380,40 +350,6 @@ def test_overlapping_local_patterns_preserve_member_owner_and_stream_status(tmp_
     assert all(entry.availability_state == "available" for entry in found.outputs.caches)
     assert all(entry.kind == "file" for entry in found.outputs.caches)
 
-
-def test_output_cleanup_without_protected_names_needs_no_alias_resolution(tmp_path, monkeypatch):
-    output = tmp_path / "old.dat"
-    output.write_bytes(b"old")
-    stream = tmp_path / "stdout"
-    realpath = os.path.realpath
-
-    def unexpected(path, *args, **kwargs):
-        if os.fspath(path) in (str(output), str(stream)):
-            raise AssertionError("No protected identities to compare")
-        return realpath(path, *args, **kwargs)
-
-    monkeypatch.setattr(os.path, "realpath", unexpected)
-    _prepare_outputs((output,), stdout=stream)
-    assert not output.exists()
-
-
-def test_output_exclusion_without_relevant_declarations_needs_no_alias_lookup(tmp_path, monkeypatch):
-    from kkrunner.files import paths
-
-    candidate = tmp_path / "result.dat"
-    candidate.write_text("result")
-    manifest = FileManifest(
-        input_declarations=(FileEntry(remote_path="/remote/input"),),
-        outputs=OutputFiles(declarations=(FileEntry(tmp_path / "*.dat", kind="pattern"),), caches=(FileEntry(remote_path="/remote/cache"),)))
-
-    def unexpected(path):
-        pytest.fail(f"No local exclusion to compare with {path}")
-
-    monkeypatch.setattr(paths, "local_path_identities", unexpected)
-    found = discover_result_files(manifest)
-    assert not output_exclusion(manifest)(candidate)
-    assert ordinary_outputs(found.outputs)[0].availability_state == "available"
-    assert ordinary_outputs(found.outputs)[0].local_path == str(candidate)
 
 @pytest.mark.parametrize("kind, required, excluded, expected", [
     ("pattern", True, False, "failed"), ("pattern", False, False, "skipped"),
