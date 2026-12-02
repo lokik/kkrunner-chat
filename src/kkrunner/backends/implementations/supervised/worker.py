@@ -12,7 +12,7 @@ import sys
 import tempfile
 from contextlib import ExitStack
 
-from kkrunner.backends.implementations.supervised.streams import SupervisorStreams, _CHUNK, reject_initial
+from kkrunner.backends.implementations.supervised.streams import SupervisorStreams, _CHUNK
 from kkrunner.backends.implementations.supervised.mailbox import publish_state
 from kkrunner.remote.handles import encode_handle
 from kkrunner.support.process_identity import ProcessIdentity
@@ -32,19 +32,33 @@ def _exception_message(exc):
     return message
 
 
-async def _run(spec, remote_id):
+async def _run(spec):
     streams = SupervisorStreams(spec["channels"])
     detached = spec["detached"]
     outcome = None
     file_error = None
     process = None
     receipt_id = spec["receipt_id"]
+    remote_id = socket_dir = None
     try:
         initial = await streams.attach_initial(
             socket.socket(fileno=spec["initial_follower_fd"]),
-            owner=not detached, output=spec["initial_output"], remote_id=remote_id,
+            owner=not detached, output=spec["initial_output"],
         )
-        await streams.start(spec["socket_path"])
+        identity = ProcessIdentity.read(os.getpid())
+        if identity is None:
+            raise RuntimeError("Unable to verify the started remote process identity")
+        socket_dir = tempfile.mkdtemp(prefix="kkrunner-follow-")
+        socket_path = os.path.join(socket_dir, "socket")
+        await streams.start(socket_path)
+        handle = encode_handle("kkrunner", {
+            "identity": identity.to_dict(), "receipt_id": receipt_id, "socket_path": socket_path,
+        })
+        # A recoverable identity must already have a listening control endpoint.
+        publish_state(receipt_id, status_reply(RunState.QUEUED), handle)
+        remote_id = handle
+        if initial is not None:
+            initial.pending_id = remote_id
         if streams.stop_requested.done():
             outcome = status_reply(RunState.CANCELLED, -signal.SIGTERM)
             return outcome["return_code"]
@@ -94,7 +108,10 @@ async def _run(spec, remote_id):
             )
         file_error = outcome.get("file_error", file_error)
     except Exception as exc:
-        if outcome is None:
+        if remote_id is None:
+            outcome = status_reply(RunState.FAILED, failure_phase=FailurePhase.SUBMISSION,
+                                   error=_exception_message(exc))
+        elif outcome is None:
             outcome = status_reply(
                 RunState.FAILED, process.returncode if process is not None else _LAUNCH_FAILURE_RETURN_CODE,
                 failure_phase=FailurePhase.LAUNCH if process is None else FailurePhase.EXECUTION,
@@ -108,24 +125,28 @@ async def _run(spec, remote_id):
         outcome = None
         raise
     finally:
-        try:
-            streams.sync()
-        except OSError as exc:
-            if file_error is None:
-                file_error = f"Failed to sync process output: {exc}"
         return_code = None if outcome is None else outcome["return_code"]
         try:
-            # An interrupted worker has no confirmed terminal outcome to publish.
-            if outcome is not None:
-                if file_error is not None:
-                    outcome["file_error"] = file_error
-                publish_state(receipt_id, outcome, remote_id)
+            if remote_id is not None:
+                try:
+                    streams.sync()
+                except OSError as exc:
+                    if file_error is None:
+                        file_error = f"Failed to sync process output: {exc}"
+                # Only a committed identity can have a durable native outcome.
+                if outcome is not None:
+                    if file_error is not None:
+                        outcome["file_error"] = file_error
+                    publish_state(receipt_id, outcome, remote_id)
         except OSError as exc:
-            # No durable terminal receipt exists. The client must preserve its
-            # active run and retry recovery, never commit FINISHED from a socket.
+            # Never claim terminal publication if its receipt was not committed.
             outcome = status_reply(RunState.UNKNOWN, error=f"Unable to persist terminal receipt: {exc}")
         finally:
-            await streams.finish(outcome)
+            try:
+                await streams.finish(outcome)
+            finally:
+                if socket_dir is not None:
+                    shutil.rmtree(socket_dir, ignore_errors=True)
     return return_code if return_code is not None else _LAUNCH_FAILURE_RETURN_CODE
 
 
@@ -133,35 +154,7 @@ def main():
     raw = os.environ.pop(_SPEC_ENV, None)
     if raw is None:
         raise RuntimeError(f"Missing {_SPEC_ENV}")
-    spec = json.loads(raw)
-    fd = spec["initial_follower_fd"]
-    socket_dir = None
-    try:
-        try:
-            identity = ProcessIdentity.read(os.getpid())
-            if identity is None:
-                raise RuntimeError("Unable to verify the started remote process identity")
-            socket_dir = tempfile.mkdtemp(prefix="kkrunner-follow-")
-            spec["socket_path"] = os.path.join(socket_dir, "socket")
-            remote_id = encode_handle("kkrunner", {
-                "identity": identity.to_dict(),
-                "receipt_id": spec["receipt_id"],
-                "socket_path": spec["socket_path"],
-            })
-            # Identity and initial state are committed before any producer starts.
-            publish_state(spec["receipt_id"], status_reply(RunState.QUEUED), remote_id)
-        except BaseException as exc:
-            # No producer could have started.
-            if isinstance(exc, Exception):
-                reject_initial(fd, dict(status_reply(RunState.FAILED, failure_phase=FailurePhase.SUBMISSION,
-                                                     error=str(exc)), remote_id=None))
-            else:
-                os.close(fd)
-            raise
-        return asyncio.run(_run(spec, remote_id))
-    finally:
-        if socket_dir is not None:
-            shutil.rmtree(socket_dir, ignore_errors=True)
+    return asyncio.run(_run(json.loads(raw)))
 
 
 if __name__ == '__main__':
