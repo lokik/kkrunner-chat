@@ -21,7 +21,8 @@ class LoopbackSshTransport(SshTarget):
         python = (sys.executable, "-I", "-S") if isolated else (sys.executable,)
         super().__init__("loopback", python_command=python, compression=compression, pool_size=0)
 
-    _command = staticmethod(loopback_command)
+    def _command(self, argv, cwd=None):
+        return loopback_command(argv, cwd)
 
 
 class LoopbackFileTransfer(LocalTarget):
