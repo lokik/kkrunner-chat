@@ -315,7 +315,7 @@ def test_disappeared_local_process_is_unknown(monkeypatch, tmp_path):
     execution = ExecutionMetadata(
         executor.target, WorkingDirectory(str(tmp_path)), handle, backend=executor.backend,
     )
-    monkeypatch.setattr(process_operations.mailbox, "read_state", lambda receipt_id: None)
+    monkeypatch.setattr(process_operations.mailbox, "read_receipt", lambda receipt_id: None)
 
     def absent(cls, pid):
         assert pid == identity.pid
