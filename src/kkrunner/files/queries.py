@@ -237,7 +237,7 @@ def discover_members(declarations, *, root=None, reject_file_aliases=False, dige
     A directory checks only that literal directory, without walking it.
     Patterns select regular files; exact files are never interpreted as globs.
     With a digest policy, also return evidence from the same observation,
-    using the same digest selection as query_files.
+    hashing all members or the members of selected (path, kind) requests.
     """
     import os
     from functools import cache
@@ -324,6 +324,8 @@ def discover_members(declarations, *, root=None, reject_file_aliases=False, dige
     members = [groups[key] for key in declarations]
     if digest is None:
         return members
+    if not isinstance(digest, bool):
+        digest = dict.fromkeys(path for request in digest for path, _ in groups[tuple(request)])
     return members, {path: file_observation(path, observe(path, follow=kind == "file")[1],
                                             digest=digest)
                      for path, kind in dict.fromkeys(member for group in members for member in group)}

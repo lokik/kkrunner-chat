@@ -10,14 +10,14 @@ import os
 import stat
 from dataclasses import replace
 from functools import cache, partial
-from pathlib import Path
+from kkrunner.files.paths import reference_projector
 
 from kkrunner.client.file_access import (
     download_result_files, plan_result_downloads,
 )
 from kkrunner.files import transport as file_transport
 from kkrunner.files.manifest import FileSyncPolicy
-from kkrunner.files.availability import materialize_inputs, observe_members, select_members
+from kkrunner.files.availability import materialize_inputs, observe_members
 from kkrunner.files.queries import ensure_directories, observe_file_contents
 from kkrunner.files.fingerprints import FileFingerprint
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
@@ -146,7 +146,7 @@ def _stage_regular_inputs(endpoint, manifest, plan, digests):
         digests.update((target, digest) for target, digest in received.items() if digest is not None)
 
 
-def _stage_inputs(endpoint, manifest, plan, input_targets, *, sync, digest_inputs=True, observed=None):
+def _stage_inputs(endpoint, manifest, plan, input_targets, *, sync, digest_inputs=True, observed=None, baselines=()):
     """Stage concrete paths and capture the resulting input identities."""
     outputs = manifest.outputs
     if not file_transport.requires_file_transfer(endpoint, shared_filesystem=manifest.shared_filesystem):
@@ -160,52 +160,23 @@ def _stage_inputs(endpoint, manifest, plan, input_targets, *, sync, digest_input
         selected = ((entry, versions.get(entry.local_path))
                     for entry in map(plan.__getitem__, input_targets))
     else:
-        # The named main input is also part of the immediate ExecutionOutcome.
-        # None marks a requested digest until staging or observation supplies it.
-        primary = None if digest_inputs else manifest.input
-        digests = dict.fromkeys(
-            target for target in input_targets if (entry := plan[target]).kind == "file" and (digest_inputs or (
-                primary is not None and (primary.local_path == entry.local_path or
-                    primary.kind in ("tree", "directory")
-                    and Path(entry.local_path).is_relative_to(primary.local_path))
-            ))
-        )
-        verify = manifest.input_sync == FileSyncPolicy.NEVER
-        if not verify:
-            remote_root = manifest.mapping.remote_root
+        if manifest.input_sync == FileSyncPolicy.NEVER:
+            digests = {path: item["digest"] for path, item in observed.items() if "digest" in item}
+        else:
+            # The named main input is also part of the immediate ExecutionOutcome.
+            primary = reference_projector(manifest, remote=False)(entry) if (entry := manifest.input) else None
+            digests = dict.fromkeys(target for target in input_targets if plan[target].kind == "file"
+                                    and (digest_inputs or primary is not None and primary.matches(plan[target].local_path)))
             directories = [target for target, entry in plan.items() if entry.kind == "directory"]
             if directories:
-                endpoint.call(Operation.standalone(ensure_directories), directories, root=remote_root)
+                endpoint.call(Operation.standalone(ensure_directories), directories, root=manifest.mapping.remote_root)
             _stage_regular_inputs(endpoint, manifest, plan, digests)
-
-        # Only NEVER leaves input identities to be observed after staging.
-        # Other policies already obtained every requested digest.
-        observation_paths = [target for target in input_targets if plan[target].kind == "file"] if verify else ()
-        if outputs.caches and manifest.output_sync != FileSyncPolicy.NEVER:
-            requests = dict.fromkeys((entry.remote_path, entry.kind) for entry in outputs.caches)
-            requests.update(((path, "file"), None) for path in observation_paths)
-            observations = observe_members(requests, target=endpoint, root=manifest.mapping.remote_root,
-                                           digest=digests if verify else {})
-            baselines = {}
-            for entry in outputs.caches:
-                members = requests[entry.remote_path, entry.kind]
-                baselines.update((path, observations[path]["fingerprint"]) for path, _ in members)
-                if verify and entry.kind == "tree":
-                    for _ in select_members(plan, entry, members, required=False, remote=True, by_target=True,
-                                            map_other=manifest.mapping.map_remote, availability="pending"):
-                        pass
-            outputs = replace(outputs, cache_baselines=tuple(baselines.items()))
-        elif observation_paths:
-            observations = file_transport.query_target_files(
-                endpoint, observation_paths, digest=True if len(digests) == len(observation_paths) else digests or False,
-            )
-        for path in observation_paths:
-            item = observations.get(path)
-            if item is not None and item["status"] == "ok" and stat.S_ISREG(item["fingerprint"].mode):
-                if "digest" in item:
-                    digests[path] = item["digest"]
-            else:
-                del plan[path]
+            if outputs.caches and manifest.output_sync != FileSyncPolicy.NEVER:
+                requests = dict.fromkeys((entry.remote_path, entry.kind) for entry in outputs.caches)
+                observations = observe_members(requests, target=endpoint, root=manifest.mapping.remote_root, digest=False)
+                baselines = tuple({path: observations[path]["fingerprint"] for members in requests.values()
+                                   for path, _ in members}.items())
+        outputs = replace(outputs, cache_baselines=baselines)
         selected = (
             (plan[target], FileVersion(fingerprint=None, digest=digest)
              if (digest := digests.get(target)) is not None else None)
@@ -251,13 +222,14 @@ def prepare_submission(record, *, spec, sync=True, digest_inputs=True):
     if not endpoint.is_local:
         endpoint.run(("mkdir", "-p", "--", directory.target))
 
-    plan, input_targets, observed = materialize_inputs(
+    plan, input_targets, observed, baselines = materialize_inputs(
         manifest, remote_target=None if endpoint.is_local else endpoint,
         separate=file_transport.requires_file_transfer(endpoint, shared_filesystem=manifest.shared_filesystem),
+        digest_inputs=digest_inputs,
     )
     captured = _stage_inputs(
         endpoint, manifest, plan, input_targets,
-        sync=sync, digest_inputs=digest_inputs, observed=observed,
+        sync=sync, digest_inputs=digest_inputs, observed=observed, baselines=baselines,
     )
     return spec.to_request(record, selected=plan), captured
 

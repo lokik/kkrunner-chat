@@ -16,7 +16,7 @@ from functools import cache, partial
 
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.support.durability import sync_directories
-from kkrunner.files.paths import discovered_paths, local_path_identities
+from kkrunner.files.paths import discovered_paths, local_path_identities, reference_projector
 from kkrunner.files.queries import checked_files, discover_members, expand_file_patterns
 from kkrunner.support.decorators import depends_on, portable
 
@@ -306,7 +306,7 @@ def observe_members(requests, *, target=None, root=None, reject_file_aliases=Fal
     return checked_files(evidence) if evidence is not None else None
 
 
-def materialize_inputs(manifest, *, remote_target=None, separate=False, observations=None):
+def materialize_inputs(manifest, *, remote_target=None, separate=False, observations=None, digest_inputs=True):
     """Freeze input and cache members once, after preprocessing.
 
     The ordered mapping is keyed by execution pathname. Requiredness
@@ -338,14 +338,30 @@ def materialize_inputs(manifest, *, remote_target=None, separate=False, observat
                                  entry.kind == "tree" and policy != FileSyncPolicy.NEVER))
         evidence = observe_members(local, root=local_root, reject_file_aliases=not is_local,
                                    digest=None if separate else False)
-    # With no input transfer, cache-only trees can be selected at baseline capture.
-    remote = dict.fromkeys((entry.remote_path, entry.kind) for role, entries in declarations.items() for entry in entries
-                           if separate and entry.kind == "tree" and (
-                               role == "input" or policy != FileSyncPolicy.NEVER
-                               or manifest.output_sync == FileSyncPolicy.NEVER))
-    observe_members(remote, target=remote_target, root=remote_root)
-
     map_other = None if is_local else cache(partial(manifest.mapping.map_local, resolve=False))
+    remote = dict.fromkeys((entry.remote_path, entry.kind) for entries in declarations.values()
+                           for entry in entries if separate and entry.kind == "tree")
+    verify = separate and policy == FileSyncPolicy.NEVER
+    baselines = ()
+    if verify:
+        primary = reference_projector(manifest, remote=False)(entry) if (entry := manifest.input) else None
+        digest = []
+        for entry in manifest.inputs:
+            requests = (((os.fspath(map_other(path)), kind, path) for path, kind in local[local_request(entry)])
+                        if entry.kind == "pattern" else ((entry.remote_path, entry.kind, entry.local_path),))
+            for path, kind, source in requests:
+                remote[path, kind] = None
+                if digest_inputs or primary is not None and primary.matches(source):
+                    digest.append((path, kind))
+        cache_requests = tuple((entry.remote_path, entry.kind) for entry in declarations["cache"]
+                               if manifest.output_sync != FileSyncPolicy.NEVER)
+        remote.update(dict.fromkeys(cache_requests))
+        evidence = observe_members(remote, target=remote_target, root=remote_root,
+                                   digest=digest if manifest.inputs or cache_requests else None) or {}
+        baselines = tuple({path: evidence[path]["fingerprint"] for key in cache_requests
+                           for path, _ in remote[key]}.items())
+    else:
+        observe_members(remote, target=remote_target, root=remote_root)
 
     plan, input_targets = {}, ()
     for role, entries in declarations.items():
@@ -353,7 +369,7 @@ def materialize_inputs(manifest, *, remote_target=None, separate=False, observat
             syntax = entry.kind
             required = role == "input" and not entry.optional
             local_members = local.get(local_request(entry), ())
-            remote_members = remote.get((entry.remote_path, syntax), ())
+            remote_members = remote.get((entry.remote_path, syntax), ()) if syntax == "tree" else ()
             if syntax in ("file", "directory"):
                 if separate:
                     local_members = ((entry.local_path, syntax),)
@@ -379,7 +395,12 @@ def materialize_inputs(manifest, *, remote_target=None, separate=False, observat
                     pass
         if role == "input":
             input_targets = tuple(plan)
-    return plan, input_targets, evidence
+    if verify:
+        for target in input_targets:
+            if plan[target].kind == "file" and (target not in evidence or
+                    not stat.S_ISREG(evidence[target]["fingerprint"].mode)):
+                del plan[target]
+    return plan, input_targets, evidence, baselines
 
 
 def result_discovery_plan(outputs, *, remote=False):
@@ -464,7 +485,7 @@ def _local_members(files, *, require_outputs, digest=None):
     observed = observe_members(requests, digest=digest)
     inputs = files.input_members
     if files.input_declarations is not None:
-        selected, _, _ = materialize_inputs(files, observations=requests)
+        selected, _, _, _ = materialize_inputs(files, observations=requests)
         inputs = tuple(selected.values())
     outputs = materialize_results(files,
         ((role, entry, requests[request]) for role, entry, request in declarations),
