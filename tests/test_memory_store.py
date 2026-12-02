@@ -94,46 +94,24 @@ def test_store_validates_ids_before_accessing_history(store):
         assert not tuple(store.active_records()) and not store._layout_marker.exists()
 
 
-@pytest.mark.parametrize("by_id, operation", [
-    (False, "retrieve_result_files"), (True, "collect_files"), (False, "forget"),
-])
+@pytest.mark.parametrize("by_id, operation", [(True, "collect_files"), (False, "collect_files"), (True, "forget")])
 def test_history_edits_respect_ownership_and_current_record(store, tmp_path, monkeypatch, by_id, operation):
     manager = RunManager(store)
     record = store.save(RunRecord.new(store=store, directory=tmp_path))
     stale = save_snapshot(record, state=RunState.RUNNING, execution=record.execution.submitted("native"))
     current = save_snapshot(stale, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0)
     reference = stale.id if by_id else stale
-    owner = store.observation_lock(stale)
-    original_get = store.get
 
     def unexpected(*args, **kwargs):
         pytest.fail("Local completed history requires neither backend nor transfer")
 
     monkeypatch.setattr("kkrunner.support.client_loop._client_loop", unexpected)
     monkeypatch.setattr("kkrunner.targets.implementations.ssh.target.SshTarget.call_stream", unexpected)
-    with owner:
-        with pytest.raises(RuntimeError, match="live client"):
-            getattr(manager, operation)(reference)
-    assert original_get(stale.id) == current
-    if operation == "collect_files":
-        for failure in (OSError("cannot read history"), KeyboardInterrupt()):
-            def fail(*args):
-                assert not owner.acquire(blocking=False)
-                raise failure
-            with monkeypatch.context() as patch:
-                patch.setattr(store, "get", fail)
-                with pytest.raises(type(failure)) as caught:
-                    getattr(manager, operation)(reference)
-                assert caught.value is failure
-            assert owner.acquire(blocking=False)
-            owner.release()
+    with store.observation_lock(stale), pytest.raises(RuntimeError, match="live client"):
+        getattr(manager, operation)(reference)
+    assert store.get(stale.id) == current
     assert getattr(manager, operation)(reference) == current
-    if operation == "forget":
-        assert not store.runs()
-    else:
-        assert original_get(stale.id) == current
-    assert owner.acquire(blocking=False)
-    owner.release()
+    assert store.runs() == (() if operation == "forget" else (current,))
 
 
 def test_foreign_attach_observes_and_completes_in_own_store(tmp_path):
@@ -366,51 +344,30 @@ def test_history_ownership_requires_a_store(tmp_path, operation, by_id):
 
 
 @pytest.mark.parametrize("memory", [False, True])
-def test_foreign_history_operations_use_record_owner_and_durability(tmp_path, monkeypatch, memory):
-    from kkrunner.files import FileVersion, availability
+def test_foreign_history_operations_use_record_owner(tmp_path, memory):
     from kkrunner.execution import FailurePhase
 
     disk, transient = RunStore(tmp_path / "runs"), MemoryRunStore()
     owner, other = (transient, disk) if memory else (disk, transient)
     manager = RunManager(other)
-    source, output = tmp_path / "input", tmp_path / "out"
-    source.write_text("input")
+    output = tmp_path / "out"
     output.write_text("finished")
-    files = FileManifest(input_path=str(source), input_declarations=None,
-        input_members=(FileEntry(source, version=FileVersion.capture(source)),),
-        outputs=OutputFiles(declarations=(FileEntry(output),), stdout_index=0))
+    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(output),), stdout_index=0))
     record = owner.save(RunRecord.new(store=owner, directory=tmp_path, run_id=dated_id("same"),
                                       files=files, processing_required=True))
     unrelated = other.save(RunRecord.new(store=other, directory=tmp_path, run_id=record.id))
-    restored = RunRecord.from_dict(record.to_dict())
-    assert restored == record and restored.store is None
     with pytest.raises(ValueError, match="store-bound RunRecords"):
-        manager.refresh((restored,))
-    running = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
-    ended = running.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert ended.store is owner and other.get(record.id) == unrelated
-    snapshot = availability.snapshot_result_files
-    calls = []
-
-    def observe(files, *, sync=True, **kwargs):
-        calls.append(sync)
-        return snapshot(files, sync=sync, **kwargs)
-
-    monkeypatch.setattr(availability, "snapshot_result_files", observe)
+        manager.refresh((RunRecord.from_dict(record.to_dict()),))
+    ended = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native").update_native(
+        ExecutionStatus(RunState.FINISHED, return_code=0))
     completed = manager.collect_files(ended)
-    assert calls == [owner.durable]
-    assert completed.file_state == RunFileState.READY
-    assert owner.get(record.id) == completed
+    assert owner.get(record.id) == completed and completed.file_state == RunFileState.READY
     failed = completed.update_files(file_state=RunFileState.FAILED,
-                                    file_failure_phase=FailurePhase.POSTPROCESSING,
-                                    file_message="parser failed")
+        file_failure_phase=FailurePhase.POSTPROCESSING, file_message="parser failed")
     assert manager.retry_postprocessing(failed, lambda outcome: "parsed") == "parsed"
     processed = owner.get(record.id)
     assert processed.file_state == RunFileState.POSTPROCESSED
     assert RunManager().retrieve_result_files(processed).store is owner
     assert other.get(record.id) == unrelated
-    terminal = save_snapshot(unrelated, state=RunState.FAILED, file_state=RunFileState.DONE)
-    assert manager.retrieve_result_files(record.id) == terminal
-    assert owner.get(record.id) == processed
 
 

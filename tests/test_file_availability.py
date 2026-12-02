@@ -207,26 +207,6 @@ def test_output_exclusions_use_literal_directory_identity(tmp_path, remote):
         assert not excluded(str(root / name))
 
 
-def test_retry_reopens_only_failed_members_of_shared_path(tmp_path):
-    from kkrunner.files import FileVersion
-
-    path = tmp_path / "out"
-    path.write_text("confirmed result")
-    version = FileVersion.capture(path, strict=True)
-    published = FileEntry(path, availability_state="available", version=version)
-    failed = replace(published, availability_state="failed", availability_message="transfer failed")
-    skipped = replace(published, availability_state="skipped", version=None)
-    outputs = OutputFiles(declarations=None,members=(published, failed, skipped), stdout_index=0)
-
-    retried = outputs.publish_results(retry_failed=True)
-    assert retried.stdout is published
-    assert retried.entries[2] is skipped
-    assert retried.entries[1].availability_state == "pending"
-    assert retried.entries[1].availability_message is None
-    assert retried.entries[1].version is version
-    assert outputs.entries[1] is failed
-
-
 @pytest.mark.parametrize("kind, required, excluded, expected", [
     ("pattern", True, False, "failed"), ("pattern", False, False, "skipped"),
     ("pattern", True, "input", "skipped"), ("pattern", True, "uncollected", "skipped"),

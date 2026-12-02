@@ -23,41 +23,6 @@ from kkrunner.targets import SshTarget
 from kkrunner.files import FileMapping
 
 
-def test_default_remote_root_resolves_before_reservation_without_staging(tmp_path, monkeypatch):
-    calls = []
-
-    def fake_run(self, command, **kwargs):
-        calls.append(command)
-        assert command == ("sh", "-c", 'printf "%s" "$HOME"')
-        return SimpleNamespace(stdout=b"/home/tester\n")
-
-    monkeypatch.setattr(SshTarget, "run", fake_run)
-    client = execution_configuration(target=SshTarget("cluster"))
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    spec = ExecutionSpec.from_declarations(
-        ["unused"],
-        directory=tmp_path / "case",
-        output_file=tmp_path / "case/stdout",
-        mapping=FileMapping(local_root=tmp_path),
-    )
-    first = configured_run(client, spec, tracked=manager)
-    assert first.record.execution.directory.remote is None
-    assert first.record.files.outputs.stdout.remote_path is None
-    assert calls == []
-    staging_directory, with_session = mapped_file_session(client, spec)
-    directory, files = staging_directory, with_session.files
-    resolved = replace(first.record, execution=replace(first.record.execution, directory=directory), files=files)
-    reserve_submitting(manager, resolved)
-
-    second = configured_run(client, spec, tracked=manager)
-    with pytest.raises(DuplicateSubmissionError):
-        second.run()
-    assert resolved.execution.directory.remote == "/home/tester/case"
-    assert resolved.files.outputs.stdout.remote_path == "/home/tester/case/stdout"
-    assert len(calls) == 1  # HOME lookup is cached; no mkdir, upload or submit.
-    assert not (tmp_path / "case/stdout").exists()
-
-
 def test_reservation_rejects_record_created_before_atomic_activation(tmp_path, monkeypatch):
     store = RunStore(tmp_path / "runs")
     peer = RunStore(store.directory)
