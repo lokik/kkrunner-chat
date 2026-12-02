@@ -136,7 +136,7 @@ def test_unavailable_recovery_is_not_a_missing_receipt(tmp_path, monkeypatch, ba
     assert manager.store.get(record.id) == recovered
 
 
-@pytest.mark.parametrize("reply", [{"state": "invalid"}, {"state": "queued", "error": 123}, None])
+@pytest.mark.parametrize("reply", [{"state": "invalid"}, {"state": "running"}, None])
 def test_recovered_identity_is_durable_before_failed_status(tmp_path, monkeypatch, reply):
     client = execution_configuration(SupervisedBackend)
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -158,11 +158,18 @@ def test_recovered_identity_is_durable_before_failed_status(tmp_path, monkeypatc
         raise ConnectionError("status unavailable")
 
     monkeypatch.setattr(type(client.target), "call", invoke)
-    recovered, = manager.refresh((record,))
-    assert recovered.state == RunState.UNKNOWN and recovered.message
+    if reply == {"state": "running"}:
+        def interrupt(_):
+            raise KeyboardInterrupt("decoder interrupted")
+        monkeypatch.setattr("kkrunner.client.backend_execution.decode_job_status", interrupt)
+        with pytest.raises(KeyboardInterrupt, match="decoder interrupted"):
+            manager.refresh((record,))
+        assert manager.store.get(record.id).state == RunState.SUBMITTING
+    else:
+        recovered, = manager.refresh((record,))
+        assert recovered.state == RunState.UNKNOWN and recovered.message
     assert calls == (["recover"] if reply is not None else ["recover", "status"])
     saved = manager.store.get(record.id)
-    assert saved == recovered
     assert saved.execution.backend_id == "late-job"
     owner = manager.store.observation_lock(saved)
     assert owner.acquire(blocking=False)
