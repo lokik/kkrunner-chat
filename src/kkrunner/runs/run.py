@@ -607,10 +607,9 @@ class Run:
                 if interrupted is not None and not isinstance(error, (SubmissionNotStarted, ObservationUnavailable)):
                     raise interrupted from error
                 raise error
-            identity, status = confirm_submission(*facts)
         else:
-            identity, status = confirm_submission(execution.target.call(operation, request))
-        return identity, status, interrupted
+            facts = execution.target.call(operation, request), None
+        return (*confirm_submission(*facts), interrupted)
 
     def _close_call(self):
         """Close an owned invocation, preserving native error and caller interruption."""
