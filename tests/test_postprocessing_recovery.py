@@ -26,22 +26,6 @@ from kkrunner.runs import FailurePhase
 from kkrunner import ExecutionSpec
 from kkrunner.runs.manager import RunManager
 
-@pytest.mark.parametrize("required, state, file_state, message", [
-    (False, RunState.FINISHED, RunFileState.DONE, "declared processor"),
-    (True, RunState.FINISHED, RunFileState.DONE, "Only ready, failed or interrupted postprocessing"),
-    (True, RunState.CANCELLED, RunFileState.FAILED, "Cancelled calculations"),
-])
-def test_processing_retry_rejects_ineligible_history(tmp_path, required, state, file_state, message):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(RunRecord.new(directory=tmp_path, processing_required=required))
-    record = save_snapshot(record, state=state, file_state=file_state,
-        files=capture_output_fixture(record.files),
-        file_failure_phase=FailurePhase.POSTPROCESSING if file_state == RunFileState.FAILED else None)
-    with pytest.raises(ValueError, match=message):
-        manager.retry_postprocessing(record, lambda _: pytest.fail("Ineligible processor"))
-    assert manager.store.get(record.id) == record
-
-
 @pytest.mark.parametrize("role, route, when", [
     ("input", "retry", "before"), ("input", "attached", "during"), ("input", "retry", "during"),
     ("file", "live", "during"), ("file", "retry", "before"),
