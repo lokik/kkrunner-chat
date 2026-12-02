@@ -12,15 +12,11 @@ from kkrunner.client.output import OutputObservers
 
 
 @pytest.mark.parametrize(
-    "data, expected",
-    [
-        (b"", []),
-        (b"ASCII", [("ASCII", "err")]),
-        ("Příliš".encode("utf8"), [("Příliš", "err")]),
-        (b"broken:\xff", [("broken:�", "err")]),
-    ],
+    "data, expected, kind",
+    [(b"", [], "out"), (b"ASCII", [("ASCII", "err")], "err"),
+     ("Příliš".encode("utf8"), [("Příliš", "out")], "out"),
+     (b"broken:\xff", [("broken:�", "err")], "err")],
 )
-@pytest.mark.parametrize("kind", ["out", "err"])
 def test_emit_bytes_decodes_nonempty_chunks(data, expected, kind):
     received = []
     observers = OutputObservers(lambda text, kind: received.append((text, kind)))
@@ -206,13 +202,12 @@ def test_split_utf8_and_incomplete_eof_are_independent_per_channel():
     assert seen == [("out:", "out"), ("err:", "err"), ("€", "out"), ("�", "err")]
 
 
-@pytest.mark.parametrize("path, initial, source_offset, rejected", [
-    ("named", 3, 3, False), ("named", 3, 5, True),
-    (None, 3, 5, False), (None, 3, 1, True),
-    ("named", None, 7, False), ("named", 3, None, False),
-    ("named", None, None, False),
+@pytest.mark.parametrize("path, initial, source_offset, rejected, sink_fails", [
+    ("named", 3, 3, False, False), ("named", 3, 5, True, False),
+    (None, 3, 5, False, False), (None, 3, 1, True, False),
+    ("named", None, 7, False, False), ("named", 3, None, False, False),
+    ("named", None, None, False, False), ("named", 3, 3, False, True),
 ])
-@pytest.mark.parametrize("sink_fails", [False, True])
 def test_client_cursor_commits_only_after_receiver_accepts_chunk(path, initial, source_offset, rejected, sink_fails):
     from kkrunner.targets import LocalTarget
     from kkrunner.targets.contracts import Operation

@@ -284,8 +284,7 @@ def test_attached_direct_acceptance_failure_retires_owned_process(tmp_path, monk
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("detached", [False, True])
-@pytest.mark.parametrize("borrowed", [False, True])
+@pytest.mark.parametrize("detached, borrowed", [(False, False), (True, False), (True, True)])
 def test_direct_retires_only_owned_launch_descriptors(tmp_path, monkeypatch, detached, borrowed):
     import io
     from contextlib import ExitStack

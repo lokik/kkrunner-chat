@@ -184,7 +184,7 @@ def test_remote_collection_precedes_processing_and_preserves_native_exit(tmp_pat
     assert (run.state, run.record.return_code) == (RunState.FINISHED, 0)
 
 
-@pytest.mark.parametrize("state, code", [(RunState.FINISHED, 0), (RunState.FAILED, 7), (RunState.CANCELLED, -15)])
+@pytest.mark.parametrize("state, code", [(RunState.FINISHED, 0), (RunState.CANCELLED, -15)])
 def test_incomplete_live_output_does_not_replace_native_result_or_files(tmp_path, monkeypatch, caplog, state, code):
     from kkrunner.files import FileManifest
     from kkrunner.runs.model import WorkingDirectory

@@ -60,29 +60,22 @@ async def observe_command(process, on_output):
     return await CommandTarget().follow(None, None, on_output)
 
 
-def test_framed_transport_delivers_distinct_channels_without_diagnostic_leak():
+def test_framed_transport_preserves_output_and_receipt_despite_helper_failure():
     async def check():
         process = _FinishedCommand(
             STREAM_MAGIC + _PROTOCOL.encode("out", b"stdout\n")
             + _PROTOCOL.encode("err", b"stderr\n")
             + _PROTOCOL.encode("terminal", {"state": "finished", "return_code": 0}),
-            b"Warning: transport diagnostic\n",
+            b"Warning: transport diagnostic\n", returncode=2,
         )
+        from types import SimpleNamespace
+        closed = []
+        process.stdin = SimpleNamespace(is_closing=lambda: bool(closed), close=lambda: closed.append(True))
         chunks = []
         terminal = await observe_command(process, lambda chunk, kind, offset: chunks.append((kind, chunk)))
         assert chunks == [("out", b"stdout\n"), ("err", b"stderr\n")]
         assert terminal == decode_reply({"state": "finished", "return_code": 0})
-    asyncio.run(check())
-
-
-def test_framed_transport_preserves_terminal_receipt_when_helper_exits_nonzero():
-    async def check():
-        process = _FinishedCommand(
-            STREAM_MAGIC + _PROTOCOL.encode("terminal", {"state": "finished", "return_code": 0}),
-            b"remote helper traceback\n", returncode=2,
-        )
-        terminal = await observe_command(process, lambda *_: None)
-        assert terminal == decode_reply({"state": "finished", "return_code": 0})
+        assert closed == [True]
     asyncio.run(check())
 
 
@@ -487,23 +480,6 @@ def test_framed_cleanup_reaps_process_without_repeating_eof_grace(
             + ["kill", "reaped"]
         )
         assert len(timeouts) == (0 if already_closed else 1)
-
-    asyncio.run(check())
-
-
-def test_completed_uncontrolled_framed_call_closes_stdin():
-    async def check():
-        from types import SimpleNamespace
-
-        process = _FinishedCommand(
-            STREAM_MAGIC + _PROTOCOL.encode("terminal", {"state": "finished"}),
-        )
-        closed = []
-        process.stdin = SimpleNamespace(
-            is_closing=lambda: bool(closed), close=lambda: closed.append(True),
-        )
-        assert await observe_command(process, lambda *_: None) == decode_reply({"state": "finished"})
-        assert closed == [True]
 
     asyncio.run(check())
 

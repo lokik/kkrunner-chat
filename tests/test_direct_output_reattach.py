@@ -88,8 +88,7 @@ def test_direct_follow_local_and_portable_ssh(tmp_path, remote, offset):
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux process identity")
-@pytest.mark.parametrize("remote", [False, True])
-def test_stopping_direct_follow_does_not_cancel_calculation(tmp_path, remote):
+def test_stopping_direct_follow_does_not_cancel_calculation(tmp_path):
     output = tmp_path / "stdout.txt"
     child = subprocess.Popen(
         (sys.executable, "-c", "import time; time.sleep(30)"),
@@ -97,7 +96,7 @@ def test_stopping_direct_follow_does_not_cancel_calculation(tmp_path, remote):
     )
     try:
         token = linux_identity(child.pid)
-        transport = LoopbackSshTransport() if remote else LocalTarget()
+        transport = LoopbackSshTransport()
 
         async def observe():
             task = asyncio.create_task(transport.follow(

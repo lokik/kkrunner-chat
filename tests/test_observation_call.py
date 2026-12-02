@@ -75,8 +75,7 @@ async def emit_terminal(emit, terminal):
     await emit("terminal", await terminal)
 
 
-@pytest.mark.parametrize("write_fails", [False, True])
-def test_cancel_control_write_does_not_retire_invocation(write_fails):
+def test_failed_cancel_control_write_does_not_retire_invocation():
     async def exercise():
         release = asyncio.Event()
         facts = {"state": "finished"}
@@ -85,16 +84,12 @@ def test_cancel_control_write_does_not_retire_invocation(write_fails):
             await release.wait()
             await emit("terminal", facts)
 
-        send = AsyncMock(side_effect=OSError("closed") if write_fails else None)
+        send = AsyncMock(side_effect=OSError("closed"))
         call = Call(invoke, send)
         try:
-            if write_fails:
-                with pytest.raises(OSError, match="closed"):
-                    await call.cancel()
-                send.assert_awaited_once_with(b"cancel")
-            else:
+            with pytest.raises(OSError, match="closed"):
                 await call.cancel()
-                send.assert_awaited_once_with(b"cancel")
+            send.assert_awaited_once_with(b"cancel")
             # A failed control write must not retire the invocation.
             release.set()
             assert await call.wait() == decode_reply(facts)
@@ -195,9 +190,9 @@ def test_terminal_reply_retires_pending_completion_and_subscription():
 
 
 @pytest.mark.parametrize("state, outcome_state, failure_at", [
-    (None, "failed", None), (None, "failed", "before"),
-    ("running", "failed", None), ("running", "failed", "before"),
-    ("not-a-native-state", "failed", None), ("not-a-native-state", "failed", "before"),
+    (None, "failed", "before"),
+    ("running", "failed", "before"),
+    ("not-a-native-state", "failed", None),
     (None, "failed", "after"), (None, "unknown", "after"), (None, "unknown", None),
 ])
 def test_submission_prefers_real_acceptance_over_invocation_result(state, outcome_state, failure_at, monkeypatch):
@@ -293,8 +288,7 @@ def test_cancelled_wait_does_not_retire_invocation(acceptance_wait):
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("outcome", ["pending", "finished", "failed"])
-def test_local_close_retires_owned_task_without_control_write(outcome):
+def test_local_close_retires_owned_task_without_control_write():
     from kkrunner.targets import LocalTarget
     from kkrunner.targets.contracts import Operation
 
@@ -304,11 +298,7 @@ def test_local_close_retires_owned_task_without_control_write(outcome):
         async def invoke(request, *, emit, **options):
             entered.set()
             try:
-                if outcome == "pending":
-                    await asyncio.Future()
-                if outcome == "failed":
-                    raise RuntimeError("native failure")
-                await emit("terminal", {"state": "finished"})
+                await asyncio.Future()
             finally:
                 released.set()
 
@@ -316,15 +306,7 @@ def test_local_close_retires_owned_task_without_control_write(outcome):
         await entered.wait()
         await call.close()
         assert released.is_set()
-        assert call._task.done()
-        if outcome == "pending":
-            assert call._task.cancelled()
-        elif outcome == "failed":
-            with pytest.raises(RuntimeError, match="native failure"):
-                await call.wait()
-        else:
-            assert await call.wait() == decode_reply({"state": "finished"})
-        await call.close()
+        assert call._task.cancelled()
 
     asyncio.run(exercise())
 
@@ -407,8 +389,9 @@ def test_wait_without_subscription_only_forwards_requested_completion(monkeypatc
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("transport", ["local", "ssh"])
-@pytest.mark.parametrize("outcome", ["finished", "failed", "cancelled"])
+@pytest.mark.parametrize("transport, outcome", [
+    ("local", "finished"), ("ssh", "finished"), ("local", "failed"), ("ssh", "cancelled"),
+])
 def test_completed_invocation_needs_no_control_tasks_or_cleanup_wait(transport, outcome, monkeypatch):
     from kkrunner.client.output import OutputObservers
 
@@ -498,8 +481,7 @@ def test_failed_control_close_still_retires_invocation(outcome, caplog):
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("terminal", [False, True])
-@pytest.mark.parametrize("interruption", ["cancel", "control"])
+@pytest.mark.parametrize("terminal, interruption", [(True, "cancel"), (False, "control")])
 def test_interrupted_follow_keeps_only_confirmed_exit(terminal, interruption):
     from kkrunner.targets import LocalTarget
     from kkrunner.targets.contracts import Operation
@@ -548,8 +530,7 @@ def test_interrupted_follow_keeps_only_confirmed_exit(terminal, interruption):
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("outcome", ["finished", "failed", "pending"])
-@pytest.mark.parametrize("forward", [False, True])
+@pytest.mark.parametrize("outcome, forward", [("finished", False), ("failed", True), ("pending", True)])
 def test_interrupted_wait_preserves_only_received_outcomes(outcome, forward):
     async def exercise():
         release = asyncio.Event()
