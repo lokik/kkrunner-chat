@@ -315,6 +315,23 @@ def test_duplicate_identity_is_corrupt_and_only_explicit_tolerant_listing_skips_
     assert store.runs(active=active, newest=newest, on_error=errors.append) == (good,)
     assert len(errors) == 1
     assert (historical.read_bytes(), stranded.read_bytes()) == original
+    stranded.unlink()
+    assert store.get(finished.id) == finished
+    backup = store.directory / "backup"
+    backup.mkdir()
+    (backup / historical.name).write_bytes(historical.read_bytes())
+    (store.directory / "unrelated-file.txt").write_text("not a shard")
+    assert {item.id for item in store.runs()} == {good.id, finished.id}
+    wrong_day = store.directory / "2026-10-19"
+    if wrong_day == historical.parent:
+        wrong_day = store.directory / "2026-10-20"
+    wrong_day.mkdir(exist_ok=True)
+    misplaced = wrong_day / historical.name
+    misplaced.write_bytes(historical.read_bytes())
+    assert store.get(finished.id) == finished
+    with pytest.raises(CorruptRunRecord, match="identity does not match") as error:
+        store.runs()
+    assert error.value.path == misplaced
 
 
 @pytest.mark.parametrize("component, state", [

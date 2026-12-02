@@ -74,33 +74,6 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     assert loaded.execution.target == target
 
 
-def test_direct_lookup_ignores_misplaced_history_but_listing_rejects_it(tmp_path):
-    store = RunStore(tmp_path / "runs")
-    created = "2026-10-18T12:34:56+00:00"
-    record = store.save(RunRecord(
-        id="20261018-run", state=RunState.FINISHED, file_state=RunFileState.DONE,
-        created_at=created, updated_at=created, finished_at=created, return_code=0,
-        execution=ExecutionMetadata(LocalTarget(), WorkingDirectory(str(tmp_path))),
-        files=FileManifest(),
-    ))
-    duplicate = replace(record, updated_at="2026-10-18T13:34:56+00:00")
-    with pytest.raises(ValueError, match="already exists"):
-        store.save(duplicate)
-    (store.directory / "unrelated-file.txt").write_text("not a shard")
-    backup = store.directory / "backup"
-    backup.mkdir()
-    (backup / f"{record.id}.json").write_text(json.dumps(duplicate.to_dict()))
-    assert store.runs() == (record,)
-    directory = store.directory / "2026-10-19"
-    directory.mkdir()
-    path = directory / f"{record.id}.json"
-    path.write_text(json.dumps(record.to_dict()))
-    assert store.get(record.id) == record
-    with pytest.raises(CorruptRunRecord, match="identity does not match") as error:
-        store.runs()
-    assert error.value.path == path
-
-
 def test_failed_declarations_round_trip_as_diagnostics(tmp_path):
     declaration = FileEntry(tmp_path / "*.out", kind="pattern",
                             availability_state="failed", availability_message="not created")
@@ -129,16 +102,6 @@ def test_new_record_date_and_explicit_id_validation(tmp_path, monkeypatch):
             RunRecord.new(directory=tmp_path, run_id=invalid)
 
 
-def test_empty_output_membership_round_trips_independently_of_publication():
-    from dataclasses import asdict
-
-    declared = FileManifest(outputs=OutputFiles(declarations=()))
-    frozen = declared.with_outputs(selected_outputs(declared.outputs))
-    captured = replace(frozen, outputs=replace(frozen.outputs, captured_at="captured"))
-    for files in (declared, frozen, captured):
-        assert FileManifest.from_dict(json.loads(json.dumps(asdict(files)))) == files
-
-
 @pytest.mark.parametrize("field, name", [
     ("local_path", "relative"), ("local_path", "/local/../input"),
     ("remote_path", "~/input"), ("remote_path", "/remote/../input"),
@@ -161,44 +124,42 @@ def test_file_decoder_rejects_invalid_names_and_roles(field, name):
         FileManifest.from_dict(data)
 
 
-def test_unmaterialized_output_cannot_be_captured_on_decode():
+@pytest.mark.parametrize("role, error", [
+    ("captured_at", "Final capture requires materialized outputs"),
+    ("members", "concrete"), ("caches", "concrete"), ("input_members", "require literal"),
+])
+def test_decoder_rejects_inconsistent_membership(tmp_path, role, error):
     from dataclasses import asdict
 
     data = asdict(FileManifest())
-    data["outputs"]["captured_at"] = "captured"
-    with pytest.raises(ValueError, match="Final capture requires materialized outputs"):
+    entry = asdict(FileEntry(tmp_path / "*.cache", kind="pattern"))
+    if role == "captured_at":
+        data["outputs"][role] = "captured"
+    elif role == "input_members":
+        data["input_declarations"] = None
+        data[role] = [entry]
+    else:
+        data["outputs"]["declarations"] = None
+        data["outputs"][role] = [entry]
+    with pytest.raises(ValueError, match=error):
         FileManifest.from_dict(data)
 
 
-@pytest.mark.parametrize("role", ["members", "caches"])
-def test_materialized_output_rejects_unexpanded_member_on_decode(tmp_path, role):
-    from dataclasses import asdict
-
-    data = asdict(FileManifest())
-    data["outputs"]["declarations"] = None
-    data["outputs"][role] = [asdict(FileEntry(tmp_path / "*.cache", kind="pattern"))]
-    with pytest.raises(ValueError, match="concrete"):
-        FileManifest.from_dict(data)
-
-
-def test_materialized_input_rejects_unexpanded_member_on_decode():
-    from dataclasses import asdict
-
-    data = asdict(FileManifest(input_declarations=None))
-    data["input_members"] = [asdict(FileEntry("/local/*.dat", kind="pattern"))]
-    with pytest.raises(ValueError, match="require literal"):
-        FileManifest.from_dict(data)
-
-
-def test_output_and_cache_membership_round_trip_together(tmp_path):
+@pytest.mark.parametrize("empty", [False, True])
+def test_output_and_cache_membership_round_trip_together(tmp_path, empty):
     from dataclasses import asdict
 
     output = FileEntry(tmp_path / "result")
     cache = FileEntry(tmp_path / "cache", "/remote/cache")
     baselines = ((cache.remote_path, FileFingerprint(1, 2, 3, 4, 5, 6)),)
     stream = FileEntry(tmp_path / "combined.log", "/remote/combined.log")
-    declared = FileManifest(outputs=named_outputs((output,), (cache,), stdout=stream, stderr=stream,
-                                                     cache_baselines=baselines))
+    declared = FileManifest(outputs=OutputFiles(declarations=())) if empty else FileManifest(
+        outputs=named_outputs((output,), (cache,), stdout=stream, stderr=stream, cache_baselines=baselines))
+    if empty:
+        frozen = declared.with_outputs(selected_outputs(declared.outputs))
+        for files in (declared, frozen, replace(frozen, outputs=replace(frozen.outputs, captured_at="captured"))):
+            assert FileManifest.from_dict(json.loads(json.dumps(asdict(files)))) == files
+        return
     data = asdict(declared)
     assert "stdout" not in data and "stderr" not in data
     assert "stdout" not in data["outputs"] and "stderr" not in data["outputs"]

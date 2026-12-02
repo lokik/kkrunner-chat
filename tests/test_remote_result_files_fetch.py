@@ -763,10 +763,24 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
     assert not tuple(local.iterdir())
 
 
-@pytest.mark.parametrize("failure", ["mapping", "transport"])
+@pytest.mark.parametrize("failure", ["mapping", "transport", "escape"])
 def test_historical_restore_records_common_failure_for_every_member(tmp_path, monkeypatch, failure):
     local, remote = _roots(tmp_path)
     entries = tuple(FileEntry(local / name, remote / name) for name in ("first", "second"))
+    if failure == "escape":
+        from kkrunner.runs.files import retrieve_result_files
+        entries = (entries[0], replace(entries[1], remote_path=str(tmp_path / "outside" / "second")))
+        record = RunRecord.new(directory=local, remote_directory=remote, target=SshTarget("loopback"),
+            files=FileManifest(outputs=OutputFiles(declarations=entries), mapping=FileMapping(local, remote)))
+        record = replace(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
+                         execution=record.execution.submitted("historical"))
+        def unexpected(*args, **kwargs):
+            pytest.fail("All paths must be validated before reservation or transfer")
+        monkeypatch.setattr(file_transport, "get_files", unexpected)
+        with pytest.raises(ValueError, match="outside source root"):
+            retrieve_result_files(record, reserve=unexpected)
+        assert not list(local.iterdir())
+        return
     for entry in entries:
         Path(entry.remote_path).write_text(Path(entry.remote_path).name)
     manager, record = _history(tmp_path, FileManifest(
@@ -1141,33 +1155,6 @@ def test_interrupted_historical_restore_releases_reserved_files_without_blocking
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         asyncio.run(scenario(pool.submit(manager.retrieve_result_files, record)))
-
-
-def test_historical_restore_validates_all_mappings_before_transfer(tmp_path, monkeypatch):
-    from kkrunner.runs.files import retrieve_result_files
-
-    local, remote = _roots(tmp_path)
-    first, second = local / "first", local / "second"
-    target = SshTarget("loopback")
-    record = RunRecord.new(
-        directory=local, remote_directory=remote, target=target,
-        files=FileManifest(
-            outputs=OutputFiles(declarations=(
-                FileEntry(first, remote / first.name),
-                FileEntry(second, tmp_path / "outside" / second.name),
-            )),
-            mapping=FileMapping(local, remote)),
-    )
-    record = replace(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
-                     execution=record.execution.submitted("historical"))
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("All paths must be validated before reservation or transfer")
-
-    monkeypatch.setattr(file_transport, "get_files", unexpected)
-    with pytest.raises(ValueError, match="outside source root"):
-        retrieve_result_files(record, reserve=unexpected)
-    assert not first.exists() and not second.exists()
 
 
 def test_download_retry_rejects_unrelated_file_failure_before_reservation(tmp_path):
