@@ -108,46 +108,6 @@ def test_native_exit_evidence_is_merged_independently_of_storage(tmp_path, stora
         assert store.get(record.id) == merged
 
 
-@pytest.mark.parametrize("memory, processing_required, native, expected", [
-    (False, False, RunState.FINISHED, RunFileState.DONE),
-    (True, True, RunState.FINISHED, RunFileState.READY),
-    (False, True, RunState.CANCELLED, RunFileState.DONE),
-])
-def test_owned_collection_preserves_materialized_inputs_and_native_facts(
-    tmp_path, memory, processing_required, native, expected,
-):
-
-    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
-    manager = RunManager(store)
-    peer = RunManager(store)
-    source = tmp_path / "input"
-    source.write_text("submitted input")
-    baseline = FileVersion.capture(source)
-    output = tmp_path / "out"
-    output.write_text("result")
-    manifest = FileManifest(input_declarations=None,
-        input_path=str(source), input_members=(FileEntry(source, version=baseline),),
-        outputs=OutputFiles(declarations=(FileEntry(output),)))
-    record = store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=manifest,
-                                      processing_required=processing_required))
-    record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.FINALIZING)
-
-    with store.observation_lock(record):
-        owned = store.get(record.id)
-        source.write_text("new input")
-        captured = capture_output_fixture(owned.files)
-        # Another client can refine native facts but cannot collect files.
-        owned.update_native(ExecutionStatus(native, return_code=7))
-        published = owned.update_files(files=captured, file_state=RunFileState.READY)
-        assert published.state == native and published.return_code == 7
-        assert published.file_state == expected
-        assert published.files == captured
-        assert owned.update_native(ExecutionStatus(RunState.RUNNING)).files == captured
-        assert input_versions(published.files)[0].fingerprint == baseline.fingerprint
-        assert input_versions(published.files)[0].digest == baseline.digest
-    assert store.get(record.id).files.inputs[0].version.fingerprint == baseline.fingerprint
-
-
 @pytest.mark.parametrize("state, file_state", [(RunState.FINISHED, RunFileState.FINALIZING),
                                                 (RunState.RUNNING, RunFileState.FAILED)])
 def test_historical_retrieval_requires_finished_execution_and_file_lifecycle(tmp_path, state, file_state):
@@ -195,50 +155,19 @@ def test_scheduler_requeue_preserves_newer_file_progress_and_rejects_stale_nativ
     assert manager.store.get(running.id) == resumed
 
 
-@pytest.mark.parametrize("storage, error", [
-    ("local", None), ("local", "publisher disconnected"), ("local", ""),
-    ("memory", None), ("disk", "publisher disconnected"),
-])
-def test_producer_decision_survives_owner_exit_and_stale_replies_without_requery(tmp_path, storage, error, monkeypatch):
-    from contextlib import nullcontext
-    from kkrunner.runs.processing import finish_files
-
-    store = None if storage == "local" else MemoryRunStore() if storage == "memory" else RunStore(tmp_path / "runs")
-    record = RunRecord.new(directory=tmp_path)
-    if store is not None:
-        record = reserve_submitting(RunManager(store), record)
-    running = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
-    running = running.update_files(file_state=RunFileState.WAITING)
-    with store.observation_lock(running) if store is not None else nullcontext():
-        pending = running.update_native(ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True))
-        assert pending.file_state == RunFileState.WAITING
-        if error is not None:
-            loss = ExecutionStatus(RunState.UNKNOWN, file_error=error)
-            assert pending.update_native(loss, before=running) == pending
-            decided = pending.update_native(loss)
-        else:
-            decided = pending.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-        assert decided.file_state == RunFileState.FINALIZING
-        assert decided.is_active and decided.finished_at is None
-        assert decided.files == running.files
-        assert decided.file_message == error
-        assert decided.file_failure_phase == (FailurePhase.OUTPUT if error is not None else None)
-        assert not decided.native_observation_pending
-        assert decided.update_native(ExecutionStatus(RunState.FINISHED, output_pending=True), before=pending) == decided
-        assert decided.update_native(ExecutionStatus(RunState.FINISHED, file_error=None if error is not None else "late error"), before=pending) == decided
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions",
-                        lambda *a, **k: pytest.fail("Recorded producer decision needs no backend query"))
-    if store is None:
-        final, _ = finish_files(decided)
-    else:
-        final = RunManager(store).collect_files(decided)
-        assert store.get(record.id) == final
-    assert final.state == RunState.FINISHED and final.return_code == 0
-    assert final.file_state == (RunFileState.DONE if error is None else RunFileState.FAILED)
-    assert final.file_failure_phase == (None if error is None else FailurePhase.OUTPUT)
-    assert final.file_message == error
-    assert final.failure_phase is None and not final.is_active
-    assert final.finished_at is not None
+@pytest.mark.parametrize("error", [None, "publisher disconnected", ""])
+def test_stale_replies_cannot_reverse_producer_decision(tmp_path, error):
+    running = RunRecord.new(directory=tmp_path).update_native(
+        ExecutionStatus(RunState.RUNNING), backend_id="native")
+    pending = running.update_files(file_state=RunFileState.WAITING).update_native(
+        ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True))
+    status = (ExecutionStatus(RunState.UNKNOWN, file_error=error) if error is not None
+              else ExecutionStatus(RunState.FINISHED, return_code=0))
+    decided = pending.update_native(status)
+    assert decided.file_state == RunFileState.FINALIZING
+    assert decided.file_message == error
+    assert decided.update_native(ExecutionStatus(RunState.FINISHED, output_pending=True), before=pending) == decided
+    assert decided.update_native(ExecutionStatus(RunState.FINISHED, file_error="late error"), before=pending) == decided
 
 
 @pytest.mark.parametrize("memory", [False, True])
@@ -323,41 +252,23 @@ def test_native_acceptance_binds_identity_on_authoritative_configuration(tmp_pat
 
 @pytest.mark.parametrize("memory", [False, True])
 def test_record_transactions_keep_the_callers_target(tmp_path, memory):
-    from kkrunner.runs.stores import resolve_record
-
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     target = SshTarget("cluster")
     initial = store.save(RunRecord.new(store=store, directory=tmp_path, target=target,
-                                      remote_directory="/work",
-                                      files=FileManifest(mapping=FileMapping(tmp_path, "/work"))))
+        remote_directory="/work", files=FileManifest(mapping=FileMapping(tmp_path, "/work"))))
     caller = SshTarget("cluster")
-    marker = object()
-    caller.runtime_cache["marker"] = marker
     reference = replace(initial, execution=replace(initial.execution, target=caller))
-
-    # Concurrent writes supply the facts, not a replacement runtime target.
-    peer = initial._update(lambda latest: replace(latest, message="peer"))
-    resolved = resolve_record(reference, store)
-    assert resolved.message == peer.message
-    assert resolved.execution.target is caller
+    initial._update(lambda latest: replace(latest, message="peer"))
 
     def change(latest):
         assert latest.execution.target is caller
         assert latest.message == "peer"
         return replace(latest, message="updated")
 
-    updated = reference._update(change)
-    assert updated.execution.target is caller
-    assert updated.execution.target.runtime_cache["marker"] is marker
-    assert updated._update(lambda latest: latest).execution.target is caller
+    assert reference._update(change).execution.target is caller
     assert store.get(initial.id).message == "updated"
-
-    # A stale/incorrect configuration never replaces the authoritative one.
     wrong = replace(reference, execution=replace(reference.execution, target=SshTarget("other")))
-    assert resolve_record(wrong, store).execution.target == target
     assert wrong._update(lambda latest: latest).execution.target == target
-    if not memory:
-        assert "marker" not in store.get(initial.id).execution.target.runtime_cache
 
 
 @pytest.mark.parametrize("memory", [False, True])

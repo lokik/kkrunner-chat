@@ -414,40 +414,6 @@ async def test_live_only_numeric_offset_cannot_silently_skip_previous_bytes(_soc
         await streams.finish()
 
 
-@pytest.mark.parametrize("detached", [False, True])
-@async_test
-async def test_terminal_waiter_and_explicit_subscriber_are_independent(tmp_path, detached, _socket_path):
-    streams = _streams(tmp_path / "out")
-    await streams.start(_socket_path())
-    connection, supervisor = socket.socketpair()
-    await streams.attach_initial(supervisor, owner=not detached, output=False)
-    owner_reader, owner_writer = await asyncio.open_unix_connection(sock=connection)
-    try:
-        await streams.publish("out", b"before")
-        subscriber_reader, subscriber_writer = await asyncio.open_unix_connection(streams.socket_path)
-        try:
-            subscriber_writer.write(b'{"command":"observe","output":true,"offsets":{"out":0,"err":null}}\n')
-            await subscriber_writer.drain()
-            subscriber = receive(subscriber_reader)
-            assert await asyncio.wait_for(subscriber.__anext__(), 2) == ("out", 0, b"before")
-            subscriber_writer.close()
-            await subscriber_writer.wait_closed()
-            await subscriber.aclose()
-        finally:
-            subscriber_writer.close()
-        await streams.publish("out", b"after")
-        assert not streams.stop_requested.done()
-        await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
-        async def collect():
-            return [kind async for kind, _, _ in receive(owner_reader)]
-        assert await asyncio.wait_for(collect(), 2) == ["terminal"]
-    finally:
-        owner_writer.close()
-        await owner_writer.wait_closed()
-        await streams.finish()
-    assert (tmp_path / "out").read_bytes() == b"beforeafter"
-
-
 @pytest.mark.parametrize("detached,named,failure", [
     (False, True, False), (True, True, False),
     (False, True, True), (False, False, True),

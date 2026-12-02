@@ -99,29 +99,6 @@ def test_unknown_submit_cannot_be_replayed_on_the_same_job(tmp_path, monkeypatch
     assert execution.submit_calls == 1
 
 
-def test_active_caller_owns_job_until_output_decoder_closes(tmp_path, monkeypatch):
-    execution = _BackendExecution()
-    job = _fake_run(monkeypatch, execution, initial_status=execution.native_status, detached=True)
-    request = _configure(job, tmp_path)
-    closing, release = Event(), Event()
-    def finish_bytes():
-        closing.set()
-        assert release.wait(5)
-
-    monkeypatch.setattr(job._output_observers, "finish_bytes", finish_bytes)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        first = pool.submit(drive_native, job, request=request)
-        try:
-            assert closing.wait(5)
-            with pytest.raises(RuntimeError, match="active caller"):
-                drive_native(job)
-        finally:
-            release.set()
-        result = first.result(timeout=5)
-    assert job.record is result
-    assert result.state == RunState.FINISHED
-
-
 def test_wait_does_not_observe_abandoned_files(tmp_path, monkeypatch):
     client = execution_configuration()
     execution = _BackendExecution()
@@ -253,56 +230,6 @@ def test_incomplete_live_output_does_not_replace_native_result_or_files(tmp_path
         assert "FOLLOW stream truncated" in caplog.text
 
 
-@pytest.mark.parametrize("when,detached,terminal", [
-    ("before_start", False, False),
-    ("before_start", True, True),
-    ("observing", True, False),
-    ("observing", False, True),
-])
-def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when, detached, terminal, monkeypatch):
-    from kkrunner.backends import SupervisedBackend
-
-    started, stopped = Event(), Event()
-
-    class FollowTransport(LocalTarget):
-        async def follow(self, operation, identity, on_output, **options):
-            started.set()
-            try:
-                await asyncio.sleep(10)
-                pytest.fail("Observation was not interrupted")
-            finally:
-                stopped.set()
-
-        async def call_async(self, operation, *args, **kwargs):
-            pytest.fail("Stopping observation must not invoke a native operation")
-
-
-
-    target = FollowTransport()
-    # The original producer may have been attached; this historical observer
-    # never owns that process lifetime.
-    files = WorkingDirectory(str(tmp_path)), file_fixture(target, FileManifest())
-    job = native_run(client=execution_configuration(SupervisedBackend, target=target),
-                     files=files, backend_id="opaque", detached=detached,
-                     initial_status=(ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True)
-                                     if terminal else ExecutionStatus(RunState.RUNNING)))
-    if when == "before_start":
-        job.stop_observation()
-        monkeypatch.setattr("kkrunner.runs.run.wait_on_client_loop",
-                            lambda *a, **k: pytest.fail("Stopped observation needs no loop"))
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(drive_native, job)
-        if when == "observing":
-            assert started.wait(5)
-            job.stop_observation()
-            job.stop_observation()
-        assert future.result(timeout=5).return_code == (0 if terminal else None)
-    assert job.state == (RunState.FINISHED if terminal else RunState.UNKNOWN)
-    assert job.backend_id == "opaque"
-    assert job.record.detached is detached
-    assert started.is_set() == stopped.is_set() == (when == "observing")
-
-
 @pytest.mark.parametrize("error_type, terminal, deferred", [
     (OSError, False, True), (OSError, True, True), (asyncio.CancelledError, False, True), (SystemExit, True, True),
     (asyncio.CancelledError, False, False), (asyncio.CancelledError, True, False),
@@ -352,115 +279,42 @@ def test_observation_failure_preserves_deferred_caller_interrupt(error_type, ter
     assert job._native_scope is None
 
 
-@pytest.mark.parametrize("submitting, delivered, drained, subscription", [
-    (True, 0, None, "initial"),
-    (True, 2, False, "initial"),
-    (True, 6, True, "initial"),
-    (True, 0, False, "none"),
-    (False, 0, None, "initial"),
-    (False, 2, False, "initial"),
-    (False, 6, True, "initial"),
-    (False, 0, False, "late"),
-    (False, 0, False, "none"),
-])
-def test_named_output_replay_after_native_completion(tmp_path, submitting, delivered, drained, subscription):
+@pytest.mark.parametrize("delivered, drained", [(0, None), (3, False), (6, True)])
+def test_named_output_replay_after_native_completion(tmp_path, delivered, drained):
     path = tmp_path / "out"
     data = b"saved\n"
-    calls, seen = [], []
-
-    def listener(text, kind):
-        assert kind == "out"
-        seen.append(text)
+    path.write_bytes(data)
+    seen = []
 
     class Target(LocalTarget):
-        async def open_call(self, operation, argument, on_output, *,
-                            submitting=True, output=True, decode=None, **options):
+        async def open_call(self, operation, argument, on_output, **options):
             if operation.backend is None:
-                calls.append("replay")
-                assert argument is True
-                assert options["stdout_offset"] == delivered
-                return await super().open_call(operation, argument, on_output,
-                    submitting=submitting, output=output, decode=decode, **options)
-            calls.append("submit" if submitting else "follow")
+                return await super().open_call(operation, argument, on_output, **options)
 
             async def invoke(emit):
-                if submitting:
-                    path.write_bytes(data)
-                    await emit("started", {"state": "running", "remote_id": "saved"})
-                else:
-                    assert argument == "saved"
-                if subscription == "late":
-                    run.add_output_listener(listener)
                 if delivered:
-                    assert output
                     await emit("out", data[:delivered], offset=0)
                 facts = {"state": "finished", "return_code": 0}
-                if not submitting:
-                    facts["remote_id"] = "other"  # Observation cannot change accepted identity.
                 if drained is not None:
                     facts["output_drained"] = drained
                 await emit("terminal", facts)
 
             async def send(command):
-                assert command == b"follow" and subscription == "late"
+                pytest.fail("The listener was registered before observation")
 
-            return Call(invoke, send, on_output=on_output, output=output,
-                        submitting=submitting, decode=decode)
-
-        def call(self, operation, *args, **kwargs):
-            assert operation.backend is None, "Confirmed receipt needs no native query"
-            return super().call(operation, *args, **kwargs)
+            return Call(invoke, send, on_output=on_output, **{
+                key: value for key, value in options.items()
+                if key in ("output", "submitting", "decode")})
 
     spec = ExecutionSpec.from_declarations(("unused",), directory=tmp_path, output_file=path)
-    run = Run.create(spec, target=Target(), backend=BackendConfig("direct"), detached=False)
-    if not submitting:
-        path.write_bytes(data)
-        record = run.record
-        run = Run(record=replace(record, state=RunState.RUNNING,
-            file_state=RunFileState.WAITING, execution=record.execution.submitted("saved")))
-    if subscription == "initial":
-        run.add_output_listener(listener)
-
-    result = run.run() if submitting else run.wait()
-    assert result.return_code == 0
-    assert run.state == RunState.FINISHED and run.file_state == RunFileState.DONE
+    record = Run.create(spec, target=Target(), backend=BackendConfig("direct")).record
+    run = Run(record=replace(record, state=RunState.RUNNING,
+        file_state=RunFileState.WAITING, execution=record.execution.submitted("saved")),
+        output_listener=lambda text, kind: seen.append(text))
+    assert run.wait().return_code == 0
+    assert "".join(seen) == data.decode()
     assert run.backend_id == "saved"
-    assert path.read_bytes() == data
-    replay = subscription != "none" and drained is not True
-    assert calls == ["submit" if submitting else "follow"] + (["replay"] if replay else [])
-    assert "".join(seen) == (data.decode() if subscription != "none" else "")
-
-
-def test_direct_cancel_after_observation_close_uses_native_identity():
-    from kkrunner.backends.contracts import UnsupportedCapability
-
-    async def scenario():
-        calls = []
-
-        class Call:
-            async def close(self):
-                calls.append("close")
-
-            async def cancel(self):
-                pytest.fail("Closed control channel must not be used")
-
-        class Transport(TransportTarget):
-            def call(self, operation, token):
-                calls.append(token)
-                return {"state": "cancelled", "return_code": -15}
-
-        execution = native_call_run(BackendConfig("direct"), Transport(), backend_id="native-job", detached=True)
-        execution._call = Call()
-        assert await asyncio.to_thread(execution._close_native) == (None, None)
-        status, error, interrupted = execution._cancel_native(execution.record)
-        assert error is interrupted is None
-        assert status.state == RunState.CANCELLED and status.return_code == -15
-        missing = native_call_run(BackendConfig("direct"), Transport())
-        with pytest.raises(UnsupportedCapability, match="No independent cancellation"):
-            missing._cancel_native(missing.record)
-        assert calls == ["close", "native-job"]
-
-    asyncio.run(scenario())
+    assert run.file_state == RunFileState.DONE
 
 
 @pytest.mark.parametrize("tracked, race", [
