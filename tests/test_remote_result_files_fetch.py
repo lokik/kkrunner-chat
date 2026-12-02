@@ -359,10 +359,10 @@ def test_historical_alias_retry_preserves_existing_file(tmp_path, monkeypatch):
     actual.mkdir()
     (local / "alias").symlink_to(actual, target_is_directory=True)
     path, alias = actual / "result[1].dat", local / "alias" / "result[1].dat"
-    entry = _recorded(actual, remote, path.name)
+    entry = replace(_recorded(actual, remote, path.name), availability_state="available")
     source = remote / path.name
     source.write_text("changed")
-    second = _recorded(actual, remote, "second.dat")
+    second = replace(_recorded(actual, remote, "second.dat"), availability_state="available")
     files = FileManifest(outputs=OutputFiles(declarations=None, members=(
         entry, replace(entry, local_path=str(alias)), second),
         captured_at="2026-12-01T00:00:00+00:00"), mapping=FileMapping(local, remote))
