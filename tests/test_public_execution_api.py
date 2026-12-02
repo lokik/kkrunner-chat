@@ -300,18 +300,6 @@ def test_untracked_custom_target_needs_no_persistent_representation(tmp_path, me
     assert run.record.store is None
 
 
-def test_stored_run_cannot_bypass_submission_reservation(tmp_path):
-    from kkrunner.backends.contracts import SubmissionNotStarted
-
-    store = MemoryRunStore()
-    record = store.save(RunRecord.new(directory=tmp_path))
-    spec = ExecutionSpec.from_declarations((sys.executable, "-c", "raise SystemExit(99)"))
-    run = Run(record=record, spec=spec)
-    with pytest.raises(SubmissionNotStarted, match="observation-only"):
-        run.run()
-    assert store.get(record.id) == record
-
-
 @pytest.mark.parametrize("backend, submit_only, tracked, ack_error", [
     *((backend, submit_only, "memory", None)
       for backend in (DirectBackend, SupervisedBackend) for submit_only in (False, True)),

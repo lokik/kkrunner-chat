@@ -122,6 +122,11 @@ def test_only_save_creates_record_and_forget_never_deletes_files(store, tmp_path
         assert published.state == RunState.FAILED
         peer.forget(published)
     saved = store.save(record)
+    from kkrunner.backends.contracts import SubmissionNotStarted
+    from kkrunner import ExecutionSpec, Run
+    with pytest.raises(SubmissionNotStarted, match="observation-only"):
+        Run(record=saved, spec=ExecutionSpec.from_declarations(("unused",), directory=tmp_path)).run()
+    assert store.get(saved.id) == saved
     with pytest.raises(ValueError, match="already exists"):
         store.save(saved)
     with pytest.raises(ActiveRunDeletionError, match="Use force=True"):
