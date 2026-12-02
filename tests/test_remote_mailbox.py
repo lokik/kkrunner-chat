@@ -121,16 +121,13 @@ def test_liveness_and_acknowledgement_preserve_confirmed_exit(tmp_path, monkeypa
     active = status_reply(RunState.RUNNING)
     pending = status_reply(RunState.FINISHED, 0, output_pending=True)
     final = status_reply(RunState.FINISHED, 0)
-    monkeypatch.setattr(ProcessIdentity, "is_running", lambda self: running is True if running == "published" else running)
+    monkeypatch.setattr(ProcessIdentity, "is_running", lambda self: False if running == "published" else running)
     remote_mailbox.publish_state(key, active, handle)
     facts, = SupervisedBackend.status([handle])
-    if running is False:
+    if running is False or running == "published":
         assert facts["state"] == "unknown" and facts["return_code"] is None and facts["file_error"]
-    elif running is None or running == "published":
-        if running is None:
-            assert facts == status_reply(RunState.UNKNOWN)
-        else:
-            assert facts["state"] == "unknown"
+    elif running is None:
+        assert facts == status_reply(RunState.UNKNOWN)
     else:
         assert facts == active
     assert not SupervisedBackend.acknowledge(handle)
@@ -151,6 +148,7 @@ def test_liveness_and_acknowledgement_preserve_confirmed_exit(tmp_path, monkeypa
         assert remote_mailbox.read_receipt(key) is None
     elif running == "published":
         assert facts == final
+        monkeypatch.setattr(ProcessIdentity, "is_running", lambda self: False)
     else:
         assert facts == pending
         assert not SupervisedBackend.acknowledge(handle)
