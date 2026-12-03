@@ -35,15 +35,19 @@ def test_default_command_and_unsubmitted_run(tmp_path, capsys):
     default.close()
     path = tmp_path / "out"
     path.write_text("previous output")
-    unopened = configured_run(client, ExecutionSpec.from_declarations(
-        [sys.executable, "-c", "pass"], directory=tmp_path, output_file=path))
-    assert unopened.record.execution.target is client.target and unopened.record.execution.backend == client.backend
-    assert unopened.record.store is None
-    unopened.close()
-    assert unopened.backend_id is None and unopened.state == kkrunner.RunState.NEW
     from kkrunner.backends.contracts import SubmissionNotStarted
-    with pytest.raises(SubmissionNotStarted, match="observation-only"):
-        unopened.submit()
+    with path.open("r+") as output, (tmp_path / "err").open("w") as error:
+        unopened = configured_run(client, ExecutionSpec.from_declarations(
+            [sys.executable, "-c", "pass"], directory=tmp_path, output_file=output, error_file=error),
+            preprocess=forbidden("Unused Run entered preprocessing"))
+        assert unopened.record.execution.target is client.target and unopened.record.execution.backend == client.backend
+        assert unopened.record.store is None
+        unopened.close()
+        unopened.close()
+        assert unopened._preprocess is None and not output.closed and not error.closed
+        assert unopened.backend_id is None and unopened.state == kkrunner.RunState.NEW
+        with pytest.raises(SubmissionNotStarted, match="observation-only"):
+            unopened.submit()
     assert path.read_text() == "previous output"
 
 

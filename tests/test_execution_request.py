@@ -326,11 +326,8 @@ def test_input_materialization_keeps_members_and_shared_roles(tmp_path, monkeypa
     assert FileManifest.from_dict(json.loads(json.dumps(encoded, default=str))) == files
 
 
-@pytest.mark.parametrize("role, matched", [
-    ("literal", True), ("both", True), ("stdout", True),
-    ("stdout", False), ("input", True),
-])
-def test_literal_and_pattern_cleanup_and_discovery_keep_distinct_roles(tmp_path, role, matched):
+@pytest.mark.parametrize("role", ["literal", "both", "stdout", "input"])
+def test_literal_and_pattern_cleanup_and_discovery_keep_distinct_roles(tmp_path, role):
     from kkrunner.files.availability import prepare_target_outputs, discover_result_files
 
     literal, member = tmp_path / "result[1].dat", tmp_path / "result1.dat"
@@ -358,24 +355,22 @@ def test_literal_and_pattern_cleanup_and_discovery_keep_distinct_roles(tmp_path,
     if role == "literal":
         assert member.read_text() == "stale"
     if role == "stdout":
-        if matched:
-            member.write_text("output")
         found, _ = discover_result_files(spec.files)
         assert found.outputs.stdout.availability_state == "available"
-        if matched:
-            output, = ordinary_outputs(found.outputs)
-            assert not found.outputs.failed_declarations
-            assert output.local_path == str(member)
-            assert output.kind == "file"
-            assert found.outputs.availability_state == "available"
-        else:
-            assert not ordinary_outputs(found.outputs)
-            output, = found.outputs.failed_declarations
-            assert output.kind == "pattern"
-            assert output.availability_state == "failed"
-            assert found.outputs.first_failed_file is output
-            assert found.outputs.availability_state == "failed"
-            assert found.outputs.availability_message == output.availability_message
+        assert not ordinary_outputs(found.outputs)
+        output, = found.outputs.failed_declarations
+        assert output.kind == "pattern" and output.availability_state == "failed"
+        assert found.outputs.first_failed_file is output
+        assert found.outputs.availability_state == "failed"
+        assert found.outputs.availability_message == output.availability_message
+
+        member.write_text("output")
+        found, _ = discover_result_files(spec.files)
+        output, = ordinary_outputs(found.outputs)
+        assert found.outputs.stdout.availability_state == "available"
+        assert not found.outputs.failed_declarations
+        assert output.local_path == str(member) and output.kind == "file"
+        assert found.outputs.availability_state == "available"
 
 
 @pytest.mark.parametrize("argv, options, error, message", [

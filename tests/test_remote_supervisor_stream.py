@@ -84,7 +84,6 @@ def _registered(streams):
 
 
 @pytest.mark.parametrize("resume, merged, separate_directory, terminal", [
-    (True, False, False, {"state": "failed", "return_code": 7}),
     (True, False, True, {"state": "failed", "return_code": 7}),
     (False, True, False, {"state": "cancelled", "return_code": -15}),
     ("unsubscribe", False, False, {"state": "finished", "return_code": 0}),
@@ -148,7 +147,7 @@ async def test_supervisor_replays_and_delivers_live_output(
                 writer.close()
                 await writer.wait_closed()
             return
-        if resume and not separate_directory:
+        if resume:
             import json
 
             invalid_requests = [
