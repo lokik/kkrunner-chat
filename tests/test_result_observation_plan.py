@@ -13,31 +13,32 @@ from kkrunner.files.transport import query_target_files
 from kkrunner.targets import LocalTarget, SshTarget
 
 
-@pytest.mark.parametrize("role", ["output", "cache"])
 @pytest.mark.parametrize("policy", list(FileSyncPolicy))
-def test_regular_result_observation_respects_role_and_policy(tmp_path, role, policy):
+def test_regular_result_observation_respects_role_and_policy(tmp_path, policy):
     local, remote = paired_directories(tmp_path)
-    (local / "present").write_text("same")
-    (remote / "present").write_text("same")
-    (remote / "absent").write_text("data")
-    (remote / "dir").mkdir()
-    (local / "done").write_text("published")
-    members = tuple(FileEntry(local / name, remote / name, **options) for name, options in (
-        ("present", {}), ("dir", {"kind": "directory"}), ("done", {"availability_state": "available"}),
-        ("skipped", {"availability_state": "skipped"}), ("absent", {}),
-    ))
+    def members(role):
+        names = {name: f"{role}-{name}" for name in ("present", "dir", "done", "skipped", "absent")}
+        (local / names["present"]).write_text("same")
+        (remote / names["present"]).write_text("same")
+        (remote / names["absent"]).write_text("data")
+        (remote / names["dir"]).mkdir()
+        (local / names["done"]).write_text("published")
+        return tuple(FileEntry(local / names[name], remote / names[name], **options) for name, options in (
+            ("present", {}), ("dir", {"kind": "directory"}), ("done", {"availability_state": "available"}),
+            ("skipped", {"availability_state": "skipped"}), ("absent", {}),
+        ))
     files = FileManifest(mapping=FileMapping(local, remote), output_sync=policy,
-        outputs=OutputFiles(declarations=None, **{"members" if role == "output" else "caches": members}))
+        outputs=OutputFiles(declarations=None, members=members("output"), caches=members("cache")))
     result, error = file_session_module.collect_results(LoopbackFileTransfer(), files, sync=False)
     assert error is None
-    selected = ordinary_outputs(result.outputs) if role == "output" else result.outputs.caches
-    existing = "skipped" if role == "cache" and policy == FileSyncPolicy.MISSING else "available"
     absent = "skipped" if policy == FileSyncPolicy.NEVER else "available"
-    assert [entry.availability_state for entry in selected] == [existing, absent, "available", "skipped", absent]
-    assert (local / "done").read_text() == "published"
-    assert not (local / "skipped").exists()
-    assert (local / "absent").exists() == (policy != FileSyncPolicy.NEVER)
-    assert (local / "dir").exists() == (policy != FileSyncPolicy.NEVER)
+    for role, selected in (("output", ordinary_outputs(result.outputs)), ("cache", result.outputs.caches)):
+        existing = "skipped" if role == "cache" and policy == FileSyncPolicy.MISSING else "available"
+        assert [entry.availability_state for entry in selected] == [existing, absent, "available", "skipped", absent]
+        assert (local / f"{role}-done").read_text() == "published"
+        assert not (local / f"{role}-skipped").exists()
+        assert (local / f"{role}-absent").exists() == (policy != FileSyncPolicy.NEVER)
+        assert (local / f"{role}-dir").is_dir() == (policy != FileSyncPolicy.NEVER)
 
 
 @pytest.mark.parametrize("request_digests, shared_source, disappear, during_digest", [
@@ -108,31 +109,6 @@ def test_changed_inputs_do_not_reopen_comparison(tmp_path, monkeypatch, request_
         assert all(Path(path).read_text() == "same" for path in entries)
 
 
-@pytest.mark.parametrize("policy, remote_kind", [
-    (FileSyncPolicy.ALWAYS, "empty"), (FileSyncPolicy.CHANGED, "directory"),
-    (FileSyncPolicy.MISSING, "missing"), (FileSyncPolicy.MISSING, "empty"),
-])
-def test_input_comparison_distinguishes_empty_file_from_absent_regular_file(tmp_path, policy, remote_kind):
-    local, remote = tmp_path / "source", tmp_path / "target"
-    if remote_kind == "directory":
-        remote.mkdir()
-    elif remote_kind == "empty":
-        remote.touch()
-    entry = FileEntry(local, remote, optional=True)
-    path = str(remote)
-
-    files = FileManifest(mapping=FileMapping(tmp_path, tmp_path), input_sync=policy)
-    digests = {path: None}
-    plan = {path: entry}
-    file_session_module._stage_regular_inputs(LoopbackFileTransfer(), files, plan, digests)
-    if remote_kind == "empty":
-        assert plan == {path: entry}
-        assert digests == {path: query_target_files(LocalTarget(), [path], digest=True)[path]["digest"]}
-    else:
-        assert not plan
-        assert not digests
-
-
 def test_input_pattern_uses_recorded_target_namespace(tmp_path):
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
@@ -154,32 +130,46 @@ def test_input_pattern_uses_recorded_target_namespace(tmp_path):
     assert plan[target].write
 
 
-@pytest.mark.parametrize("policy, missing", [(FileSyncPolicy.MISSING, False), (FileSyncPolicy.MISSING, True), (FileSyncPolicy.ALWAYS, False)])
+@pytest.mark.parametrize("policy, missing", [
+    (FileSyncPolicy.MISSING, False), (FileSyncPolicy.MISSING, True),
+    (FileSyncPolicy.ALWAYS, False), (FileSyncPolicy.CHANGED, False),
+])
 def test_remote_input_capture_uses_each_target_receipt(tmp_path, monkeypatch, policy, missing):
     local, remote = paired_directories(tmp_path)
     source = local / "source"
     source.write_text("shared")
-    first, second, cache = (str(remote / name) for name in ("first", "second", "cache"))
+    first, second, cache, empty, absent, directory = (
+        str(remote / name) for name in ("first", "second", "cache", "empty", "absent", "directory"))
     for name in (() if missing else ("first", "second")):
         (remote / name).write_text(name)
+    (remote / "empty").touch()
+    (remote / "directory").mkdir()
     (local / "cache").write_text("cache")
     (remote / "cache").write_text("cache")
-    plan = {first: FileEntry(source, first), second: FileEntry(source, second), cache: FileEntry(local / "cache", cache)}
-    files = FileManifest(input_declarations=(plan[first], plan[second]), mapping=FileMapping(local, remote), input_sync=policy)
+    plan = {first: FileEntry(source, first), second: FileEntry(source, second),
+            cache: FileEntry(local / "cache", cache)}
+    plan.update((path, FileEntry(local / name, path, optional=True))
+                for name, path in (("empty", empty), ("absent", absent), ("directory", directory)))
+    inputs = (first, second, empty, absent, directory)
+    files = FileManifest(input_declarations=tuple(plan[path] for path in inputs),
+                         mapping=FileMapping(local, remote), input_sync=policy)
     observe = Mock(wraps=file_session_module._local_stat)
     query = Mock(wraps=transport.query_target_files)
     monkeypatch.setattr(file_session_module, "_local_stat", observe)
     monkeypatch.setattr(transport, "query_target_files", query)
-    captured = file_session_module._stage_inputs(LoopbackFileTransfer(), files, plan, (first, second), sync=False)
-    assert query.call_count == (policy == FileSyncPolicy.MISSING)
-    assert observe.call_args_list == [call(path, regular_only=True) for path in (
-        [str(source), str(local / "cache")] if policy == FileSyncPolicy.ALWAYS else [str(source)] if missing else [])]
-    assert [entry.remote_path for entry in captured.inputs] == [first, second]
+    captured = file_session_module._stage_inputs(LoopbackFileTransfer(), files, plan, inputs, sync=False)
+    assert query.call_count == 1
+    inspected = ([str(source), str(local / "cache"), str(local / "empty")]
+                 if policy != FileSyncPolicy.MISSING else [str(source)] if missing else [])
+    inspected.extend((str(local / "absent"), str(local / "directory")))
+    assert observe.call_args_list == [call(path, regular_only=True) for path in inspected]
+    assert [entry.remote_path for entry in captured.inputs] == [first, second, empty]
     assert [entry.version.digest for entry in captured.inputs] == [
-        item["digest"] for item in query_target_files(LocalTarget(), [first, second], digest=True).values()]
+        item["digest"] for item in query_target_files(LocalTarget(), [first, second, empty], digest=True).values()]
     assert [(remote / name).read_text() for name in ("first", "second")] == (
-        ["shared", "shared"] if missing or policy == FileSyncPolicy.ALWAYS else ["first", "second"])
-    assert list(plan) == [first, second, cache]
+        ["shared", "shared"] if missing or policy != FileSyncPolicy.MISSING else ["first", "second"])
+    assert list(plan) == [first, second, cache, empty]
+    assert not any((local / name).exists() for name in ("empty", "absent", "directory"))
 
 @pytest.mark.parametrize("case", [
     "separate", "aliases", "retained", "published", "conflict", "role-conflict", "role-alias",
