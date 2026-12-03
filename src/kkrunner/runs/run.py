@@ -37,6 +37,17 @@ from kkrunner.targets.contracts import Operation
 _logger = logging.getLogger(__name__)
 
 
+def _drain_cancellation(cancellation):
+    """Wait for the requesting caller's publication, retaining caller interruption."""
+    interrupted = None
+    while cancellation is not None and not cancellation.done():
+        try:
+            wait((cancellation,))
+        except KeyboardInterrupt as exc:
+            interrupted = interrupted or exc
+    return interrupted
+
+
 class Run:
     """Client-side execution with one completion and processing state machine.
 
@@ -218,7 +229,13 @@ class Run:
                 else:
                     _logger.warning("File cleanup after failed submission also failed: %s", exc)
             if complete:
-                record = self._record
+                with self._control_lock:
+                    record = self._record
+                    cancellation = self._cancel_future if record.state.is_terminal else None
+                if cancellation is not None:
+                    interrupted = _drain_cancellation(cancellation)
+                    error = error or interrupted
+                    record = self._record
                 if record.collection_pending():
                     collecting = record.file_state.is_finalizing
                     record, file_error = finish_files(record, commit=self._commit_record, close_error=file_error)
@@ -641,15 +658,8 @@ class Run:
             self._native_scope = "closing"
             cancellation = self._cancel_future
             self._control_lock.notify_all()
-        interrupted = None
         try:
-            # The requesting caller owns publication. Keep the live invocation
-            # alive until that caller has settled the shared result.
-            while cancellation is not None and not cancellation.done():
-                try:
-                    wait((cancellation,))
-                except KeyboardInterrupt as exc:
-                    interrupted = interrupted or exc
+            interrupted = _drain_cancellation(cancellation)
         finally:
             facts = close_interrupt = None
             if self._call is not None:
