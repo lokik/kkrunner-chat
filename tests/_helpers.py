@@ -206,9 +206,16 @@ def save_snapshot(record, **fields):
     return record.store._update(record, lambda current: replace(current, updated_at=now, **fields))
 
 
-def drive_native(job, *, request=None, submit_only=False):
-    """Synchronous test driver for one native operation, not a second Run API."""
-    job._execute_native(request=request, submit_only=submit_only)
+def drive_native(job, *, request=None, submit_only=False, on_submitted=None):
+    """Isolate native observation from application file finalization."""
+    from unittest.mock import patch
+
+    def finish(*, handles=(), error=None):
+        if error is not None:
+            raise error
+
+    with patch.object(job, "_finish", finish):
+        job._execute_native(request=request, submit_only=submit_only, on_submitted=on_submitted)
     return job.record
 
 
