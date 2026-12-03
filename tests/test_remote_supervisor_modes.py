@@ -66,74 +66,114 @@ def _initial_connection(spec, *, backpressure=False):
     return client
 
 
-@pytest.mark.parametrize("detached,output,live_only,loss", [
-    (False, False, False, "after"), (False, True, False, "after"),
-    (True, True, False, "after"), (True, True, True, "after"),
-    (False, True, True, "write"), (True, True, True, "write"),
-    (False, False, True, "before"), (True, False, True, "before"),
+@pytest.mark.parametrize("detached,output,live_only,loss,named_stderr", [
+    (False, False, False, "after", True), (False, True, False, "after", True),
+    (True, True, False, "after", True), (True, True, True, "after", False),
+    (False, True, True, "write", False), (True, True, True, "write", False),
+    (False, False, True, "before", False), (True, False, True, "before", False),
+    *((True, output, output, None, named) for output, named in
+      [(True, False), (True, True), (False, True), (False, None)]),
 ])
 @async_test
-async def test_initial_observer_loss_respects_process_ownership(
-    tmp_path, monkeypatch, detached, output, live_only, loss, _spec,
+async def test_initial_observer_subscription_and_process_ownership(
+    tmp_path, monkeypatch, detached, output, live_only, loss, named_stderr, _spec,
 ):
-    from tests._helpers import read_frames
-
     if loss == "write":
         write = asyncio.StreamWriter.write
+
         def fail_output(writer, data):
             if data[:1] in (b"O", b"E"):
                 raise BrokenPipeError("lost output connection")
             return write(writer, data)
 
         monkeypatch.setattr(asyncio.StreamWriter, "write", fail_output)
-    program = (
-        "import time; from pathlib import Path; print('first', flush=True)\n"
-        "while not Path('continue').exists(): time.sleep(.01)\n"
-        "print('last', flush=True); Path('completed').touch()"
-    )
+
+    marker = tmp_path / "completed"
+    payload, warning = b"first\nlast\n", b""
+    if loss is None:
+        payload = b"first\n" if output else b"x" * 1048576 + bytes([0, 255])
+        warning = b"warning\n" if output else b"B" * 65536 + bytes([1, 254])
+        program = (
+            "from pathlib import Path; import sys; "
+            + ("print('first', flush=True); print('warning', file=sys.stderr, flush=True); " if output else
+               "sys.stdout.buffer.write(b'x' * 1048576 + bytes([0, 255])); sys.stdout.flush(); "
+               "sys.stderr.buffer.write(b'B' * 65536 + bytes([1, 254])); sys.stderr.flush(); ")
+            + "Path('completed').touch()"
+        )
+    else:
+        program = (
+            "import time; from pathlib import Path; print('first', flush=True)\n"
+            "while not Path('continue').exists(): time.sleep(.01)\n"
+            "print('last', flush=True); Path('completed').touch()"
+        )
     spec = _spec(tmp_path, None, detached=detached, argv=[sys.executable, "-c", program])
     key = "released-run"
     spec["receipt_id"] = mailbox.receipt_id_for_submission(key)
     spec["initial_output"] = output
-    if loss == "before":
-        (tmp_path / "continue").touch()
     if live_only:
-        spec["channels"] = {"out": None, "err": None}
+        spec["channels"]["out"] = None
+    if named_stderr is None:
+        del spec["channels"]["err"]
+    elif not named_stderr:
+        spec["channels"]["err"] = None
     connection = _initial_connection(spec)
     if loss == "before":
+        (tmp_path / "continue").touch()
         connection.close()
     task = asyncio.create_task(remote_process_worker._run(spec))
     try:
+        if loss is None:
+            # The program can execute before any FOLLOW request or socket read.
+            await async_wait_until(marker.exists)
         if loss != "before":
             reader, writer = await asyncio.open_unix_connection(sock=connection)
+            frames = receive(reader)
             try:
-                frames = read_frames(reader)
                 kind, _, reply = await asyncio.wait_for(anext(frames), 5)
                 assert kind == "started" and reply["remote_id"] == _remote_id(spec)
-                await frames.aclose()
-                if loss == "write":
-                    assert await asyncio.wait_for(reader.read(), 5) == b""
+                if loss is None:
+                    received = {"out": bytearray(), "err": bytearray()}
+
+                    async def collect():
+                        async for kind, offset, data in frames:
+                            if kind == "terminal":
+                                return data
+                            assert offset == len(received[kind])
+                            received[kind].extend(data)
+
+                    result = await asyncio.wait_for(collect(), 5)
+                    assert result["return_code"] == 0
+                    assert received == ({"out": payload, "err": warning} if output else {"out": b"", "err": b""})
                 else:
-                    writer.close()
-                    await writer.wait_closed()
-                if detached:
-                    (tmp_path / "continue").touch()
+                    await frames.aclose()
+                    if loss == "write":
+                        assert await asyncio.wait_for(reader.read(), 5) == b""
+                    else:
+                        writer.close()
+                        await writer.wait_closed()
+                    if detached:
+                        (tmp_path / "continue").touch()
             finally:
+                await frames.aclose()
                 writer.close()
                 await writer.wait_closed()
         code = await asyncio.wait_for(task, 5)
         assert (code == 0) == detached
-        recovered = SupervisedBackend.recover(key, {})
-        assert recovered == {"remote_id": _remote_id(spec)}
+        assert SupervisedBackend.recover(key, {}) == {"remote_id": _remote_id(spec)}
         facts = mailbox.read_receipt(spec["receipt_id"])["status"]
         assert facts["error"] is None and "file_error" not in facts
         assert facts["state"] == ("finished" if detached else "cancelled")
         assert not Path(_socket_path(spec)).parent.exists()
-        assert (tmp_path / "completed").exists() == detached
+        assert marker.exists() == detached
         if live_only:
             assert not (tmp_path / "stdout").exists()
         elif detached:
-            assert (tmp_path / "stdout").read_bytes() == b"first\nlast\n"
+            assert (tmp_path / "stdout").read_bytes() == (payload + warning if named_stderr is None else payload)
+        if loss is None:
+            if named_stderr:
+                assert (tmp_path / "stderr").read_bytes() == warning
+            else:
+                assert not (tmp_path / "stderr").exists()
     finally:
         connection.close()
         if not task.done():
@@ -339,75 +379,6 @@ async def test_supervisor_is_recoverable_and_cancellable_before_spawn(tmp_path, 
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
         os.close(rd)
-
-
-@pytest.mark.parametrize("output,named_stderr", [(True, False), (True, True), (False, True), (False, None)])
-@async_test
-async def test_preconnected_supervisor_respects_initial_subscription(tmp_path, monkeypatch, output, named_stderr, _spec):
-    marker = tmp_path / "started"
-    payload = b"first\n" if output else b"x" * 1048576 + bytes([0, 255])
-    warning = b"warning\n" if output else b"B" * 65536 + bytes([1, 254])
-    spec = _spec(tmp_path, None, detached=True, argv=[
-        sys.executable, "-c",
-        "from pathlib import Path; import sys; "
-        + ("print('first', flush=True); print('warning', file=sys.stderr, flush=True); " if output else
-           "sys.stdout.buffer.write(b'x' * 1048576 + bytes([0, 255])); sys.stdout.flush(); "
-           "sys.stderr.buffer.write(b'B' * 65536 + bytes([1, 254])); sys.stderr.flush(); ")
-        + "Path('started').touch()",
-    ])
-    spec["initial_output"] = output
-    if output:
-        spec["channels"]["out"] = None
-    if named_stderr is None:
-        del spec["channels"]["err"]
-    elif not named_stderr:
-        spec["channels"]["err"] = None
-    connection = _initial_connection(spec)
-    task = asyncio.create_task(remote_process_worker._run(spec))
-    try:
-
-        # No FOLLOW request, no reading from the socket, and no deadline
-        # in the production launch path. The program can already execute.
-        await async_wait_until(marker.exists)
-        reader, writer = await asyncio.open_unix_connection(sock=connection)
-        try:
-            received = {"out": bytearray(), "err": bytearray()}
-
-            async def collect():
-                frames = receive(reader)
-                try:
-                    kind, _, reply = await anext(frames)
-                    assert kind == "started" and reply["remote_id"] == _remote_id(spec)
-                    async for kind, offset, data in frames:
-                        if kind == "terminal":
-                            return data
-                        assert offset == len(received[kind])
-                        received[kind].extend(data)
-                finally:
-                    await frames.aclose()
-
-            result = await asyncio.wait_for(collect(), 5)
-            assert result["return_code"] == 0
-            assert received == ({"out": payload, "err": warning} if output else {"out": b"", "err": b""})
-        finally:
-            writer.close()
-            await writer.wait_closed()
-        assert await asyncio.wait_for(task, 5) == 0
-    finally:
-        connection.close()
-        if not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-
-    if not output:
-        assert (tmp_path / "stdout").read_bytes() == (payload + warning if named_stderr is None else payload)
-    else:
-        assert not (tmp_path / "stdout").exists()
-    if named_stderr:
-        assert (tmp_path / "stderr").read_bytes() == warning
-    else:
-        assert not (tmp_path / "stderr").exists()
-    assert mailbox.read_receipt(spec["receipt_id"])["status"]["state"] == "finished"
 
 
 @pytest.mark.parametrize("owner", [False, True])
