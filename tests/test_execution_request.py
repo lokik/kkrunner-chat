@@ -325,7 +325,7 @@ def test_input_materialization_keeps_members_and_shared_roles(tmp_path, monkeypa
     assert FileManifest.from_dict(json.loads(json.dumps(encoded, default=str))) == files
 
 
-def test_literal_and_pattern_cleanup_and_discovery_keep_distinct_roles(tmp_path):
+def test_literal_and_pattern_cleanup_and_discovery_keep_distinct_roles(tmp_path, monkeypatch):
     from kkrunner.files.availability import prepare_target_outputs, discover_result_files
 
     roles = ("literal", "both", "stdout", "input")
@@ -358,6 +358,51 @@ def test_literal_and_pattern_cleanup_and_discovery_keep_distinct_roles(tmp_path)
         [str(tmp_path / "restart-*.pot"), "pattern"], [str(tmp_path / "inputs[1]"), "tree"],
     ])
     request["output_declarations"].extend([str(tmp_path / name), "pattern"] for name in ("**/*.dat", "result-*", "*.pot"))
+    source, old, tree = (tmp_path / name for name in ("input.dat", "output.dat", "results[1]"))
+    tree.mkdir()
+    def reject(protected, selected, message, error=ValueError, **fields):
+        with pytest.raises(error, match=message):
+            prepare_target_outputs(dict(request, protected_declarations=protected,
+                output_declarations=[[str(old), "file"], *selected], **fields))
+        assert old.read_text() == old.name and source.read_text() == source.name and tree.is_dir()
+
+    exact = [[str(source), "file"]]
+    alias = tmp_path / "alias.out"
+    alias.hardlink_to(source)
+    reject(exact, [[str(alias), "file"]], "conflicts with input/cache")
+    reject([[str(tmp_path / "input*.dat"), "pattern"]] * 2, [[str(alias), "file"]], "conflicts with input/cache")
+    alias.unlink()
+    alias.symlink_to(source)
+    reject(exact, [[str(alias), "file"]], "conflicts with input/cache")
+    assert alias.read_text() == source.name
+    alias.unlink()
+    descendant = tree / "missing"
+    for kind in ("file", "tree"):
+        reject([[str(descendant), kind]], [[str(tree), "tree"]], "Directory output contains input/cache")
+    reject([[str(descendant), "tree"]], [], "Output stream conflicts", output_file=str(descendant / "child"))
+    descendant.symlink_to(source)
+    alias.symlink_to(tree, target_is_directory=True)
+    reject([[str(alias / descendant.name), "file"]], [[str(tree), "tree"]], "Directory output contains input/cache")
+    assert descendant.is_symlink() and descendant.read_text() == source.name
+    reject([], [[str(alias), "tree"]], "symbolic link")
+    alias.unlink()
+    descendant.unlink()
+    tree.rmdir()
+    for directory in (str(tmp_path), "//" + str(tmp_path).lstrip("/")):
+        # Keep the independent protected tree present for the unchanged-state assertion.
+        tree.mkdir(exist_ok=True)
+        reject([], [[directory, "tree"]], "working directory")
+    stat = os.stat
+    def inaccessible(path, *args, **kwargs):
+        if os.fspath(path) == str(source):
+            raise PermissionError("cannot inspect input")
+        return stat(path, *args, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "stat", inaccessible)
+        with pytest.raises(PermissionError, match="cannot inspect input"):
+            prepare_target_outputs(dict(request, protected_declarations=exact, output_declarations=[[str(old), "file"]]))
+    assert old.read_text() == old.name and source.read_text() == source.name
+    tree.rmdir()
     for path in (tmp_path / "input.dat", tmp_path / "restart-1.pot", missing, stdin):
         with pytest.raises(ValueError, match="conflicts with input/cache"):
             prepare_target_outputs(dict(request, output_file=str(path)))

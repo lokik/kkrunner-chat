@@ -70,24 +70,3 @@ def test_result_plan_classifies_missing_declarations(tmp_path, monkeypatch, remo
         with pytest.raises(ValueError, match="Conflicting result roles" if cache else "Conflicting concrete member identity"):
             availability.discover_result_files(invalid, remote_target=transport)
         assert invalid.outputs is outputs and not outputs.members
-
-
-@pytest.mark.parametrize("kind", ["empty", "uncollected", "remote_only", "output", "cache", "failed"])
-def test_collection_mapping_validation_uses_result_membership(tmp_path, kind):
-    from kkrunner.client.file_session import validate_collection
-    from kkrunner.targets import SshTarget
-
-    entry = FileEntry(tmp_path / "result")
-    files = FileManifest(
-        outputs=OutputFiles(
-            declarations=(entry,) if kind == "output" else (),
-            uncollected=(entry,) if kind == "uncollected" else (),
-            caches=(entry,) if kind == "cache" else (FileEntry(remote_path="/remote/cache"),) if kind == "remote_only" else (),
-            failed_declarations=(FileEntry(tmp_path / "*.dat", kind="pattern", availability_state="failed"),) if kind == "failed" else ()))
-
-    if kind in ("output", "cache", "failed"):
-        with pytest.raises(ValueError, match="requires a committed file mapping"):
-            validate_collection(SshTarget("cluster"), files)
-    else:
-        validate_collection(SshTarget("cluster"), files)
-

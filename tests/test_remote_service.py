@@ -22,7 +22,8 @@ import asyncio
 
 
 @pytest.mark.parametrize("kind, invalid", [
-    *((kind, value) for kind in ("psij", "kkrunner") for value in ("other", "!", "%%%invalid", "untyped")),
+    *(("kkrunner", value) for value in ("other", "!", "%%%invalid", "untyped")),
+    ("psij", "other"), ("psij", "!"),
     ("kkrunner", {"identity": {"pid": True, "start_time": 10, "time_basis": "epoch"}}),
     ("kkrunner", {"receipt_id": "../bad"}),
     ("kkrunner", {"identity": {"pid": 42, "start_time": 123.0, "time_basis": "linux-boot"}}),

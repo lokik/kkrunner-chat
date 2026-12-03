@@ -14,8 +14,7 @@ from ._helpers import save_snapshot, selected_outputs
 
 
 def test_stale_native_replies_preserve_latest_evidence(tmp_path, monkeypatch, store):
-    record = store.save(RunRecord.new(store=store, directory=tmp_path))
-    submitting = save_snapshot(record, state=RunState.SUBMITTING)
+    record = submitting = save_snapshot(RunRecord.new(directory=tmp_path), store=store, state=RunState.SUBMITTING)
     running = submitting.update_native(ExecutionStatus(RunState.RUNNING), backend_id="123")
     assert submitting.update_native(ExecutionStatus(RunState.QUEUED)) == running
     running.update_native(ExecutionStatus(RunState.RUNNING, file_error="producer diagnostic"))

@@ -202,12 +202,11 @@ def test_history_order_filters_and_limits_with_timestamp_ties(tmp_path, store):
                                (1, 12, False), (3, 12, False)):
         timestamp = f"2026-01-{day:02d}T{hour:02d}:00:00+00:00"
         identity = dated_id(created_at=timestamp)
-        record = store.save(replace(RunRecord.new(store=store, directory=tmp_path,
+        record = replace(RunRecord.new(directory=tmp_path,
             files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(tmp_path / identity),)))),
-            id=identity, created_at=timestamp))
-        if not running:
-            record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0)
-        records.append(record)
+            id=identity, created_at=timestamp)
+        records.append(store.save(record) if running else save_snapshot(record, store=store,
+            state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0))
     assert sorted(store.iter_records(), key=lambda record: record.id) == sorted(records, key=lambda record: record.id)
     for active in (None, True, False):
         selected = [record for record in records if active is None or record.is_active == active]
@@ -286,6 +285,40 @@ def test_reservations_bind_only_on_success_and_distinguish_store_identity(tmp_pa
     manager.forget(peer, force=True)
 
     if store.durable:
+        from threading import Event
+
+        tracked, scoped = RunManager(store), RunManager(foreign)
+        entry = FileEntry(tmp_path / "out")
+        reader = RunRecord.new(directory=tmp_path, files=FileManifest(input_declarations=(entry,)))
+        unrelated = RunRecord.new(directory=tmp_path, files=FileManifest(
+            outputs=OutputFiles(declarations=(FileEntry(tmp_path / "unrelated"),))))
+        scan = store.active_records
+        for operation in (tracked.conflicts, tracked.reserve):
+            scanning, resume = Event(), Event()
+
+            def slow_scan(*args, **kwargs):
+                scanning.set()
+                assert resume.wait(10)
+                return scan(*args, **kwargs)
+
+            with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=2) as pool:
+                patch.setattr(store, "active_records", slow_scan)
+                with released_call(pool, resume.set, operation, reader) as future:
+                    assert scanning.wait(5)
+                    accepted = pool.submit(scoped.reserve, unrelated).result(timeout=5)
+                    assert accepted.id == unrelated.id
+                    with scoped.file_mutation((FileEntry(tmp_path / "elsewhere"),)):
+                        pass
+                    with scoped.file_mutation((entry,)):
+                        resume.set()
+                        if operation == tracked.reserve:
+                            with pytest.raises(DuplicateSubmissionError):
+                                future.result(timeout=5)
+                        else:
+                            assert len(future.result(timeout=5)) == 1
+            assert not store.runs(active=True)
+            scoped.forget(accepted, force=True)
+
         barrier = Barrier(2)
 
         def reserve(concurrent):

@@ -113,6 +113,14 @@ def test_mapping_protects_root_and_preserves_internal_aliases(tmp_path, monkeypa
     assert not (root / "first").exists() and not (root / "second").exists()
 
     target = record.execution.target
+    entry = FileEntry(root / "result")
+    for outputs in (OutputFiles(), OutputFiles(uncollected=(entry,),
+                        caches=(FileEntry(remote_path="/remote/cache"),))):
+        validate_collection(target, FileManifest(outputs=outputs))
+    for outputs in (OutputFiles(declarations=(entry,)), OutputFiles(caches=(entry,)),
+                    OutputFiles(failed_declarations=(FileEntry(root / "*.dat", kind="pattern", availability_state="failed"),))):
+        with pytest.raises(ValueError, match="requires a committed file mapping"):
+            validate_collection(target, FileManifest(outputs=outputs))
     cache = FileEntry(remote_path="/remote/remote-only")
     baselines = ((cache.remote_path, FileFingerprint(1, 2, 3, 4, 5, 6)),)
     first, second, alias = root / "value", actual / "value", root / "input-alias"
