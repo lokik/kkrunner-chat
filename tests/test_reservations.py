@@ -47,3 +47,49 @@ def test_scoped_operations_and_independent_reservations_do_not_wait_for_history_
                 else:
                     assert len(future.result(timeout=5)) == 1
     assert store.runs(active=True) == ()
+
+
+@pytest.mark.parametrize("broken", ["layout", "record", "io"])
+def test_optional_history_failure_preserves_available_reservations(tmp_path, monkeypatch, broken):
+    from kkrunner import MemoryRunStore
+    from kkrunner.runs.records import CorruptRunRecord
+
+    disk = RunStore(tmp_path / "old")
+    if broken == "layout":
+        disk.directory.mkdir()
+        (disk.directory / ".active-layout").touch()
+    elif broken == "record":
+        with disk.submission_lock():
+            pass
+        disk._active_directory.mkdir()
+        (disk._active_directory / "broken.json").write_text("invalid json")
+    else:
+        def fail(**kwargs):
+            raise OSError("unavailable")
+        monkeypatch.setattr(disk, "active_records", fail)
+
+    memory = MemoryRunStore()
+    manager = RunManager(memory, conflict_stores=(disk,))
+    entry = FileEntry(tmp_path / "input")
+    candidate = RunRecord.new(store=memory, directory=tmp_path,
+        files=FileManifest(input_declarations=(entry,)))
+    with pytest.warns(RuntimeWarning, match="Cannot check run store conflicts"):
+        manager.reserve(candidate)
+    with pytest.warns(RuntimeWarning, match="Cannot check run store conflicts"):
+        with pytest.raises(DuplicateSubmissionError):
+            with manager.file_mutation((entry,)):
+                pytest.fail("Conflicting mutation admitted")
+
+    scoped = RunManager(disk)
+    other = FileEntry(tmp_path / "other")
+    with pytest.warns(RuntimeWarning, match="Cannot check run store conflicts"):
+        with scoped.file_mutation((other,)):
+            with pytest.warns(RuntimeWarning, match="Cannot check run store conflicts"):
+                with pytest.raises(DuplicateSubmissionError):
+                    with scoped.file_mutation((other,)):
+                        pytest.fail("Conflicting scope admitted")
+
+    tracked = RunRecord.new(store=disk, directory=tmp_path,
+        files=FileManifest(input_declarations=(other,)))
+    with pytest.raises((CorruptRunRecord, DuplicateSubmissionError, OSError)):
+        scoped.reserve(tracked)
