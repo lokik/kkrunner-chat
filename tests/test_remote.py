@@ -209,16 +209,14 @@ def test_remote_input_tree_policies(tmp_path, policy, all_digests, transfer_log,
     target = LoopbackFileTransfer()
     if all_digests:
         extra = ("part-one.dat", "input[1].dat", "part-two.dat", "cache-only.dat")
-        cache_names = (extra[0], *extra[2:], "cache-tree", "cache-tree/data",
-                       "cache-tree/nested", "cache-tree/nested/data")
-        for name in (*extra, "input1.dat", "cache-tree/data", "cache-tree/nested/data"):
+        cache_names = (extra[0], *extra[2:])
+        for name in (*extra, "input1.dat"):
             path = remote / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(name)
         (local / extra[0]).write_text(extra[0])
         declarations += (FileSpec("other-*.dat", kind="pattern"), FileSpec(extra[1]))
-        caches = (FileSpec("part-*.dat", kind="pattern", write=True), *extra[2:], FileSpec("cache-tree", kind="directory"),
-                  FileSpec("cache-tree/nested", kind="directory"))
+        caches = (FileSpec("part-*.dat", kind="pattern", write=True), *extra[2:])
 
         class Target(LoopbackFileTransfer):
             def call(self, operation, *args, **kwargs):
@@ -336,10 +334,7 @@ def test_remote_input_tree_policies(tmp_path, policy, all_digests, transfer_log,
         observed = {entry.remote_path: entry for entry in files.input_members}
         for name in cache_names:
             entry = observed[str(remote / name)]
-            if (remote / name).is_dir():
-                assert entry.kind == "directory"
-            else:
-                assert entry.version.fingerprint == file_fingerprint(remote / name)
+            assert entry.version.fingerprint == file_fingerprint(remote / name)
         for name in regular_inputs:
             assert input_version(files, local / name).digest == file_digest(remote / name)
     if policy == FileSyncPolicy.MISSING:
@@ -372,6 +367,8 @@ def test_remote_cache_transfers_only_changed_members_and_needed_directories(
         (remote / name).mkdir()
         (remote / name / "data").write_text("cache")
     changed_tree = remote / trees[1]
+    (changed_tree / "nested").mkdir()
+    (changed_tree / "nested/data").write_text("nested")
     gone, changed_kind = changed_tree / "gone", changed_tree / "changed-kind"
     gone.write_text("obsolete")
     changed_kind.write_text("old file")
@@ -393,7 +390,7 @@ def test_remote_cache_transfers_only_changed_members_and_needed_directories(
         (remote / "extra.cache").write_text("remote")
     spec = ExecutionSpec.from_declarations(("unused",), directory=local,
         output_files=output_declarations,
-        cache_files=(*names, *(FileSpec(name, kind="directory") for name in trees),
+        cache_files=(*names, *(FileSpec(name, kind="directory") for name in (*trees, f"{trees[1]}/nested")),
                      *(("*.cache",) if invalid_tree else ())),
         **_launch(local, remote, input_files=input_policy, output_files=output_policy))
     _, session = mapped_file_session(_executor(), spec)
@@ -409,6 +406,8 @@ def test_remote_cache_transfers_only_changed_members_and_needed_directories(
                for name in names)
     assert all(before[str(remote / name)].cache_only for name in names)
     assert str(remote / trees[2]) not in before
+    assert before[str(changed_tree / "nested")].kind == "directory"
+    assert before[str(changed_tree / "nested/data")].version.fingerprint == file_fingerprint(changed_tree / "nested/data")
     if output_tree:
         (remote / "results/empty").mkdir(parents=True)
         (remote / "results/.hidden").write_text("same")

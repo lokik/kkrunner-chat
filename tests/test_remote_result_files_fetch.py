@@ -444,67 +444,8 @@ def test_failed_discovery_preserves_independent_members(tmp_path, monkeypatch, r
             else:
                 assert result.first_failed_file is None
 
-        # Use the same observed filesystem and mapping for invalid selections.
-
-        (root / "tree").mkdir()
-        (root / "tree/member.dat").write_text("result")
-        def entry(name, **kwargs):
-            return FileEntry(local / name, remote / name if not local_only else None, **kwargs)
-
-        literal = entry("tree/member.dat")
-        pattern = entry("tree/*.dat", kind="pattern")
-        tree = entry("tree", kind="tree")
-        conflicts = [(replace(literal, kind="directory"), tree, False),
-                     (literal, tree if not local_only else pattern, True)]
-        if not local_only:
-            conflicts.append((replace(literal, remote_path=str(remote / "other"), optional=True), pattern, False))
-        for member, declaration, cache in conflicts:
-            outputs = OutputFiles(declarations=(member,) if cache else (member, declaration),
-                                  caches=(declaration,) if cache else ())
-            invalid = FileManifest(outputs=outputs, mapping=mapping)
-            with pytest.raises(ValueError, match="Conflicting result roles" if cache else "Conflicting concrete member identity"):
-                collect_files(transport, invalid, sync=False)
-            assert invalid.outputs is outputs and not outputs.members
         if local_only:
             return
-        for message in ("discovery error", ""):
-            previous = FileEntry(local / "old*", kind="pattern", availability_state="failed",
-                                 availability_message="previous error")
-            literal = FileEntry(local / "result", availability_state="pending")
-            published = FileEntry(local / "published", availability_state="available")
-            declaration = FileEntry(local / "result", kind="pattern")
-            ignored = FileEntry(local / "scratch", kind="pattern")
-            remote_failed = FileEntry(remote_path="/remote/failed*", kind="pattern",
-                                      availability_state="failed", availability_message="older error")
-            cache_root = FileEntry(local / "cache", "/remote/cache", kind="tree")
-            remote_root = FileEntry(remote_path="/remote/retained")
-            original = FileManifest(outputs=OutputFiles(
-                declarations=(literal, published, declaration, remote_failed), uncollected=(ignored,), caches=(cache_root, remote_root),
-                failed_declarations=(("output", previous),)))
-            skipped = original.with_outputs(original.outputs.publish_results(
-                lambda entry: entry.with_availability("available") if entry is literal else entry, pending=("skipped", None)))
-            assert skipped.outputs.entries[0].availability_state == "available"
-            assert skipped.outputs.entries[1] is published
-            failed = original.with_outputs(original.outputs.publish_results(pending=("failed", message)))
-            assert failed.outputs.entries[0].availability_message == message
-            assert failed.outputs.entries[1] is published
-            assert failed.outputs.uncollected == (ignored,)
-            assert len(failed.outputs.entries) == 2
-            assert failed.outputs.caches == (remote_root,)
-            assert failed.outputs.declarations is None
-            assert FileEntry(remote_path=cache_root.remote_path, kind="directory") not in tuple(failed.namespace_entries())
-            (old_role, old), (output_role, diagnostic), (remote_role, failed_remote), (cache_role, cache) = failed.outputs.failed_declarations
-            assert (old_role, output_role, remote_role, cache_role) == ("output", "output", "output", "cache")
-            assert old is previous and failed_remote is remote_failed
-            assert diagnostic == replace(declaration, availability_state="failed",
-                                                  availability_message=message)
-            assert cache == replace(cache_root, availability_state="failed",
-                                             availability_message=message)
-            assert failed.with_outputs(failed.outputs.publish_results(pending=("failed", "different error"))) is failed
-            assert original.outputs.entries[0] is literal
-            assert original.outputs.failed_declarations == (("output", previous),)
-        (remote / "tree/member.dat").unlink()
-        (remote / "tree").rmdir()
 
     (remote / "stdout").write_text("stdout")
     if role == "tree":

@@ -352,6 +352,22 @@ def test_collection_keeps_native_outcome_and_existing_file_diagnostics(
         () if tracked else (FileEntry(tmp_path / "optional.out", optional=True),),
         stdout=FileEntry(path, "/remote/stdout" if remote else None, availability_state="pending")),
         mapping=FileMapping(tmp_path, "/remote", shared_filesystem=route == "shared_failure") if remote else None)
+    if producer_error is not None:
+        previous = FileEntry(tmp_path / "old*", kind="pattern", availability_state="failed", availability_message="previous error")
+        published = FileEntry(tmp_path / "published", availability_state="available")
+        declaration = FileEntry(tmp_path / "result*", kind="pattern")
+        ignored = FileEntry(tmp_path / "scratch", kind="pattern")
+        remote_failed = FileEntry(remote_path="/remote/failed*", kind="pattern",
+                                  availability_state="failed", availability_message="older error")
+        cache_root = FileEntry(tmp_path / "cache", "/remote/cache", kind="tree")
+        remote_root = FileEntry(remote_path="/remote/retained")
+        files = files.with_outputs(replace(files.outputs,
+            declarations=(*files.outputs.declarations, published, declaration, remote_failed),
+            uncollected=(ignored,), caches=(cache_root, remote_root), failed_declarations=(("output", previous),)))
+        skipped = files.outputs.publish_results(
+            lambda entry: entry.with_availability("available") if entry.local_path == str(path) else entry,
+            pending=("skipped", None))
+        assert skipped.stdout.availability_state == "available" and published in skipped.entries
     record = RunRecord.new(directory=tmp_path, target=client.target, backend=client.backend,
         remote_directory="/remote" if remote else None, files=files, processing_required=tracked and not remote)
     if tracked:
@@ -411,6 +427,16 @@ def test_collection_keeps_native_outcome_and_existing_file_diagnostics(
                 assert error is close_error
             else:
                 assert stdout.availability_message == producer_error
+                outputs = saved.files.outputs
+                assert outputs.declarations is None and len(outputs.entries) == 3
+                assert outputs.entries[-1] is published and outputs.uncollected == (ignored,)
+                assert outputs.caches == (remote_root,)
+                assert FileEntry(remote_path=cache_root.remote_path, kind="directory") not in tuple(saved.files.namespace_entries())
+                assert outputs.failed_declarations == (("output", previous),
+                    ("output", declaration.with_availability("failed", producer_error)), ("output", remote_failed),
+                    ("cache", cache_root.with_availability("failed", producer_error)))
+                assert saved.files.with_outputs(outputs.publish_results(pending=("failed", "different error"))) is saved.files
+                assert files.outputs.stdout.availability_state == "pending" and files.outputs.failed_declarations == (("output", previous),)
     if route == "remote_failure":
         failed = save_snapshot(saved, state=RunState.FAILED, return_code=17,
             failure_phase=FailurePhase.EXECUTION, file_failure_phase=FailurePhase.FILES)
