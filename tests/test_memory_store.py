@@ -339,9 +339,9 @@ def test_foreign_history_operations_use_record_owner(tmp_path, memory, monkeypat
                     attached.wait()
         patch.setattr("kkrunner.client.backend_execution.status_executions",
                       lambda *args: ((0, ExecutionStatus(RunState.RUNNING)),))
-        def fail_observer(**kwargs):
+        def fail_observer(*args, **kwargs):
             raise OSError("observer configuration failed")
-        patch.setattr(attached, "_configure_observation", fail_observer)
+        patch.setattr("kkrunner.runs.run.output_options", fail_observer)
         with pytest.raises(OSError, match="observer configuration failed"):
             attached.wait()
     ended = running.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
