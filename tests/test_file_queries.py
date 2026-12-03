@@ -191,7 +191,8 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory, m
             assert walk.call_args_list == [call(root, metadata=False)]
             assert not {os.fspath(c.args[0]) for c in stat_calls.call_args_list} & {
                 str(tree / ".hidden.dat"), str(tree / "a.dat")}
-            selected = dict(zip(paths, observed, strict=True))
+            assert len(paths) == len(observed)
+            selected = dict(zip(paths, observed))
             assert selected[tree] == groups[2] and selected[empty] == groups[4] and not selected[missing]
             assert set(selected[root]) == set(groups[2]) | {
                 (str(root), "directory"), (str(root / ".hidden"), "directory"),
@@ -234,7 +235,8 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory, m
         typed = [(str(root / name), kind) for kind in kinds
                  for name in ("literal[1].dat", "TAU[1]", "file-link", "dir-link", "missing-link")]
         observed, metadata = target.call(operation, typed, digest={})
-        for (path, kind), members in zip(typed, observed, strict=True):
+        assert len(typed) == len(observed)
+        for (path, kind), members in zip(typed, observed):
             name = os.path.basename(path)
             present = (kind == "file" and name in ("literal[1].dat", "file-link")
                        or kind == "directory" and name == "TAU[1]")
