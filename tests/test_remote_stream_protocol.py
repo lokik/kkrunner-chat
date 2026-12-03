@@ -23,32 +23,21 @@ from kkrunner.remote.stream import (
 _PROTOCOL = stream_protocol()
 
 
-def _reader_with(data):
+def _finished_command(data):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
     reader = asyncio.StreamReader()
     reader.feed_data(data)
     reader.feed_eof()
-    return reader
+    process = SimpleNamespace(stdin=None, stdout=reader, diagnostics=TemporaryFile(), returncode=None, kill=Mock())
 
+    async def wait():
+        process.returncode = 0
+        return 0
 
-class _FinishedCommand:
-    def __init__(self, stdout, stderr=b"", returncode=0):
-        self.stdin = None
-        self.stdout = _reader_with(stdout)
-        self.diagnostics = TemporaryFile()
-        self.diagnostics.write(stderr)
-        self.returncode = None
-        self._returncode = returncode
-        self.terminated = False
-
-    async def wait(self):
-        self.returncode = self._returncode
-        return self.returncode
-
-    def terminate(self):
-        self.terminated = True
-
-    def kill(self):
-        self.terminated = True
+    process.wait = wait
+    return process
 
 
 @pytest.mark.parametrize("confirmed, diagnostic", [
@@ -128,7 +117,7 @@ async def test_invocation_requires_valid_ordered_native_frames(invalid):
     start = isinstance(invalid, str) and invalid.endswith("_start")
     for suffix in suffixes:
         chunks = []
-        process = _FinishedCommand(prefix + suffix)
+        process = _finished_command(prefix + suffix)
         call = open_framed_call(process, lambda data, kind, offset: chunks.append((kind, data)),
                                diagnostics=process.diagnostics, submitting=invalid == "duplicate_start")
         try:

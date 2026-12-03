@@ -8,7 +8,7 @@ from pathlib import Path
 from dataclasses import replace
 from kkrunner import RunStore, RunManager
 
-from tests._helpers import paired_directories, reserve_submitting
+from tests._helpers import paired_directories, reserve_submitting, assert_observation_available
 from tests._helpers import named_outputs, ordinary_outputs
 from tests._helpers import execution_configuration
 
@@ -133,9 +133,7 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
             manager.retrieve_result_files(record)
     assert disk.runs() == previous_history
     assert not path.exists()
-    owner = disk.observation_lock(record)
-    assert owner.acquire(blocking=False)
-    owner.release()
+    assert_observation_available(disk, record)
     downloading, release = Event(), Event()
     original_stream = SshTarget.call_stream
 

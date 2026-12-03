@@ -14,6 +14,7 @@ from ._helpers import mapped_file_session, discover_and_collect
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -81,9 +82,7 @@ def test_execution_stages_declared_inputs_streams_and_collects(tmp_path, transfe
     from kkrunner.files import transport
     from .transfer_helpers import LoopbackSshTransport
 
-    local, remote = tmp_path / "calculation", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
+    local, remote = paired_directories(tmp_path, ("calculation", "remote"))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
     separate = root_mode != "local"
@@ -224,21 +223,15 @@ def test_remote_input_tree_policies(tmp_path, policy, required, reverse, missing
     (local / "literal").write_text("new")
     (remote / "literal").write_text("old")
     (local / "new-literal").write_text("new")
-    observations = []
-    original = file_session_module._local_stat
-
-    def observe(path, **kwargs):
-        observations.append(Path(path))
-        return original(path, **kwargs)
-
-    monkeypatch.setattr(file_session_module, "_local_stat", observe)
+    observations = Mock(wraps=file_session_module._local_stat)
+    monkeypatch.setattr(file_session_module, "_local_stat", observations)
     declarations = (FileSpec("tree", kind="directory"), "tree/data", "literal",
                     FileSpec("new-literal", optional=policy == FileSyncPolicy.NEVER),
                     FileSpec("tree/obsolete", optional=not required, write=True))
     if missing_pattern:
         (local / "alias").symlink_to(local, target_is_directory=True)
         declarations += ("new-*", FileSpec("missing-*.dat", kind="pattern", optional=True), "alias/missing-*.dat")
-    caches, calls, hashes = (), [], []
+    caches, calls = (), []
     target = _OperationLoopbackTransport()
     if policy == FileSyncPolicy.NEVER:
         extra = ("part-one.dat", "input[1].dat", "part-two.dat", "cache-only.dat")
@@ -253,11 +246,8 @@ def test_remote_input_tree_policies(tmp_path, policy, required, reverse, missing
         caches = (FileSpec("part-*.dat", kind="pattern", write=True), *extra[2:], FileSpec("cache-tree", kind="directory"),
                   FileSpec("cache-tree/nested", kind="directory"))
 
-        def observe_digest(path, **kwargs):
-            hashes.append(str(path))
-            return file_digest(path, **kwargs)
-
-        monkeypatch.setattr(queries, "file_digest", observe_digest)
+        hashes = Mock(wraps=file_digest)
+        monkeypatch.setattr(queries, "file_digest", hashes)
 
         class Target(_OperationLoopbackTransport):
             def call(self, operation, *args, **kwargs):
@@ -315,13 +305,13 @@ def test_remote_input_tree_policies(tmp_path, policy, required, reverse, missing
         assert selected.local_path == str(local / extra[0]) and selected.write and not selected.optional
         assert str(remote / extra[2]) not in members
         assert len(calls) == 1
-        assert sorted(hashes) == sorted(str(remote / name) for name in regular_inputs)
+        assert sorted(str(c.args[0]) for c in hashes.call_args_list) == sorted(str(remote / name) for name in regular_inputs)
         assert dict(files.outputs.cache_baselines) == {
             str(remote / name): file_fingerprint(remote / name) for name in cache_names}
     for name in regular_inputs:
         assert input_version(files, local / name).digest == file_digest(remote / name)
     if policy == FileSyncPolicy.MISSING:
-        assert sorted(observations) == sorted((local / "tree/new", local / "new-literal"))
+        assert sorted(Path(c.args[0]) for c in observations.call_args_list) == sorted((local / "tree/new", local / "new-literal"))
         for name in ("tree/new", "new-literal"):
             assert input_version(files, local / name).digest == file_digest(remote / name)
 
@@ -587,14 +577,8 @@ def test_remote_run_preserves_target_input_identity_and_hashes_only_requested_fi
     (local / auxiliary).write_text("new")
     (remote / auxiliary).write_text("old")
     (remote / remote_only).write_text("existing")
-    original = queries.file_digest
-    hashed = []
-
-    def observe(path, **kwargs):
-        hashed.append(Path(path).name)
-        return original(path, **kwargs)
-
-    monkeypatch.setattr(queries, "file_digest", observe)
+    hashed = Mock(wraps=queries.file_digest)
+    monkeypatch.setattr(queries, "file_digest", hashed)
     run = configured_run(_executor(), ExecutionSpec.from_declarations(
         (sys.executable, "-c", "from pathlib import Path; "
          "assert Path('remote-only.dat').read_text() == 'existing'; "
@@ -634,7 +618,7 @@ def test_remote_run_preserves_target_input_identity_and_hashes_only_requested_fi
         assert (remote / auxiliary).read_text() == "old"
     assert input_version(run.record.files, local / auxiliary) is None
     assert all(entry.kind == "file" for entry in run.record.files.inputs)
-    assert sorted(hashed) == sorted({
+    assert sorted(Path(c.args[0]).name for c in hashed.call_args_list) == sorted({
         FileSyncPolicy.ALWAYS: [],
         FileSyncPolicy.CHANGED: [primary, auxiliary],
         FileSyncPolicy.MISSING: [primary],
