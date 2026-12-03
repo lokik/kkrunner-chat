@@ -138,6 +138,8 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory, m
         ("TAU[1]/empty", "tree"), ("absent", "tree"),
         ("TAU[1]", "tree"), ("TAU[1]/a.dat", "file"), ("TAU[1]/empty", "directory"),
         ("TAU[1]/a.dat", "directory"), ("./TAU*/**/*.dat", "pattern"),
+        (str(root / "*.dat"), "pattern"), (str(root / glob.escape("literal[1].dat")), "pattern"),
+        ("**/.*.dat", "pattern"), ("**/.hidden/*.dat", "pattern"),
     ]
     target = factory()
     operation = Operation.standalone(queries.discover_members)
@@ -148,6 +150,9 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory, m
     assert groups == [
         [(str(root / "literal[1].dat"), "file")], [(str(root / "literal1.dat"), "file")],
         whole_tree, member, empty, [], whole_tree, member, empty, [], member,
+        [(str(root / name), "file") for name in ("literal1.dat", "literal[1].dat")],
+        [(str(root / "literal[1].dat"), "file")],
+        [(str(tree / ".hidden.dat"), "file")], [(str(root / ".hidden/other.dat"), "file")],
     ]
     assert set(evidence) == {path for group in groups for path, _ in group}
     assert tuple(evidence[str(tree / "a.dat")]["fingerprint"]) == queries.stat_identity((tree / "a.dat").stat())
@@ -186,11 +191,6 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory, m
     other.mkdir()
     outside = other / "outside.dat"
     outside.write_bytes(b"secret")
-    assert _matching_paths(target, str(root / "*.dat"), root) == tuple(sorted(
-        str(root / name) for name in ("literal[1].dat", "literal1.dat")))
-    assert _matching_paths(target, str(root / glob.escape("literal[1].dat")), root) == (str(root / "literal[1].dat"),)
-    assert _matching_paths(target, "**/.*.dat", root) == (str(tree / ".hidden.dat"),)
-    assert _matching_paths(target, "**/.hidden/*.dat", root) == (str(root / ".hidden" / "other.dat"),)
     paths = [tree / name for name in ("a.dat", "a b.dat", "tab\tline\nquote'\".dat",
                                         "-option.dat", "žluťoučký.dat", "[literal]*.dat")]
     for path in paths[1:]:

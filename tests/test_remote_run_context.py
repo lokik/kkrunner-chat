@@ -113,6 +113,35 @@ def test_mapping_protects_root_and_preserves_internal_aliases(tmp_path, monkeypa
             retrieve_result_files(historical, reserve=unexpected)
     assert not (root / "first").exists() and not (root / "second").exists()
 
+    target = record.execution.target
+    cache = FileEntry(remote_path="/remote/remote-only")
+    baselines = ((cache.remote_path, FileFingerprint(1, 2, 3, 4, 5, 6)),)
+    first, second, alias = root / "value", actual / "value", root / "input-alias"
+    alias.symlink_to(first)
+    primary = FileEntry(local_path=str(alias))
+    declared = FileManifest(input_path=primary.local_path, input_declarations=(primary,), stdin_path=primary.local_path,
+                            outputs=OutputFiles(caches=(cache,), cache_baselines=baselines))
+    with pytest.raises(ValueError, match="committed file mapping"):
+        prepare_submission(RunRecord.new(directory=root, target=target, files=declared),
+                           spec=ExecutionSpec.from_declarations(("unused",), directory=root))
+    directory, files = map_submission(target, declared, WorkingDirectory(str(root)), mapping, root.resolve())
+    assert files.mapping == mapping and declared.mapping is None
+    assert files.outputs.caches == (cache,)
+    assert files.outputs.cache_baselines == baselines
+    assert files.input is files.stdin is files.inputs[0]
+    assert files.input.remote_path == "/remote/value"
+    alias.unlink()
+    alias.symlink_to(second)
+    _, remapped = map_submission(target, declared, WorkingDirectory(str(root)), mapping, root.resolve())
+    assert remapped.input.remote_path == remapped.stdin.remote_path == "/remote/actual/value"
+    with pytest.raises(ValueError, match="already committed"):
+        map_submission(target, files, directory, mapping, root.resolve())
+    with monkeypatch.context() as patch:
+        patch.setattr(FileMapping, "resolve", forbidden("A materialized collection must not resolve a new namespace"))
+        for materialized in (FileManifest(input_declarations=None), FileManifest(outputs=OutputFiles(declarations=None))):
+            with pytest.raises(ValueError, match="unmaterialized declarations"):
+                map_submission(target, materialized, directory, mapping, root.resolve())
+
     alias = tmp_path / "submission-root"
     alias.symlink_to(root, target_is_directory=True)
     spec = ExecutionSpec.from_declarations(("ignored",), directory=alias,
@@ -132,36 +161,3 @@ def test_mapping_protects_root_and_preserves_internal_aliases(tmp_path, monkeypa
                          (mapping.map_remote, "/remote/file"), (mapping.map_remote, "/remote")):
         with pytest.raises(ValueError, match="outside mapped root"):
             mapper(path)
-
-
-def test_submission_preserves_remote_only_cache_and_rejects_remapping(tmp_path, monkeypatch):
-    target = SshTarget("cluster")
-    mapping = FileMapping(tmp_path.resolve(), "/remote")
-    cache = FileEntry(remote_path="/remote/remote-only")
-    baselines = ((cache.remote_path, FileFingerprint(1, 2, 3, 4, 5, 6)),)
-    first, second, alias = (tmp_path / name for name in ("first", "second", "alias"))
-    first.touch()
-    second.touch()
-    alias.symlink_to(first)
-    primary = FileEntry(local_path=str(alias))
-    declared = FileManifest(input_path=primary.local_path, input_declarations=(primary,), stdin_path=primary.local_path,
-                            outputs=OutputFiles(caches=(cache,), cache_baselines=baselines))
-    with pytest.raises(ValueError, match="committed file mapping"):
-        prepare_submission(RunRecord.new(directory=tmp_path, target=target, files=declared),
-                           spec=ExecutionSpec.from_declarations(("unused",), directory=tmp_path))
-    directory, files = map_submission(target, declared, WorkingDirectory(str(tmp_path)), mapping, tmp_path.resolve())
-    assert files.mapping == mapping and declared.mapping is None
-    assert files.outputs.caches == (cache,)
-    assert files.outputs.cache_baselines == baselines
-    assert files.input is files.stdin is files.inputs[0]
-    assert files.input.remote_path == "/remote/first"
-    alias.unlink()
-    alias.symlink_to(second)
-    _, remapped = map_submission(target, declared, WorkingDirectory(str(tmp_path)), mapping, tmp_path.resolve())
-    assert remapped.input.remote_path == remapped.stdin.remote_path == "/remote/second"
-    with pytest.raises(ValueError, match="already committed"):
-        map_submission(target, files, directory, mapping, tmp_path.resolve())
-    monkeypatch.setattr(FileMapping, "resolve", lambda *a: pytest.fail("A materialized collection must not resolve a new namespace"))
-    for materialized in (FileManifest(input_declarations=None), FileManifest(outputs=OutputFiles(declarations=None))):
-        with pytest.raises(ValueError, match="unmaterialized declarations"):
-            map_submission(target, materialized, directory, mapping, tmp_path.resolve())

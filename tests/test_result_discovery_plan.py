@@ -68,12 +68,6 @@ def test_result_plan_classifies_missing_declarations(tmp_path, monkeypatch, remo
             with pytest.raises(ValueError, match="Conflicting result roles" if cache else "Conflicting concrete member identity"):
                 availability.discover_result_files(invalid, remote_target=transport)
             assert invalid.outputs is outputs and not outputs.members
-        if remote:
-            requests = {(str(target / "*.dat"), "pattern"): None}
-            monkeypatch.setattr(transport, "call", lambda *a, **k: [])
-            with pytest.raises(ValueError, match="Discovery response does not match request count"):
-                availability.observe_members(requests, target=transport)
-            assert tuple(requests.values()) == (None,)
 
 
 @pytest.mark.parametrize("kind", ["empty", "uncollected", "remote_only", "output", "cache", "failed"])

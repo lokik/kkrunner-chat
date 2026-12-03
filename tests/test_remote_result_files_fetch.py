@@ -465,6 +465,8 @@ def test_failed_discovery_never_starts_or_retries_transfer(tmp_path, monkeypatch
     failed, error = finish_files(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
     expected = ValueError if malformed else PermissionError if failure == "permission" else FileNotFoundError
     assert isinstance(error, expected)
+    if failure in ("incomplete", "excess"):
+        assert "Discovery response does not match request count" in str(error)
     assert failed.file_failure_phase == FailurePhase.DISCOVERY
     diagnostics = failed.files.outputs.failed_declarations
     assert [(entry.local_path, entry.kind, entry.availability_state) for entry in diagnostics] == [
