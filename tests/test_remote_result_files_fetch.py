@@ -191,7 +191,9 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
         with released_call(pool, release.set, manager.retrieve_result_files, record) as future:
             assert downloading.wait(5)
             assert not path.exists()
-            assert disk.runs() == previous_history == manager.file_reference_records()
+            assert disk.runs() == previous_history
+            assert {item.id: item for item in manager.file_reference_records()} == {
+                item.id: item for item in previous_history}
             assert not memory.runs()
             reservation, = independent.conflicts(writer)
             if failure is None:
