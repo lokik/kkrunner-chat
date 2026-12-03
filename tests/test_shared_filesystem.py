@@ -81,9 +81,10 @@ def test_shared_filesystem_staging_and_finalization(tmp_path, monkeypatch, polic
     assert input_version(session.files, local / "tree" / "data").is_current(local / "tree" / "data")
     assert not (local / "stdout").exists()
     from kkrunner.files.fingerprints import file_fingerprint
-    cache, = (entry for entry in staged_files.input_members if entry.cache_only)
-    assert cache.local_path == str(local / "cache-old")
-    assert cache.version.digest is None and cache.version.fingerprint == file_fingerprint(local / "cache-old")
+    caches = {entry.local_path: entry.version for entry in staged_files.input_members if entry.cache_only}
+    assert set(caches) == {str(local / name) for name in ("cache-old", "cache-one.dat")}
+    assert all(version.digest is None and version.fingerprint == file_fingerprint(path)
+               for path, version in caches.items())
 
     from kkrunner.files.availability import prepare_target_outputs
 
