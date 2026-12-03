@@ -373,58 +373,50 @@ def test_tracked_cancel_shares_file_publication_failure(tmp_path, monkeypatch):
     assert run.state == RunState.CANCELLED
 
 
-@pytest.mark.parametrize("evidence", ["uncaptured", "unrelated", "old-first", "current-first"])
-def test_captured_outcome_input_uses_only_applicable_evidence(tmp_path, evidence):
+def test_captured_outcome_uses_current_primary_members(tmp_path):
     from dataclasses import replace
     from kkrunner.runs.processing import captured_outcome
 
-    source = tmp_path / "input.dat"
+    root, source = tmp_path / "input", tmp_path / "input.dat"
+    child = root / "child"
+    child.mkdir(parents=True)
+    member = child / "data"
+    unrelated = tmp_path / "input-sibling"
+    unrelated.mkdir()
     source.write_bytes(b"input")
+    member.write_text("original")
     old = FileEntry(source, version=FileVersion.capture(source))
     source.write_bytes(b"new input")
     current = FileEntry(source, version=FileVersion.capture(source))
-    entries = {"uncaptured": (), "unrelated": (replace(current, local_path=str(tmp_path / "other")),),
-               "old-first": (old, current), "current-first": (current, old)}[evidence]
-    files = FileManifest(input_path=str(source), input_declarations=(FileEntry(source),) if evidence == "uncaptured" else None,
-        input_members=entries, outputs=OutputFiles() if evidence == "uncaptured" else
-        OutputFiles(declarations=None, captured_at="captured"))
-    outcome = captured_outcome(RunRecord.new(directory=tmp_path, files=files).update_native(
-        ExecutionStatus(RunState.FINISHED, return_code=0)))
-    assert outcome.input_file == (str(source) if evidence == "current-first" else None)
+    record = RunRecord.new(directory=tmp_path, files=FileManifest(
+        input_path=str(source), input_declarations=(FileEntry(source),))).update_native(
+        ExecutionStatus(RunState.FINISHED, return_code=0))
 
+    def primary(files):
+        return captured_outcome(replace(record, files=files)).input_file
 
-@pytest.mark.parametrize("change", ["none", "root_missing", "member_symlink", "file_changed"])
-def test_captured_directory_input_requires_current_members(tmp_path, change):
-    from kkrunner.runs.processing import captured_outcome
+    assert primary(record.files) is None
+    files = FileManifest(input_path=str(source), input_declarations=None,
+                         outputs=OutputFiles(declarations=None, captured_at="captured"))
+    for members, expected in (((replace(current, local_path=str(tmp_path / "other")),), None),
+                              ((old, current), None), ((current, old), str(source))):
+        assert primary(replace(files, input_members=members)) == expected
 
-    root = tmp_path / "input"
-    child = root / "child"
-    child.mkdir(parents=True)
-    source = child / "data"
-    source.write_text("original")
-    unrelated = tmp_path / "input-sibling"
-    unrelated.mkdir()
-    files = FileManifest(input_declarations=None,
-        input_path=root, input_members=(
-            FileEntry(root, kind="directory", availability_state="available"),
-            FileEntry(child, kind="directory", availability_state="available"),
-            FileEntry(source, version=FileVersion.capture(source)),
-            FileEntry(unrelated, kind="directory", availability_state="available"),
-        ))
+    files = replace(files, input_path=str(root), input_members=(
+        *(FileEntry(path, kind="directory", availability_state="available") for path in (root, child, unrelated)),
+        FileEntry(member, version=FileVersion.capture(member))))
     unrelated.rmdir()
-    if change == "root_missing":
-        root.rename(tmp_path / "moved")
-    elif change == "member_symlink":
-        moved = tmp_path / "moved"
-        child.rename(moved)
-        child.symlink_to(moved, target_is_directory=True)
-    elif change == "file_changed":
-        source.write_text("changed")
-
-    outcome = captured_outcome(RunRecord.new(directory=tmp_path, files=files).update_native(
-        ExecutionStatus(RunState.FINISHED, return_code=0),
-    ))
-    assert outcome.input_file == (str(root) if change == "none" else None)
+    assert primary(files) == str(root)
+    moved = root.rename(tmp_path / "moved")
+    assert primary(files) is None
+    moved.rename(root)
+    moved = child.rename(tmp_path / "moved")
+    child.symlink_to(moved, target_is_directory=True)
+    assert primary(files) is None
+    child.unlink()
+    moved.rename(child)
+    member.write_text("changed")
+    assert primary(files) is None
 
 
 @pytest.mark.parametrize("historical, cancel_at", [(True, RunFileState.FINALIZING),

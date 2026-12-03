@@ -248,8 +248,9 @@ def test_remote_input_tree_policies(tmp_path, policy, required, reverse, missing
             path = remote / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(name)
-        declarations += tuple(FileSpec(name) for name in extra[:2])
-        caches = ("part-*.dat", *extra[2:], FileSpec("cache-tree", kind="directory"),
+        (local / extra[0]).write_text(extra[0])
+        declarations += (FileSpec("other-*.dat", kind="pattern"), FileSpec(extra[1]))
+        caches = (FileSpec("part-*.dat", kind="pattern", write=True), *extra[2:], FileSpec("cache-tree", kind="directory"),
                   FileSpec("cache-tree/nested", kind="directory"))
 
         def observe_digest(path, **kwargs):
@@ -282,6 +283,15 @@ def test_remote_input_tree_policies(tmp_path, policy, required, reverse, missing
         assert run.record.files.mapping == FileMapping(local, remote)
         return
     _, session = mapped_file_session(_executor(target), spec)
+    if policy == FileSyncPolicy.NEVER:
+        from dataclasses import replace
+
+        # The committed target spelling, not the original local pattern,
+        # determines membership; the overlapping cache adds write access.
+        declarations = tuple(replace(entry, remote_path=str(remote / "part-*.dat"))
+                             if entry.local_path == str(local / "other-*.dat") else entry
+                             for entry in session.files.inputs)
+        session.record = replace(session.record, files=replace(session.files, input_declarations=declarations))
     _, files = file_session_module.prepare_submission(session.record, spec=spec, sync=False)
     members = {entry.remote_path: entry for entry in files.inputs}
     assert not members[str(remote / "tree")].optional
@@ -301,6 +311,9 @@ def test_remote_input_tree_policies(tmp_path, policy, required, reverse, missing
         from kkrunner.files.fingerprints import file_fingerprint
 
         regular_inputs += extra[:2]
+        selected = members[str(remote / extra[0])]
+        assert selected.local_path == str(local / extra[0]) and selected.write and not selected.optional
+        assert str(remote / extra[2]) not in members
         assert len(calls) == 1
         assert sorted(hashes) == sorted(str(remote / name) for name in regular_inputs)
         assert dict(files.outputs.cache_baselines) == {

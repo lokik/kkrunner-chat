@@ -6,11 +6,10 @@ from unittest.mock import Mock, call
 
 from .transfer_helpers import LoopbackFileTransfer
 import kkrunner.client.file_session as file_session_module
-from kkrunner.files.availability import materialize_inputs
 from kkrunner.files import transport
 from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping, FileSyncPolicy, OutputFiles
 from kkrunner.files.transport import query_target_files
-from kkrunner.targets import LocalTarget, SshTarget
+from kkrunner.targets import LocalTarget
 
 
 @pytest.mark.parametrize("policy", list(FileSyncPolicy))
@@ -107,27 +106,6 @@ def test_changed_inputs_do_not_reopen_comparison(tmp_path, monkeypatch, request_
     assert digests == ({path: file_digest(path) for path in entries} if request_digests else {})
     if disappear:
         assert all(Path(path).read_text() == "same" for path in entries)
-
-
-def test_input_pattern_uses_recorded_target_namespace(tmp_path):
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    member = local / "part-one.dat"
-    member.write_text("input")
-    target_pattern = remote / "part-*.dat"
-    # The target namespace is authoritative even when a declaration's local
-    # spelling differs from its mapped source.
-    declarations = (FileEntry(local / "other-*.dat", target_pattern, kind="pattern"),)
-    cache = FileEntry(local / "cache", remote / "cache")
-    files = FileManifest(input_declarations=declarations, mapping=FileMapping(local, remote),
-        outputs=OutputFiles(caches=(FileEntry(local / "part-*.dat", target_pattern, kind="pattern", write=True), cache)))
-    plan, inputs, _ = materialize_inputs(files, remote_target=SshTarget("cluster"), separate=True)
-    target = str(remote / member.name)
-    assert list(plan) == [target, cache.remote_path]
-    assert inputs == (target,)
-    assert plan[target].local_path == str(member)
-    assert not plan[target].optional
-    assert plan[target].write
 
 
 @pytest.mark.parametrize("policy, missing", [
