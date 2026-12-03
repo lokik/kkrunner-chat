@@ -20,24 +20,28 @@ def test_regular_result_observation_respects_role_and_policy(tmp_path, policy):
         (local / names["present"]).write_text("same")
         (remote / names["present"]).write_text("same")
         (remote / names["absent"]).write_text("data")
+        (remote / f"{role}-later").write_text("not selected")
         (remote / names["dir"]).mkdir()
-        (local / names["done"]).write_text("published")
+        (local / names["done"]).write_text("another producer" if role == "cache" else "published")
         return tuple(FileEntry(local / names[name], remote / names[name], **options) for name, options in (
             ("present", {}), ("dir", {"kind": "directory"}), ("done", {"availability_state": "available"}),
-            ("skipped", {"availability_state": "skipped"}), ("absent", {}),
+            ("skipped", {"availability_state": "skipped"}),
+            ("absent", {"availability_state": "failed", "availability_message": "earlier transfer failed"}),
         ))
     files = FileManifest(mapping=FileMapping(local, remote), output_sync=policy,
         outputs=OutputFiles(declarations=None, members=members("output"), caches=members("cache")))
+    files = files.with_outputs(files.outputs.publish_results(retry_failed=True))
     result, error = file_session_module.collect_results(LoopbackFileTransfer(), files, sync=False)
     assert error is None
     absent = "skipped" if policy == FileSyncPolicy.NEVER else "available"
     for role, selected in (("output", ordinary_outputs(result.outputs)), ("cache", result.outputs.caches)):
         existing = "skipped" if role == "cache" and policy == FileSyncPolicy.MISSING else "available"
         assert [entry.availability_state for entry in selected] == [existing, absent, "available", "skipped", absent]
-        assert (local / f"{role}-done").read_text() == "published"
+        assert (local / f"{role}-done").read_text() == ("another producer" if role == "cache" else "published")
         assert not (local / f"{role}-skipped").exists()
         assert (local / f"{role}-absent").exists() == (policy != FileSyncPolicy.NEVER)
         assert (local / f"{role}-dir").is_dir() == (policy != FileSyncPolicy.NEVER)
+        assert not (local / f"{role}-later").exists()
 
 
 @pytest.mark.parametrize("request_digests, shared_source, disappear, during_digest", [

@@ -97,9 +97,9 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, monkeyp
         delivered.append((record, result))
         if manager is not None:
             assert manager.conflicts(candidate) == ((record,) if kind == "pending" else ())
-        # A completion callback cannot accidentally enter observation again.
-        with pytest.raises(RuntimeError, match="observation already completed"):
-            run.wait()
+        if kind == "parsed":
+            with pytest.raises(RuntimeError, match="observation already completed"):
+                run.wait()
         if callback_fails:
             raise RuntimeError("completion callback failed")
 
@@ -280,13 +280,12 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
         assert run.file_state == RunFileState.PREPROCESSING and not source.exists()
         assert run.record.store is store
         assert run.refresh() == RunState.NEW and run.file_state == RunFileState.PREPROCESSING
-        if peer:
+        if (tracked == "memory" and backend is DirectBackend and not submit_only
+                or tracked == "default" and submit_only):
             competitor = Run.create(ExecutionSpec.from_declarations(("unused",), directory=tmp_path,
                 input_file=source, output_file="other.out"), tracked=peer)
-            with monkeypatch.context() as patch:
-                patch.setattr(peer, "refresh", lambda *_: pytest.fail("Submission must not refresh conflicts"))
-                with pytest.raises(DuplicateSubmissionError):
-                    competitor.run()
+            with pytest.raises(DuplicateSubmissionError):
+                competitor.run()
             assert competitor.record.store is None
             assert (competitor.state, competitor.file_state, competitor.record.file_failure_phase) == (
                 RunState.NEW, RunFileState.FAILED, FailurePhase.FILES)

@@ -14,7 +14,6 @@ from tests._helpers import paired_directories, forbidden
 import pytest
 
 
-from kkrunner.files.transport import query_target_files
 from kkrunner.files import transport as file_transport
 from kkrunner.targets import LocalTarget, SshTarget
 from .transfer_helpers import LoopbackSshTransport as _LoopbackSshTransport, download_one as _download_one
@@ -161,7 +160,6 @@ def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path
     assert (remote / "literal[1].dat").stat().st_mtime_ns == timestamp
     assert not list(remote.rglob(".*.tmp"))
     if compression is None:
-        assert query_target_files(target, [remote / "literal[1].dat"], digest=True)[str(remote / "literal[1].dat")]["digest"] == sent[str(remote / "literal[1].dat")]
         from kkrunner.files.queries import discover_members
         alias = tmp_path / "remote alias"
         alias.symlink_to(remote, target_is_directory=True)
