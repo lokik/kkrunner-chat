@@ -96,7 +96,7 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     frozen = selected_outputs(outputs)
     for state in (outputs, frozen, frozen.publish_results(captured_at="captured")):
         files = replace(record.files, outputs=state)
-        restored = RunRecord.from_dict(replace(record, files=files).to_dict()).files
+        restored = loaded.files if state is outputs else RunRecord.from_dict(replace(record, files=files).to_dict()).files
         assert restored == files
         if empty:
             assert not restored.outputs.entries and restored.outputs.first_failed_file == diagnostic
