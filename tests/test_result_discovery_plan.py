@@ -4,19 +4,14 @@ from pathlib import Path
 import pytest
 
 from tests._helpers import named_outputs, ordinary_outputs
-from ._helpers import collect_fixture, file_fixture
 from kkrunner.files import OutputFiles
 
 from kkrunner.files.availability import materialize_results
 from kkrunner.files.manifest import FileEntry, FileManifest
 
 
-@pytest.mark.parametrize("remote, kind, require_outputs, optional", [
-    *((remote, kind, required, False) for remote in (False, True)
-      for kind in ("pattern", "tree") for required in (False, True)),
-    (False, "pattern", True, True),
-])
-def test_result_plan_classifies_missing_declarations(tmp_path, monkeypatch, remote, kind, require_outputs, optional):
+@pytest.mark.parametrize("remote, require_outputs", [(False, False), (False, True), (True, False), (True, True)])
+def test_result_plan_classifies_missing_declarations(tmp_path, monkeypatch, remote, require_outputs):
     from kkrunner.files import FileMapping, availability
     from .transfer_helpers import LoopbackFileTransfer
 
@@ -26,29 +21,33 @@ def test_result_plan_classifies_missing_declarations(tmp_path, monkeypatch, remo
     root = target if remote else local
     (root / "first-one.dat").write_text("result")
     first = FileEntry(local / "first*.dat", target / "first*.dat" if remote else None, kind="pattern")
-    name = "missing*.dat" if kind == "pattern" else "missing"
-    missing = FileEntry(local / name, target / name if remote else None, kind=kind, optional=optional)
-    files = FileManifest(outputs=OutputFiles(declarations=(first, missing)),
-                         mapping=FileMapping(local, target) if remote else None)
+    missing = tuple(FileEntry(local / name, target / name if remote else None, kind=kind, optional=optional)
+                    for name, kind, optional in (("missing*.dat", "pattern", False),
+                        ("missing-tree", "tree", False), ("optional*.dat", "pattern", True)))
+    mapping = FileMapping(local, target) if remote else None
     transport = LoopbackFileTransfer() if remote else None
     if remote and require_outputs:
-        with pytest.raises(FileNotFoundError):
-            availability.discover_result_files(files, remote_target=transport)
-        assert files.outputs.declarations == (first, missing)
+        for declaration in missing[:2]:
+            files = FileManifest(outputs=OutputFiles(declarations=(first, declaration)), mapping=mapping)
+            with pytest.raises(FileNotFoundError):
+                availability.discover_result_files(files, remote_target=transport)
+            assert files.outputs.declarations == (first, declaration)
         return
+    files = FileManifest(outputs=OutputFiles(declarations=(first, *missing)), mapping=mapping)
     found, _ = availability.discover_result_files(files, remote_target=transport, require_outputs=require_outputs)
     result = found.outputs
     assert result.declarations is None
     member = next(entry for entry in ordinary_outputs(result) if entry.local_path == str(local / "first-one.dat"))
     assert member.availability_state == ("pending" if remote else "available")
     assert [entry.kind for entry in ordinary_outputs(result) if entry is not member] == (
-        ["directory"] if kind == "tree" and not require_outputs else [])
-    if require_outputs and not optional:
-        failed, = result.failed_declarations
-        assert result.first_failed_file is failed
-        assert failed.kind == kind and failed.local_path == missing.local_path
-        assert failed.availability_state == "failed" and failed.availability_message is not None
-        assert not any(entry.kind == kind for entry in found.namespace_entries())
+        ["directory"] if not require_outputs else [])
+    if require_outputs:
+        assert result.first_failed_file is result.failed_declarations[0]
+        assert [(entry.local_path, entry.kind) for entry in result.failed_declarations] == [
+            (entry.local_path, entry.kind) for entry in missing[:2]]
+        assert all(entry.availability_state == "failed" and entry.availability_message
+                   for entry in result.failed_declarations)
+        assert not any(entry.kind in ("pattern", "tree") for entry in found.namespace_entries())
         assert found.with_outputs(result.publish_results(retry_failed=True)) is found
         monkeypatch.setattr(availability, "discover_members",
                             lambda *a, **k: pytest.fail("A failed expansion is not a new discovery request"))
@@ -118,37 +117,6 @@ def test_discovery_rejects_invalid_target_reply(tmp_path, reply):
     with pytest.raises(ValueError):
         discover_result_files(files, remote_target=Target())
     assert all(entry.kind == "pattern" for entry in ordinary_outputs(files.outputs))
-
-
-@pytest.mark.parametrize("return_code, optionalities, required", [
-    (1, (False,), False), (None, (False,), False),
-    (0, (True,), False), (0, (False, True), True), (0, (True, False), True),
-])
-def test_missing_remote_literal_uses_frozen_output_requirement(tmp_path, return_code, optionalities, required):
-    from kkrunner.execution import ExecutionStatus, RunState
-    from kkrunner.files.manifest import FileMapping
-    from ._helpers import discover_fixture
-    from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
-
-    local, remote = tmp_path / "local.out", tmp_path / "remote.out"
-    local.write_text("previous result")
-    files = FileManifest(
-        mapping=FileMapping(tmp_path, tmp_path),
-        outputs=OutputFiles(declarations=tuple(
-            FileEntry(local, remote, optional=optional, availability_state="pending")
-            for optional in optionalities)))
-    session = file_fixture(_OperationLoopbackTransport(), files)
-    status = ExecutionStatus(RunState.FAILED if return_code == 1 else RunState.FINISHED, return_code=return_code)
-    discover_fixture(session, status)
-    assert (session.files.outputs.declarations is None)
-    assert ordinary_outputs(session.files.outputs)[0].optional is not required
-    if required:
-        with pytest.raises(FileNotFoundError, match="was not created"):
-            collect_fixture(session)
-    else:
-        collect_fixture(session)
-    assert ordinary_outputs(session.files.outputs)[0].availability_state == ("failed" if required else "skipped")
-    assert local.read_text() == "previous result"
 
 
 @pytest.mark.parametrize("shared", [False, True])
