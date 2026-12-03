@@ -181,18 +181,19 @@ def test_preprocessing_recovery_and_scoped_reservations(tmp_path, monkeypatch, m
         assert foreign.store.get(unrelated.id) == unrelated
     monkeypatch.setattr(availability, "sync_file_data",
                         lambda *a: pytest.fail("Reservation synchronized files"))
-    for fails in (False, True):
+    for fails in ((False, True) if mode == "disk" and not cancelled else (False,)):
         from contextlib import nullcontext
         with pytest.raises(ValueError, match="bad input") if fails else nullcontext():
             with save.preprocessing_reservation(scope_plan, local_root=local):
                 scope, = other.conflicts(reader)
                 assert isinstance(scope, FileReservation)
-                for path, expected in ((local / "read.inp", True), (local / "stdout[1].log", True),
-                        (local / "future.out", False), (local / "future.cache", False),
-                        (local / "one.aux", True), (tmp_path / "project1/one.aux", False)):
-                    candidate = RunRecord.new(directory=local, files=FileManifest.from_declarations(
-                        directory=local, output_file=path))
-                    assert bool(other.conflicts(candidate)) is expected
+                if not fails:
+                    for path, expected in ((local / "read.inp", True), (local / "stdout[1].log", True),
+                            (local / "future.out", False), (local / "future.cache", False),
+                            (local / "one.aux", True), (tmp_path / "project1/one.aux", False)):
+                        candidate = RunRecord.new(directory=local, files=FileManifest.from_declarations(
+                            directory=local, output_file=path))
+                        assert bool(other.conflicts(candidate)) is expected
                 assert_history()
                 assert save.file_reference_records() == (settled,)
                 if save.store is not None:

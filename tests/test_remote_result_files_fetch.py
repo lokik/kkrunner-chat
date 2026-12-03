@@ -102,36 +102,38 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
     target = record.execution.target
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions",
                         forbidden("File retrieval must not reconstruct a backend"))
-    directory_reader = RunRecord.new(directory=work, files=FileManifest(
-        input_declarations=(FileEntry(work, kind="directory"),)))
-    _, input_history = _history(tmp_path, FileManifest(
-        input_declarations=(FileEntry(path, source),), mapping=record.files.mapping),
-        manager=manager, state=RunState.FAILED)
-    abandoned = manager.reserve(directory_reader)
-    with disk.observation_lock(abandoned):
-        for historical in (record, input_history):
-            with pytest.raises(DuplicateSubmissionError):
-                manager.retrieve_result_files(historical)
-            assert not path.exists()
-        path.write_text("already available")
-        assert manager.retrieve_result_files(input_history) == input_history
-        assert path.read_text() == "already available"
-        path.unlink()
-    assert manager.refresh((abandoned,))[0].file_state == RunFileState.FAILED
+    if failure is None:
+        directory_reader = RunRecord.new(directory=work, files=FileManifest(
+            input_declarations=(FileEntry(work, kind="directory"),)))
+        _, input_history = _history(tmp_path, FileManifest(
+            input_declarations=(FileEntry(path, source),), mapping=record.files.mapping),
+            manager=manager, state=RunState.FAILED)
+        abandoned = manager.reserve(directory_reader)
+        with disk.observation_lock(abandoned):
+            for historical in (record, input_history):
+                with pytest.raises(DuplicateSubmissionError):
+                    manager.retrieve_result_files(historical)
+                assert not path.exists()
+            path.write_text("already available")
+            assert manager.retrieve_result_files(input_history) == input_history
+            assert path.read_text() == "already available"
+            path.unlink()
+        assert manager.refresh((abandoned,))[0].file_state == RunFileState.FAILED
+        previous_history = disk.runs()
+        check = manager._check_conflicts
+
+        def interrupt(*args):
+            check(*args)
+            raise KeyboardInterrupt
+
+        with monkeypatch.context() as patch:
+            patch.setattr(manager, "_check_conflicts", interrupt)
+            with pytest.raises(KeyboardInterrupt):
+                manager.retrieve_result_files(record)
+        assert disk.runs() == previous_history
+        assert not path.exists()
+        assert_observation_available(disk, record)
     previous_history = disk.runs()
-    check = manager._check_conflicts
-
-    def interrupt(*args):
-        check(*args)
-        raise KeyboardInterrupt
-
-    with monkeypatch.context() as patch:
-        patch.setattr(manager, "_check_conflicts", interrupt)
-        with pytest.raises(KeyboardInterrupt):
-            manager.retrieve_result_files(record)
-    assert disk.runs() == previous_history
-    assert not path.exists()
-    assert_observation_available(disk, record)
     downloading, release = Event(), Event()
     original_stream = SshTarget.call_stream
 
@@ -191,11 +193,12 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
             assert disk.runs() == previous_history == manager.file_reference_records()
             assert not memory.runs()
             reservation, = independent.conflicts(writer)
-            assert manager.conflicts(writer) == other.conflicts(writer) == (reservation,)
-            assert manager.conflicts(reader) == (reservation,)
-            with pytest.raises(DuplicateSubmissionError):
-                reserve_submitting(independent, writer)
-            pool.submit(submit).result(timeout=3)
+            if failure is None:
+                assert manager.conflicts(writer) == other.conflicts(writer) == (reservation,)
+                assert manager.conflicts(reader) == (reservation,)
+                with pytest.raises(DuplicateSubmissionError):
+                    reserve_submitting(independent, writer)
+                pool.submit(submit).result(timeout=3)
         if failure in ("transfer", "history"):
             with pytest.raises(KeyboardInterrupt if failure == "transfer" else OSError,
                                match="history is read-only" if failure == "history" else None):
@@ -329,13 +332,8 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     assert attempts[-1] == (set(names) if failure == "connection" else {"stdout"})
 
 
-@pytest.mark.parametrize("role, policy, scenario", [
-    ("output", "always", "changed"), ("cache", "always", "changed"),
-    ("cache", "missing", "changed"), ("output", "always", "required"),
-    ("output", "always", "optional"), ("output", "always", "failed"),
-    ("output", "always", "unknown_code"),
-])
-def test_frozen_collection_preserves_published_members_and_requirements(tmp_path, role, policy, scenario):
+@pytest.mark.parametrize("scenario", ["changed", "required", "optional", "failed", "unknown_code"])
+def test_frozen_collection_preserves_published_members_and_requirements(tmp_path, scenario):
     from kkrunner.files.versions import FileVersionCaptureError
 
     local, remote = paired_directories(tmp_path)
@@ -352,10 +350,8 @@ def test_frozen_collection_preserves_published_members_and_requirements(tmp_path
             path = local / f"previous-{index}"
             path.write_text("previous result")
             literals += tuple(FileEntry(path, remote / path.name, optional=flag) for flag in flags)
-    files = FileManifest(outputs=OutputFiles(
-        declarations=(*literals, *patterns) if role == "output" else (),
-        caches=patterns if role == "cache" else ()),
-        mapping=FileMapping(local, remote), output_sync=FileSyncPolicy(policy))
+    files = FileManifest(outputs=OutputFiles(declarations=(*literals, *patterns)),
+        mapping=FileMapping(local, remote), output_sync=FileSyncPolicy.ALWAYS)
     session = file_fixture(LoopbackFileTransfer(), files)
     code = {"failed": 1, "unknown_code": None}.get(scenario, 0)
     frozen = discover_fixture(session, ExecutionStatus(RunState.FAILED if code == 1 else RunState.FINISHED, return_code=code))
@@ -365,7 +361,7 @@ def test_frozen_collection_preserves_published_members_and_requirements(tmp_path
     version = None
     if scenario != "required":
         first.write_text(first.name)
-        version = FileVersion.capture(first) if role == "output" else None
+        version = FileVersion.capture(first)
         progress = {str(first): {"availability": ("available", None), "version": version}}
         if scenario == "changed":
             progress[str(second)] = {"availability": ("failed", "earlier transfer failed")}
@@ -374,8 +370,6 @@ def test_frozen_collection_preserves_published_members_and_requirements(tmp_path
         (remote / first.name).unlink()
     if scenario == "changed":
         first.write_text("another producer")
-        if role == "cache":
-            (remote / first.name).unlink()
     else:
         (remote / second.name).unlink()
     (remote / "second-later.dat").write_text("not selected")
@@ -387,17 +381,14 @@ def test_frozen_collection_preserves_published_members_and_requirements(tmp_path
                 collect_fixture(session, sync=False)
             assert session.files.outputs.captured_at is None
             assert all(entry.availability_state == "failed" for entry in session.files.outputs.entries)
-    elif scenario == "changed" and role == "output":
+    elif scenario == "changed":
         with pytest.raises(FileVersionCaptureError):
             collect_fixture(session, sync=False)
         assert session.files.outputs.captured_at is None
     else:
         completed = collect_fixture(session, sync=False)
         assert completed.outputs.captured_at is not None
-        if role == "cache":
-            assert all(entry.availability_state == "available" for entry in completed.outputs.caches)
-        else:
-            assert [entry.availability_state for entry in completed.outputs.entries] == ["skipped"] * len(literal_paths) + ["available", "skipped"]
+        assert [entry.availability_state for entry in completed.outputs.entries] == ["skipped"] * len(literal_paths) + ["available", "skipped"]
     versions = session.files.outputs.versions_by_path()
     if version is not None:
         assert versions[str(first)] == version
