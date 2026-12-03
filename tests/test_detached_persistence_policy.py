@@ -124,18 +124,29 @@ def test_direct_accepts_owned_input_streams(tmp_path, monkeypatch, operation, de
             assert "".join(observed["err"]) == "error\n"
 
 
-@pytest.mark.parametrize("operation, queued", [("run", False), ("submit", False), ("run", True)])
+@pytest.mark.parametrize("operation, queued", [
+    ("run", False), ("submit", False), ("run", True),
+    pytest.param("peer", False, marks=pytest.mark.skipif(not sys.platform.startswith("linux"),
+        reason="Independent native cancellation needs Linux identity")),
+])
 def test_detached_direct_cancel_during_acceptance_preserves_native_outcome(tmp_path, monkeypatch, operation, queued):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
     from tests.test_cancellation import _join_cancel, _queued_cancel
+    from kkrunner import RunManager, RunStore, RunFileState
+    from kkrunner.runs import DuplicateSubmissionError, RunRecord
 
+    peer = operation == "peer"
+    manager = RunManager(RunStore(tmp_path / "records")) if peer else False
+    other_manager = RunManager(RunStore(manager.store.directory)) if peer else None
     if operation == "submit" and sys.platform not in ("linux", "darwin"):
         pytest.skip("Explicit wait requires a verifiable process identity")
     run = configured_run(execution_configuration(DirectBackend),
         ExecutionSpec.from_declarations(
-            (sys.executable, "-c", "import time; time.sleep(20)"), directory=tmp_path),
-        detached=True,
+            (sys.executable, "-c", "import time; print('partial', flush=True); time.sleep(20)"), directory=tmp_path,
+            output_file="output" if peer else None),
+        tracked=manager, detached=True,
+        process_result=(lambda _: pytest.fail("Cancelled calculation must not be processed")) if peer else None,
     )
     entered, release = Event(), Event()
     requests, calls = [], []
@@ -156,12 +167,21 @@ def test_detached_direct_cancel_during_acceptance_preserves_native_outcome(tmp_p
 
     def accepted(current):
         assert current.backend_id is not None
-        requests.append(current.cancel())
-        assert current.state == RunState.CANCELLED
+        if peer:
+            cancelled = pool.submit(other_manager.cancel, current.id).result(timeout=5)
+            assert cancelled.state == RunState.CANCELLED and cancelled.is_active
+            assert cancelled.file_state in (RunFileState.WAITING, RunFileState.FINALIZING)
+            assert other_manager.store.runs(active=True) == (cancelled,)
+            with pytest.raises(DuplicateSubmissionError):
+                other_manager.reserve(RunRecord.new(directory=tmp_path, files=current.record.files))
+            requests.append(cancelled)
+        else:
+            requests.append(current.cancel())
+            assert current.state == RunState.CANCELLED
 
     try:
         with ThreadPoolExecutor(max_workers=3) as pool:
-            future = pool.submit(getattr(run, operation), on_submitted=accepted)
+            future = pool.submit(run.run if peer else getattr(run, operation), on_submitted=accepted)
             cancellation = other = None
             try:
                 if queued:
@@ -178,10 +198,15 @@ def test_detached_direct_cancel_during_acceptance_preserves_native_outcome(tmp_p
             reply = cancellation.result(timeout=5) if queued else requests[0]
             if other is not None:
                 assert other.result(timeout=5) == reply
-        assert len(requests) == len(calls) == 1
+        assert len(requests) == 1 and len(calls) == int(not peer)
         assert requests[0] in (None, reply)
         assert reply.state == run.state == RunState.CANCELLED
-        assert result.return_code == reply.return_code
+        if peer:
+            final = other_manager.store.get(run.id)
+            assert final.state == RunState.CANCELLED and final.file_state == RunFileState.DONE
+            assert final.return_code is not None and not other_manager.store.runs(active=True)
+        else:
+            assert result.return_code == reply.return_code
         assert run._native_scope is None
     finally:
         if (sys.platform.startswith("linux") and run.backend_id is not None

@@ -152,15 +152,17 @@ def test_remote_input_capture_uses_each_target_receipt(tmp_path, monkeypatch, po
 @pytest.mark.parametrize("case", [
     "separate", "aliases", "retained", "published", "conflict", "role-conflict", "role-alias",
     "rewrite-always", "rewrite-missing",
+    "pending-same", "pending-changed", "pending-metadata", "pending-retained",
 ])
 def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path, monkeypatch, case):
     from pathlib import Path
-    from kkrunner.files.versions import FileVersion
+    from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 
+    pending = case.startswith("pending-")
     local, remote = paired_directories(tmp_path)
     (local / "actual").mkdir()
     second_dir = local / "alias"
-    if case == "separate":
+    if case == "separate" or pending:
         second_dir.mkdir()
     else:
         second_dir.symlink_to(local / "actual", target_is_directory=True)
@@ -169,23 +171,32 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
     first = local / "actual" / source.name
     second = second_dir / source.name
     rewrite = case.startswith("rewrite-")
-    if rewrite or case in ("retained", "published", "conflict", "role-conflict", "role-alias"):
+    if rewrite or pending or case in ("retained", "published", "conflict", "role-conflict", "role-alias"):
         first.write_text("result")
         inode = first.stat().st_ino
-    previous = FileVersion.capture(first, strict=True) if case == "published" else None
+    previous = (FileVersion.capture(first, strict=True, digest=case != "pending-metadata")
+                if pending or case == "published" else None)
+    if pending and case != "pending-same":
+        source.write_text("changed result")
+        if case == "pending-retained":
+            first.write_text("changed result")
+    if pending and case != "pending-retained":
+        first.unlink()
     other_source = source
-    if case in ("conflict", "role-conflict"):
+    if pending or case in ("conflict", "role-conflict"):
         other_source = remote / "other"
         other_source.write_text("result")
     entries = (FileEntry(first, source, version=previous,
-                         availability_state="available" if previous else "pending"),
+                         availability_state="available" if case == "published" else "pending"),
                FileEntry(second, other_source))
     mixed_roles = case.startswith("role-")
     files = FileManifest(
         outputs=OutputFiles(declarations=None, members=entries[:1] if mixed_roles else entries,
-                            caches=entries[1:] if mixed_roles else ()), mapping=FileMapping(local, remote),
+                            caches=entries[1:] if mixed_roles else (),
+                            stdout_index=0 if pending else None, stderr_index=1 if pending else None),
+        mapping=FileMapping(local, remote),
         output_sync=(FileSyncPolicy.MISSING if case == "rewrite-missing" else
-                     FileSyncPolicy.CHANGED if case in ("retained", "conflict") else FileSyncPolicy.ALWAYS),
+                     FileSyncPolicy.CHANGED if case in ("retained", "conflict", "pending-retained") else FileSyncPolicy.ALWAYS),
     )
     observe = Mock(wraps=transport.query_target_files)
 
@@ -211,9 +222,40 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
             return capture(files, **kwargs)
 
         monkeypatch.setattr(availability, "snapshot_result_files", changed)
-    collected, error = file_session_module.collect_results(
-        LoopbackFileTransfer(), files, sync=False,
-    )
+    target = LoopbackFileTransfer()
+    if pending:
+        from kkrunner.runs import RunRecord
+        from kkrunner.runs.processing import finish_files
+        from kkrunner.execution import ExecutionStatus, RunState
+        from kkrunner.backends.config import BackendConfig
+
+        cancelled = case == "pending-same"
+        record = RunRecord.new(directory=local, remote_directory=remote, target=target,
+            backend=BackendConfig("unavailable-test-backend"), files=files)
+        if cancelled:
+            record = record.update_native(ExecutionStatus(RunState.RUNNING))
+        completed, error = finish_files(record.update_native(ExecutionStatus(
+            RunState.CANCELLED if cancelled else RunState.FINISHED, None if cancelled else 0)))
+        out, err = completed.files.outputs.stdout, completed.files.outputs.stderr
+        if cancelled:
+            assert error is None and completed.files.outputs.captured_at is not None
+            assert completed.state == RunState.CANCELLED
+            assert out.version.digest == previous.digest and out.version.is_current(first)
+            assert err.version.is_current(second) and second.read_text() == "result"
+        else:
+            assert completed.files.outputs.captured_at is None
+            assert out.availability_state == "failed" and out.version is previous
+            if case == "pending-changed":
+                assert isinstance(error, OSError) and "expected digest" in str(error)
+                assert not first.exists() and err.availability_state == "available"
+                assert err.version.is_current(second)
+            else:
+                assert isinstance(error, FileVersionCaptureError)
+                assert not second.exists() and first.exists() == (case == "pending-retained")
+                if first.exists():
+                    assert first.read_text() == "changed result"
+        return
+    collected, error = file_session_module.collect_results(target, files, sync=False)
     if rewrite:
         assert isinstance(error, OSError) and "File identity changed before capture" in str(error)
         assert collected.outputs.captured_at is None
