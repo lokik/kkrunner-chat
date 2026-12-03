@@ -293,7 +293,7 @@ class RunRecord:
         """Classify collection evidence; skip confirms that no producer was started."""
         producer_error, no_producer = self.collection_preflight(collection_error)
         files = self.files if files is None else files
-        skip |= no_producer
+        skip = skip or no_producer
         if skip:
             producer_error = None
             files = files.with_outputs(files.outputs.publish_results(pending=("skipped", None)))
@@ -375,12 +375,6 @@ class RunRecord:
             file_state = RunFileState.DONE
         return _changed_record(self, files=files, file_state=file_state,
                                file_failure_phase=file_failure_phase, file_message=file_message)
-
-    def recover_preprocessing(self):
-        """Settle an abandoned preprocessing reservation under file ownership."""
-        return self._update(lambda latest: latest._with_files(**latest._collection_fields(
-            skip=True, collection_error="Client preprocessing was interrupted before submission",
-        )) if latest.file_state == RunFileState.PREPROCESSING else latest)
 
     def publish_restored_files(self, updates):
         """Publish restored availability without replacing captured identities."""

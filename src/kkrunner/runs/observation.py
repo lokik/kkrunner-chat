@@ -97,7 +97,7 @@ def apply_file_observation(record, *, status=None, before=None, collect=False,
                             retrieve_ended=False):
     """Merge facts and settle a stored record under its file reservation."""
     # Only an unobserved terminal publication needs the ownership decision.
-    if status is not None and status.output_pending is not None:
+    if status is not None and (status.output_pending is not None or not record.native_observation_pending):
         record = record.update_native(status, before=before)
         status = None
     if status is None and not record.collection_phase():
@@ -156,7 +156,10 @@ def _refresh_owned(record, *, retrieve_ended):
     with ExitStack() as ownership:
         try:
             store, owned = ownership.enter_context(file_ownership(record, required=False))
-            latest = record.recover_preprocessing() if owned is not None else resolve_record(record, store)
+            latest = resolve_record(record, store)
+            if owned is not None and latest.file_state == RunFileState.PREPROCESSING:
+                latest = latest.settle_collection(skip=True,
+                    collection_error="Client preprocessing was interrupted before submission")
         except FileNotFoundError:
             if record.file_state == RunFileState.PREPROCESSING:
                 return None, None
