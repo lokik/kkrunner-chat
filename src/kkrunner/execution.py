@@ -52,7 +52,6 @@ def merge_terminal_outcome(current, code, observed, observed_code):
 class RunFileState(str, Enum):
     """Client file ownership and processing, independent of execution."""
 
-    NEW = "new"
     PREPROCESSING = "preprocessing"
     WAITING = "waiting"
     # The producer decision is confirmed; the manifest owns discovery progress.

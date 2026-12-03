@@ -12,13 +12,13 @@ from kkrunner.targets import SshTarget
 
 
 @pytest.mark.parametrize("filesystem, policy, phase, explicit", [
-    ("local", "never", RunFileState.NEW, True),
-    ("shared", "never", RunFileState.NEW, False),
-    ("shared", "changed", RunFileState.NEW, True),
-    ("separate", "never", RunFileState.NEW, False),
-    ("separate", "changed", RunFileState.NEW, False),
-    ("separate", "never", RunFileState.NEW, True),
-    ("separate", "never", RunFileState.NEW, "stream"),
+    ("local", "never", RunFileState.WAITING, True),
+    ("shared", "never", RunFileState.WAITING, False),
+    ("shared", "changed", RunFileState.WAITING, True),
+    ("separate", "never", RunFileState.WAITING, False),
+    ("separate", "changed", RunFileState.WAITING, False),
+    ("separate", "never", RunFileState.WAITING, True),
+    ("separate", "never", RunFileState.WAITING, "stream"),
     ("local", "never", RunFileState.FINALIZING, False),
     ("shared", "changed", RunFileState.FINALIZING, True),
     ("separate", "never", RunFileState.FINALIZING, True),
@@ -52,10 +52,10 @@ def test_reservations_follow_phase_role_and_filesystem(tmp_path, filesystem, pol
             replace(declaration, remote_path="/work/stdout"), *files.outputs.declarations[1:])))
     record = RunRecord.new(directory=tmp_path, remote_directory="/work" if remote else None,
                            target=SshTarget("cluster") if remote else None, files=files)
-    if phase != RunFileState.NEW:
+    if phase != RunFileState.WAITING:
         record = replace(record, state=RunState.FINISHED, file_state=phase)
 
-    if phase == RunFileState.NEW:
+    if phase == RunFileState.WAITING:
         local_read = {"input", "cache"} | (collected if filesystem == "separate" and policy == "never" else set())
         local_write = (set(producer_names) if filesystem != "separate" else
                        set(collected) if policy == "changed" else set())

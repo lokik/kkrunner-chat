@@ -26,7 +26,7 @@ from kkrunner.support.durability import (
 )
 from kkrunner.support.file_locks import FileLock
 
-_RUN_RECORD_SCHEMA_VERSION = 27
+_RUN_RECORD_SCHEMA_VERSION = 29
 
 
 class ActiveRunDeletionError(RuntimeError):
@@ -180,7 +180,7 @@ class RunRecord:
         return cls(
             id=run_id if run_id is not None else f"{now[:10].replace('-', '')}-{uuid4().hex}",
             state=RunState.NEW,
-            file_state=RunFileState.NEW,
+            file_state=RunFileState.WAITING,
             created_at=now,
             updated_at=now,
             metadata={} if metadata is None else metadata,
@@ -211,13 +211,11 @@ class RunRecord:
                 # Identity-only or stale replies cannot decide producer publication.
                 return _changed_record(latest, **changes)
             native = changes["state"]
-            if (latest.state == RunState.NEW and native == RunState.CANCELLED
-                    and latest.file_state == RunFileState.NEW
-                    and latest.execution.backend_id is None and backend_id is None):
+            if latest.can_submit and native == RunState.CANCELLED and backend_id is None:
                 # No producer or staging owner exists. Settle unused declarations
                 # directly rather than pretending output has been published.
                 changes.update(latest._collection_fields(skip=True))
-            elif latest.file_state in (RunFileState.NEW, RunFileState.WAITING):
+            elif latest.file_state == RunFileState.WAITING:
                 # The producer supplied its final decision, not a file plan.
                 # Discovery and collection retain the same file reservation.
                 error = status.file_error
@@ -225,7 +223,7 @@ class RunRecord:
                     if status.publication_observed or (recover_unobserved and status.output_pending is None):
                         changes["file_state"] = RunFileState.FINALIZING
                     elif status.output_pending is not False:
-                        changes["file_state"], error = RunFileState.WAITING, None
+                        error = None
                     else:
                         return _changed_record(latest, **changes)
                 elif error is None and not (
@@ -251,9 +249,14 @@ class RunRecord:
         ), before=before, backend_id=backend_id)
 
     @property
+    def can_submit(self):
+        return (self.state == RunState.NEW and self.file_state == RunFileState.WAITING
+                and self.execution.backend_id is None)
+
+    @property
     def native_observation_pending(self):
         """Whether native exit or producer publication is still unconfirmed."""
-        return not self.state.is_terminal or self.file_state in (RunFileState.NEW, RunFileState.WAITING)
+        return not self.state.is_terminal or self.file_state == RunFileState.WAITING
 
     @property
     def native_query(self):

@@ -175,7 +175,6 @@ def test_settles_cancelled_processing_only_after_owner_releases(
     calls = []
     if race:
         stale = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
-        stale = stale.update_files(file_state=RunFileState.WAITING)
 
         def status(target, operation, identities):
             assert operation.method == "status" and identities == ["native"]
@@ -266,7 +265,6 @@ def test_refresh_needs_native_publication_not_return_code(tmp_path, monkeypatch,
     else:
         record = manager.store.save(RunRecord.new(directory=tmp_path, target=client.target, backend=client.backend))
         record = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
-        record = record.update_files(file_state=RunFileState.WAITING)
         record = record.update_native(ExecutionStatus(RunState.FINISHED, output_pending=pending))
         run = Run(record=record)
     assert record.state == RunState.FINISHED and record.return_code is None

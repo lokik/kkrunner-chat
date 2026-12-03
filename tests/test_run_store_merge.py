@@ -36,7 +36,6 @@ def test_stale_native_replies_preserve_latest_evidence(tmp_path, monkeypatch, me
     assert current.file_message == "producer diagnostic"
     resumed = current.update_native(ExecutionStatus(RunState.RUNNING))
     assert resumed.file_message is None
-    resumed = resumed.update_files(file_state=RunFileState.WAITING)
     peer = store if memory else RunStore(store.directory)
     reference = peer.get(resumed.id)
     queued = reference.update_native(ExecutionStatus(RunState.QUEUED))
@@ -64,9 +63,9 @@ def test_stale_native_replies_preserve_latest_evidence(tmp_path, monkeypatch, me
                     {"failure_phase": FailurePhase.EXECUTION}, {"message": "new diagnostic"}):
         latest = replace(before, **changes)
         assert latest.update_native(ExecutionStatus(RunState.UNKNOWN), before=before) is latest
-    latest = before.update_files(file_state=RunFileState.WAITING)
+    latest = before.update_files(file_state=RunFileState.FAILED, file_message="file lifecycle failed")
     queued = latest.update_native(ExecutionStatus(RunState.QUEUED), before=before)
-    assert queued.state == RunState.QUEUED and queued.file_state == RunFileState.WAITING
+    assert queued.state == RunState.QUEUED and queued.file_state == RunFileState.FAILED
 
 
 _EXIT_CASES = [
@@ -125,7 +124,7 @@ def test_native_exit_evidence_is_merged_independently_of_storage(tmp_path, stora
 def test_stale_replies_cannot_reverse_producer_decision(tmp_path, error):
     running = RunRecord.new(directory=tmp_path).update_native(
         ExecutionStatus(RunState.RUNNING), backend_id="native")
-    pending = running.update_files(file_state=RunFileState.WAITING).update_native(
+    pending = running.update_native(
         ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True))
     status = (ExecutionStatus(RunState.UNKNOWN, file_error=error) if error is not None
               else ExecutionStatus(RunState.FINISHED, return_code=0))
