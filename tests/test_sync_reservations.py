@@ -64,7 +64,8 @@ def test_reservations_follow_phase_role_and_filesystem(tmp_path, filesystem, pol
         if stream:
             local_write.add("stdout")
         target_read = {"input", "cache", "remote-cache"}
-        target_write = producer_names | target_only | ({"input"} if filesystem == "separate" and policy == "changed" else set())
+        target_write = producer_names | target_only | ({"input"} if (filesystem == "separate" and policy == "changed")
+                                                       or (filesystem == "shared" and explicit) else set())
     else:
         local_read, local_write = ({"input"}, collected) if filesystem == "separate" and policy == "changed" else (
             collected | {"input"}, set())

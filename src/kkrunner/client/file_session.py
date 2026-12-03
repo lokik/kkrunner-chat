@@ -247,7 +247,6 @@ def collect_files(target, files, *, phase="output", require_outputs=True, local_
             (role != "cache" and not entry.cache_only and
              (digest_regular_files or not upload and policy != FileSyncPolicy.ALWAYS
               or primary is not None and primary.matches(entry.local_path)))
-            or policy == FileSyncPolicy.NEVER and not upload
             for role, entry, _ in items)] if remote else False
         options = dict(root=root, digest=digest)
         if remote and upload and policy == FileSyncPolicy.CHANGED:

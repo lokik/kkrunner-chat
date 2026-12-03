@@ -151,7 +151,7 @@ def test_mapping_protects_root_and_preserves_internal_aliases(tmp_path, monkeypa
         patch.setattr(FileMapping, "resolve", forbidden("A materialized collection must not resolve a new namespace"))
         for materialized in (FileManifest(input_declarations=None), FileManifest(outputs=OutputFiles(declarations=None))):
             with pytest.raises(ValueError, match="unmaterialized declarations"):
-                map_submission(target, materialized, directory, mapping)
+                map_submission(target, materialized, WorkingDirectory(str(root)), mapping)
 
     alias = tmp_path / "submission-root"
     alias.symlink_to(root, target_is_directory=True)

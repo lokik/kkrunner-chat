@@ -121,14 +121,14 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
             path.unlink()
         assert manager.refresh((abandoned,))[0].file_state == RunFileState.FAILED
         previous_history = disk.runs()
-        check = manager._check_conflicts
+        check = manager._conflicts
 
-        def interrupt(*args):
-            check(*args)
+        def interrupt(*args, **kwargs):
+            tuple(check(*args, **kwargs))
             raise KeyboardInterrupt
 
         with monkeypatch.context() as patch:
-            patch.setattr(manager, "_check_conflicts", interrupt)
+            patch.setattr(manager, "_conflicts", interrupt)
             with pytest.raises(KeyboardInterrupt):
                 manager.retrieve_result_files(record)
         assert disk.runs() == previous_history
