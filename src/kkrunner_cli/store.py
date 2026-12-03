@@ -7,11 +7,6 @@ import shutil
 import sys
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from kkrunner.runs.manager import RunManager
-from kkrunner.runs.records import CorruptRunRecord, RunStore
-from kkrunner.support.durability import fsync_directory
-
-
 def parser(root):
     actions = root.add_subparsers(dest="store_action", required=True)
     actions.add_parser("check", help="check the layout and active run records")
@@ -25,13 +20,17 @@ def parser(root):
 
 
 def _check(store):
+    from kkrunner.runs.records import CorruptRunRecord
+
     errors = []
     active = []
     try:
         for directory in (store.directory, store.directory / "active"):
-            if directory.exists():
-                # Path.glob may silently skip unreadable directories.
+            # Path.glob may silently skip unreadable directories.
+            try:
                 next(directory.iterdir(), None)
+            except FileNotFoundError:
+                pass
         for record in store.active_records(on_error=errors.append):
             active.append({"id": record.id, "state": record.state.value})
     except (CorruptRunRecord, OSError) as exc:
@@ -40,6 +39,8 @@ def _check(store):
 
 
 def _forget(store, identity, force):
+    from kkrunner.runs.manager import RunManager
+
     manager = RunManager(store)
     if force:
         errors = []
@@ -62,6 +63,8 @@ def _write_tree(archive, root, directory):
 
 
 def _archive(source, destination):
+    from kkrunner.support.durability import fsync_directory
+
     destination = destination.expanduser()
     destination = destination.parent.resolve() / destination.name
     if destination.is_relative_to(source):
@@ -96,6 +99,9 @@ def _confirm_delete(source):
 
 
 def run(args):
+    from kkrunner.runs.records import RunStore
+    from kkrunner.support.durability import fsync_directory
+
     if args.host or args.ssh_option:
         raise ValueError("Store maintenance is local; SSH options are not supported")
     store = RunStore(args.store)
