@@ -1,29 +1,15 @@
 """Durable completion and retry ownership without application result readers."""
-from kkrunner.files import FileEntry, FileManifest, FileVersion
-from kkrunner import MemoryRunStore
-from tests._helpers import named_outputs
-
-from kkrunner.runs.records import RunRecord
-from tests._helpers import reserve_submitting
-from tests._helpers import execution_configuration, configured_run
-
-from kkrunner.files import OutputFiles
-from threading import Event
 from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
-import asyncio
 import pytest
 
-from ._helpers import save_snapshot
-
-from tests._helpers import capture_output_fixture
-from kkrunner import RunFileState
-from kkrunner.execution import ExecutionStatus
-from kkrunner import RunState, RunStore
-from kkrunner.runs import FailurePhase
-
-from kkrunner import ExecutionSpec
+from kkrunner import ExecutionSpec, MemoryRunStore, RunFileState, RunState, RunStore
+from kkrunner.execution import ExecutionStatus, FailurePhase
+from kkrunner.files import FileEntry, FileManifest, FileVersion, OutputFiles
 from kkrunner.runs.manager import RunManager
+from kkrunner.runs.records import RunRecord
+from ._helpers import capture_output_fixture, configured_run, execution_configuration, named_outputs, reserve_submitting, save_snapshot
 
 @pytest.mark.parametrize("role, route, when", [
     ("input", "retry", "before"), ("input", "attached", "during"), ("input", "retry", "during"),
@@ -206,7 +192,7 @@ def test_historical_retry_owns_only_selected_files_and_preserves_native_outcome(
         with pytest.raises(KeyError):
             projects.project(first.id)
         with pytest.raises(RuntimeError, match="live client"):
-            manager.forget(current, force=True)
+            manager.forget(current)
         with pytest.raises(RuntimeError, match="Another client owns postprocessing"):
             manager.retry_postprocessing(failed.id, lambda _: pytest.fail("Competing processor"))
         assert current.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)) == current
@@ -309,7 +295,7 @@ def test_inspect_captured_primary_without_publishing(tmp_path, change):
         input_path=str(source),
         input_members=(FileEntry(source, version=FileVersion.capture(source)),),
         outputs=named_outputs((FileEntry(auxiliary),), stdout=FileEntry(output), stderr=FileEntry(stderr)))
-    record = manager.store.save(manager.new_record(directory=tmp_path, files=files))
+    record = manager.store.save(RunRecord.new(directory=tmp_path, files=files))
     record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
                            return_code=0, files=capture_output_fixture(files),
                            execution=record.execution.submitted("native"))

@@ -46,31 +46,30 @@ def read_captured_files(files, read, *, primary_only=False):
         if stdout is None or stdout.local_path is None or stdout.version is None:
             raise CapturedResultUnavailable("output result file is unavailable")
 
-    def verify():
-        if primary_only:
-            state = stdout.version.state(stdout.local_path)
-        else:
-            if (failed := outputs.first_failed_file):
-                raise OSError(failed.availability_message or "Output files unavailable")
-            state = outputs.state
-        if state is not FileState.CURRENT:
-            raise ValueError(f"Postprocessing requires unchanged captured files ({state.value})")
+    def verify(*, after_read=False):
+        try:
+            if primary_only:
+                state = stdout.version.state(stdout.local_path)
+            else:
+                if (failed := outputs.first_failed_file):
+                    raise OSError(failed.availability_message or "Output files unavailable")
+                state = outputs.state
+            if state is not FileState.CURRENT:
+                raise ValueError(f"Postprocessing requires unchanged captured files ({state.value})")
+        except (OSError, ValueError) as exc:
+            if after_read:
+                raise CapturedResultUnavailable(
+                    "historical output disappeared or changed during parsing" if primary_only
+                    else "Historical files changed during postprocessing"
+                ) from exc
+            if primary_only:
+                raise CapturedResultUnavailable(f"historical output is unavailable: {exc}") from exc
+            raise
 
-    try:
-        verify()
-    except (OSError, ValueError) as exc:
-        if primary_only:
-            raise CapturedResultUnavailable(f"historical output is unavailable: {exc}") from exc
-        raise
+    verify()
     input_file = current_input_file(files)
     result = read(input_file)
-    try:
-        verify()
-    except (OSError, ValueError) as exc:
-        raise CapturedResultUnavailable(
-            "historical output disappeared or changed during parsing" if primary_only
-            else "Historical files changed during postprocessing"
-        ) from exc
+    verify(after_read=True)
     if (primary_only or input_file is not None) and current_input_file(files) != input_file:
         raise CapturedResultUnavailable(
             "historical input changed during parsing" if primary_only
@@ -101,13 +100,13 @@ def complete_processing(record, process_result, *, publish=None):
     if record.file_state == RunFileState.DONE:
         # The claim settled a cancelled calculation without starting processing.
         return record, captured_outcome(record)
+    publish = publish or record.update_files
     try:
         result = read_captured_result(record, process_result)
     except Exception as exc:
-        (publish or record.update_files)(file_state=RunFileState.FAILED,
-                                        file_failure_phase=FailurePhase.POSTPROCESSING, file_message=str(exc))
+        publish(file_state=RunFileState.FAILED, file_failure_phase=FailurePhase.POSTPROCESSING, file_message=str(exc))
         raise
-    return (publish or record.update_files)(file_state=RunFileState.POSTPROCESSED), result
+    return publish(file_state=RunFileState.POSTPROCESSED), result
 
 
 def finish_files(record, *, commit=None, close_error=None, collect=True, retrieve_ended=True):
