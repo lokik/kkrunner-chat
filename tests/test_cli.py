@@ -152,6 +152,29 @@ def test_store_archive(tmp_path, monkeypatch, confirmation, deleted):
     (source / "active" / "old.json").write_text("unreadable")
     destination = tmp_path / "backup.zip"
     args = ["--store", str(source), "store", "archive", str(destination)]
+    if confirmation is None:
+        from kkrunner_cli import store
+
+        with pytest.raises(SystemExit) as exc:
+            main(args[:2] + ["store", "check"])
+        assert exc.value.code == 1
+        with pytest.raises(SystemExit):
+            main(args + ["--yes"])
+        assert not destination.exists()
+        existing = tmp_path / "existing.zip"
+        existing.write_bytes(b"existing")
+        for rejected in (existing, source / "inside.zip"):
+            with pytest.raises(SystemExit):
+                main(args[:-1] + [str(rejected), "--delete", "--yes"])
+        assert existing.read_bytes() == b"existing"
+        def fail(*args):
+            raise OSError("write failed")
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "_write_tree", fail)
+            with pytest.raises(SystemExit):
+                main(args + ["--delete", "--yes"])
+        assert not destination.exists()
+        assert (source / "active/old.json").read_text() == "unreadable"
     if confirmation is not None:
         args.append("--delete")
         monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: confirmation != "noninteractive"))
@@ -167,37 +190,6 @@ def test_store_archive(tmp_path, monkeypatch, confirmation, deleted):
     with ZipFile(destination) as archive:
         assert archive.read(".active-layout") == b"old"
         assert archive.read("active/old.json") == b"unreadable"
-
-
-def test_store_archive_failure_preserves_source_and_existing_zip(tmp_path, monkeypatch):
-    from kkrunner_cli import store
-    from kkrunner_cli.client import main
-
-    source = tmp_path / "runs"
-    source.mkdir()
-    (source / "record").write_text("data")
-    (source / ".active-layout").touch()
-    with pytest.raises(SystemExit) as exc:
-        main(["--store", str(source), "store", "check"])
-    assert exc.value.code == 1
-    existing = tmp_path / "existing.zip"
-    existing.write_bytes(b"existing")
-    args = ["--store", str(source), "store", "archive"]
-    with pytest.raises(SystemExit):
-        main(args + [str(tmp_path / "unused.zip"), "--yes"])
-    assert not (tmp_path / "unused.zip").exists()
-    for destination in (existing, source / "inside.zip"):
-        with pytest.raises(SystemExit):
-            main(args + [str(destination), "--delete", "--yes"])
-        assert (source / "record").exists()
-    assert existing.read_bytes() == b"existing"
-    destination = tmp_path / "failed.zip"
-    def fail(*args):
-        raise OSError("write failed")
-    monkeypatch.setattr(store, "_write_tree", fail)
-    with pytest.raises(SystemExit):
-        main(args + [str(destination), "--delete", "--yes"])
-    assert (source / "record").exists() and not destination.exists()
 
 
 def test_store_check_and_forget(tmp_path, monkeypatch, capsys):
