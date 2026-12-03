@@ -343,6 +343,25 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     (remote / "empty-new.dat").write_text("later")
     (remote / "optional[1].dat").write_text("later")
     retry = True
+    if processing:
+        # A retry cannot discover a replacement identity, even after the
+        # producer changes or removes a file at its original source path.
+        source = remote / failed_name
+        version = missing.version
+        original = source.read_bytes()
+        for content, diagnostic in ((b"different result", "expected digest"), (None, "not retrieved")):
+            if content is None:
+                source.unlink()
+            else:
+                source.write_bytes(content)
+            saved = manager.collect_files(saved)
+            member = getattr(saved.files.outputs, failed_name)
+            assert saved.file_state == RunFileState.FAILED
+            assert member.version == version and diagnostic in member.availability_message
+            assert not (local / failed_name).exists()
+            assert saved.files.outputs.pending_downloads == ((str(local / failed_name), (str(local / failed_name),)),)
+            assert not acknowledgements
+        source.write_bytes(original)
 
     finished = manager.collect_files(saved)
     assert (finished.state, finished.return_code) == (state, status.return_code)
@@ -870,41 +889,3 @@ def assert_restored_stream_replay(record, stdout, stderr, literal, monkeypatch):
             replacement.replace(err)
 
     replay(stdout, stderr, [out_chunk, err_chunk], receive=replace_during_replay)
-
-
-@pytest.mark.parametrize("case", ["same", "changed", "missing", "published"])
-def test_collection_preserves_previous_identity(tmp_path, case):
-    local, remote = paired_directories(tmp_path)
-    first, second = local / "first", local / "second"
-    first.write_text("original result")
-    original = FileVersion.capture(first)
-    if case == "published":
-        first.write_text("another producer")
-    else:
-        first.unlink()
-    if case in ("same", "changed"):
-        (remote / first.name).write_text("original result" if case == "same" else "different result")
-    (remote / second.name).write_text("independent result")
-    stdout = FileEntry(first, remote / first.name, version=original,
-                       availability_state="available" if case == "published" else "failed")
-    stderr = FileEntry(second, remote / second.name, version=FileVersion.capture(remote / second.name))
-    pending = tuple((str(path), (str(path),)) for path in ((second,) if case == "published" else (first, second)))
-    record = RunRecord.new(
-        directory=local, remote_directory=remote, target=SshTarget("loopback"),
-        backend=BackendConfig("unavailable-test-backend"), files=FileManifest(
-            outputs=named_outputs(stdout=stdout, stderr=stderr, concrete=True, captured_at="captured", pending_downloads=pending),
-            mapping=FileMapping(local, remote), output_sync=FileSyncPolicy.ALWAYS),
-    )
-    confirmed, error = finish_files(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
-    outputs = confirmed.files.outputs
-    assert outputs.stderr.version.is_current(second)
-    assert outputs.stdout.version == original
-    if case in ("same", "published"):
-        assert error is None and outputs.captured_at is not None and outputs.pending_downloads == ()
-        assert outputs.stdout.version.is_current(first) == (case == "same")
-    else:
-        assert isinstance(error, OSError)
-        assert ("expected digest" if case == "changed" else "not retrieved") in str(error)
-        assert outputs.stdout.availability_state == "failed"
-        assert outputs.pending_downloads == ((str(first), (str(first),)),)
-        assert not first.exists()

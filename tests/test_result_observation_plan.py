@@ -17,6 +17,9 @@ from kkrunner.targets import LocalTarget
     (False, False, False, False), (True, True, False, False), (False, True, True, False),
     (True, False, False, True), (True, False, True, True),
     (False, False, False, "late_destination"),
+    *((True, True, missing, policy) for policy, missing in (
+        (FileSyncPolicy.MISSING, False), (FileSyncPolicy.MISSING, True),
+        (FileSyncPolicy.ALWAYS, False), (FileSyncPolicy.CHANGED, False))),
 ])
 def test_changed_inputs_do_not_reopen_comparison(tmp_path, monkeypatch, request_digests, shared_source, disappear, during_digest):
     from pathlib import Path
@@ -24,14 +27,25 @@ def test_changed_inputs_do_not_reopen_comparison(tmp_path, monkeypatch, request_
     from kkrunner.files.versions import FileVersion
 
     local, remote = paired_directories(tmp_path)
+    stable = isinstance(during_digest, FileSyncPolicy)
+    policy = during_digest if stable else FileSyncPolicy.MISSING if during_digest == "late_destination" else FileSyncPolicy.CHANGED
     late_destination = during_digest == "late_destination"
     entries = {}
-    for name in (("one",) if during_digest else ("one", "two")):
+    for name in (("one",) if during_digest and not stable else ("one", "two")):
         source, target = local / ("shared" if shared_source else name), remote / name
-        source.write_text("same" if during_digest else "different size")
-        if not late_destination:
-            target.write_text("same")
+        source.write_text("shared" if stable else "same" if during_digest else "different size")
+        if not late_destination and not (stable and disappear):
+            target.write_text(name if stable else "same")
         entries[str(target)] = FileEntry(source, target)
+    caches = ()
+    if stable:
+        (remote / "empty").touch()
+        (remote / "directory").mkdir()
+        for name in ("empty", "absent", "directory"):
+            entries[str(remote / name)] = FileEntry(local / name, remote / name, optional=True)
+        for root in (local, remote):
+            (root / "cache").write_text("cache")
+        caches = (FileEntry(local / "cache", remote / "cache"),)
     from kkrunner.files import queries, versions
     sources = set(entry.local_path for entry in entries.values())
     observed, uploads, reads = [], [], []
@@ -60,7 +74,7 @@ def test_changed_inputs_do_not_reopen_comparison(tmp_path, monkeypatch, request_
 
     def digest(path, before, **kwargs):
         reads.append(str(path))
-        if during_digest and not late_destination:
+        if during_digest and not late_destination and not stable:
             change(path)
         return contents(path, before, **kwargs)
 
@@ -73,15 +87,33 @@ def test_changed_inputs_do_not_reopen_comparison(tmp_path, monkeypatch, request_
     monkeypatch.setattr(transport, "put_files", upload)
     monkeypatch.setattr(versions, "observe_file_contents", digest)
     files = FileManifest(mapping=FileMapping(local, remote), input_declarations=tuple(entries.values()),
-                         input_sync=FileSyncPolicy.MISSING if late_destination else FileSyncPolicy.CHANGED)
+                         input_sync=policy, outputs=OutputFiles(caches=caches))
     target = Target()
     retained = during_digest and disappear
-    with nullcontext() if retained else pytest.raises(OSError):
+    with nullcontext() if stable or retained else pytest.raises(OSError):
         captured, transfers = file_session_module.collect_files(target, files, phase="input", sync=False,
                                                                 digest_regular_files=request_digests)
         captured, error = file_session_module.transfer_files(target, captured, uploads=transfers, sync=False)
         if error is not None:
             raise error
+    if stable:
+        assert error is None
+        assert all(member.version is not None for member in captured.input_members)
+        assert all(path in {entry.remote_path for entry in captured.input_members} for path in transfers)
+        assert reads.count(str(local / "shared")) == int(disappear or policy != FileSyncPolicy.MISSING)
+        assert len(observed) == len(set(observed))
+        assert [entry.remote_path for entry in captured.inputs] == [str(remote / name) for name in ("one", "two", "empty")]
+        monkeypatch.setattr(queries, "file_observation", observation)
+        monkeypatch.setattr(versions, "observe_file_contents", contents)
+        for entry in captured.input_members:
+            assert entry.version.fingerprint == FileVersion.capture(entry.remote_path, digest=False).fingerprint
+            assert entry.cache_only == (entry.remote_path == str(remote / "cache"))
+            if not entry.cache_only:
+                assert entry.version.digest == FileVersion.capture(entry.remote_path).digest
+        assert [(remote / name).read_text() for name in ("one", "two")] == (
+            ["shared"] * 2 if disappear or policy != FileSyncPolicy.MISSING else ["one", "two"])
+        assert not any((local / name).exists() for name in ("empty", "absent", "directory"))
+        return
     if late_destination:
         assert list(remote.iterdir()) == [remote / "one"]
         assert (remote / "one").read_text() == "another producer"
@@ -99,53 +131,6 @@ def test_changed_inputs_do_not_reopen_comparison(tmp_path, monkeypatch, request_
     else:
         assert all(identity.fingerprint is not None and identity.digest is None for _, _, identity in uploads)
 
-
-@pytest.mark.parametrize("policy, missing", [
-    (FileSyncPolicy.MISSING, False), (FileSyncPolicy.MISSING, True),
-    (FileSyncPolicy.ALWAYS, False), (FileSyncPolicy.CHANGED, False),
-])
-def test_remote_input_capture_uses_each_target_receipt(tmp_path, monkeypatch, policy, missing):
-    from kkrunner.files.versions import FileVersion
-
-    local, remote = paired_directories(tmp_path)
-    source = local / "source"
-    source.write_text("shared")
-    first, second, cache, empty, absent, directory = (
-        str(remote / name) for name in ("first", "second", "cache", "empty", "absent", "directory"))
-    for name in (() if missing else ("first", "second")):
-        (remote / name).write_text(name)
-    (remote / "empty").touch()
-    (remote / "directory").mkdir()
-    (local / "cache").write_text("cache")
-    (remote / "cache").write_text("cache")
-    files = FileManifest(input_declarations=(FileEntry(source, first), FileEntry(source, second),
-        *(FileEntry(local / name, path, optional=True)
-          for name, path in (("empty", empty), ("absent", absent), ("directory", directory)))),
-        outputs=OutputFiles(caches=(FileEntry(local / "cache", cache),)),
-        mapping=FileMapping(local, remote), input_sync=policy)
-    from kkrunner.files import queries, versions
-    capture = Mock(wraps=versions.observe_file_contents)
-    observe = Mock(wraps=queries.file_observation)
-    monkeypatch.setattr(versions, "observe_file_contents", capture)
-    monkeypatch.setattr(queries, "file_observation", observe)
-    target = LoopbackFileTransfer()
-    captured, transfers = file_session_module.collect_files(target, files, phase="input", sync=False)
-    assert all(member.version is not None for member in captured.input_members)
-    assert all(path in {entry.remote_path for entry in captured.input_members} for path in transfers)
-    captured, error = file_session_module.transfer_files(target, captured, uploads=transfers, sync=False)
-    assert error is None
-    assert sum(str(c.args[0]) == str(source) for c in capture.call_args_list) == int(missing or policy != FileSyncPolicy.MISSING)
-    inspected = [c.args[0] for c in observe.call_args_list]
-    assert len(inspected) == len(set(inspected))
-    assert [entry.remote_path for entry in captured.inputs] == [first, second, empty]
-    assert [entry.version.digest for entry in captured.inputs] == [
-        item.digest for item in query_target_files(LocalTarget(), [first, second, empty], digest=True).values()]
-    assert [(remote / name).read_text() for name in ("first", "second")] == (
-        ["shared", "shared"] if missing or policy != FileSyncPolicy.MISSING else ["first", "second"])
-    for entry in captured.input_members:
-        assert entry.version.fingerprint == FileVersion.capture(entry.remote_path, digest=False).fingerprint
-        assert entry.cache_only == (entry.remote_path == cache)
-    assert not any((local / name).exists() for name in ("empty", "absent", "directory"))
 
 @pytest.mark.parametrize("case", [
     "separate", "aliases", "retained", "published", "published-changed", "unbound", "conflict", "role-conflict", "role-alias",

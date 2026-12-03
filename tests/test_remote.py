@@ -539,44 +539,6 @@ def test_remote_cache_transfers_only_changed_members_and_needed_directories(
             assert (local / name / "data").read_bytes() == (remote / name / "data").read_bytes()
 
 
-@pytest.mark.parametrize("kind", ("file", "symlink", "dangling"))
-def test_directory_transfer_rejects_non_directory_local_path(tmp_path, kind):
-    from kkrunner.files.manifest import FileEntry, FileManifest
-    from kkrunner.client.file_session import collect_files
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    remote.mkdir()
-    (remote / "data").write_text("remote")
-    if kind == "file":
-        local.write_text("local")
-    else:
-        destination = tmp_path / "other"
-        if kind == "symlink":
-            destination.mkdir()
-            (destination / "data").write_text("local")
-        local.symlink_to(destination, target_is_directory=True)
-
-    mapping = FileMapping(tmp_path, tmp_path)
-    entry = FileEntry(local, remote, kind="tree")
-    target = LoopbackFileTransfer()
-    for role in ("input", "output"):
-        files = FileManifest(input_declarations=(entry,) if role == "input" else (),
-                             outputs=OutputFiles(declarations=(entry,) if role == "output" else ()),
-                             mapping=mapping, input_sync=FileSyncPolicy.ALWAYS, output_sync=FileSyncPolicy.ALWAYS)
-        with pytest.raises(OSError if role == "output" and kind == "file" else ValueError, match="directory"):
-            if role == "input":
-                collect_files(target, files, phase="input", sync=False)
-            else:
-                discover_and_collect(file_fixture(target, files), ExecutionStatus(RunState.FINISHED, return_code=0))
-        assert (remote / "data").read_text() == "remote"
-        if kind == "file":
-            assert local.read_text() == "local"
-        else:
-            assert local.is_symlink()
-            if kind == "symlink":
-                assert (destination / "data").read_text() == "local"
-
-
 @pytest.mark.parametrize("inside", [False, True])
 @pytest.mark.parametrize("tree", [False, True])
 def test_mapped_result_download_respects_source_root(tmp_path, inside, tree):
@@ -597,6 +559,33 @@ def test_mapped_result_download_respects_source_root(tmp_path, inside, tree):
         mapped.symlink_to(source)
         destination = local / mapped.name
     source.write_bytes(b"payload")
+    if tree and inside:
+        entry = FileEntry(destination, mapped, kind="tree")
+        mapping = FileMapping(local, remote)
+        other = local / "other"
+        for kind in ("file", "dangling", "symlink"):
+            if kind == "file":
+                destination.write_text("local")
+            else:
+                if kind == "symlink":
+                    other.mkdir()
+                    (other / "data").write_text("local")
+                destination.symlink_to(other, target_is_directory=True)
+            for role in ("input", "output"):
+                manifest = FileManifest(input_declarations=(entry,) if role == "input" else (),
+                    outputs=OutputFiles(declarations=(entry,) if role == "output" else ()),
+                    mapping=mapping, input_sync=FileSyncPolicy.ALWAYS, output_sync=FileSyncPolicy.ALWAYS)
+                with pytest.raises(OSError if role == "output" and kind == "file" else ValueError, match="directory"):
+                    if role == "input":
+                        file_session_module.collect_files(LoopbackFileTransfer(), manifest, phase="input", sync=False)
+                    else:
+                        discover_and_collect(file_fixture(LoopbackFileTransfer(), manifest),
+                                             ExecutionStatus(RunState.FINISHED, return_code=0))
+                assert source.read_bytes() == b"payload"
+                assert destination.read_text() == "local" if kind == "file" else destination.is_symlink()
+                if kind == "symlink":
+                    assert (other / "data").read_text() == "local"
+            destination.unlink()
     files = FileManifest(
         outputs=OutputFiles(declarations=(FileEntry(destination, mapped, kind="tree" if tree else "file"),)),
         mapping=FileMapping(local, remote), output_sync=FileSyncPolicy.ALWAYS)
