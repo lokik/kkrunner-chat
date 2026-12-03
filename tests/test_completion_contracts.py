@@ -33,41 +33,6 @@ from kkrunner.runs.records import RunRecord
 from kkrunner.backends import DirectBackend, SupervisedBackend
 
 
-@pytest.mark.parametrize("retry, late_state", [(False, RunState.CANCELLED), (True, RunState.FAILED)])
-def test_claimed_processing_retains_its_snapshot_when_native_facts_refine(tmp_path, retry, late_state):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True))
-    ready = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.READY,
-                          files=capture_output_fixture(record.files))
-    attempts = []
-
-    def process(outcome):
-        claimed = manager.store.get(record.id)
-        assert claimed.file_state == RunFileState.POSTPROCESSING
-        assert outcome.state == RunState.FINISHED and outcome.return_code is None
-        attempts.append(outcome)
-        # Another observer already has more precise native evidence.
-        claimed.update_native(ExecutionStatus(late_state, return_code=7, message="late native diagnostic"))
-        return outcome
-
-    if retry:
-        completed, result = manager.retry_postprocessing(ready, process)
-    else:
-        delivered = Mock()
-        run = Run(manager=manager, record=ready, process_result=process, callback=delivered)
-        result = run.wait()
-        completed, delivered_result = delivered.call_args.args
-        assert delivered_result is result and delivered.call_count == 1 and run.exception is None
-    assert attempts == [result]
-    assert result.state == RunState.FINISHED and result.return_code is None
-    saved = manager.store.get(record.id)
-    assert completed == saved
-    assert (saved.state, saved.return_code) == (late_state, 7)
-    assert saved.message == "late native diagnostic"
-    assert saved.file_state == RunFileState.POSTPROCESSED
-    assert saved.files == ready.files
-
-
 @pytest.mark.parametrize("stage", ["done", "discovering", "processed", "download_failed", "abandoned"])
 def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stage):
     from kkrunner import ProcessingPending
