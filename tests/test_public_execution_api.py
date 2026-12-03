@@ -177,28 +177,6 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, monkeyp
         assert manager.store.get(run.id) == record
 
 
-def test_explicit_store_and_default_policy(tmp_path, monkeypatch):
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    default = RunManager.get_default()
-    assert default.store.directory == tmp_path / "state" / "kkrunner" / "runs"
-    manager = RunManager(MemoryRunStore())
-    spec = ExecutionSpec.from_declarations([sys.executable, "-c", "pass"],directory=tmp_path)
-    for tracked, expected in ((True, default), (manager, manager)):
-        run = Run.create(spec, tracked=tracked)
-        if tracked is True:
-            assert run.manager.store.lock_key == expected.store.lock_key
-        else:
-            assert run.manager is expected
-        assert run.id is not None
-        assert run.record.state == kkrunner.RunState.NEW
-        assert run.run().return_code == 0
-        assert expected.store.get(run.id).state == kkrunner.RunState.FINISHED
-    assert RunManager.get_default().store.lock_key == default.store.lock_key
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "other-state"))
-    assert RunManager.get_default().store.directory == tmp_path / "other-state" / "kkrunner" / "runs"
-    assert default.store.directory == tmp_path / "state" / "kkrunner" / "runs"
-
-
 @pytest.mark.parametrize("old_store", ["same", "disk", "memory"])
 def test_run_requires_explicit_refresh_of_conflicting_reservation(
     tmp_path, monkeypatch, old_store,
@@ -303,18 +281,62 @@ def test_untracked_custom_target_needs_no_persistent_representation(tmp_path, me
 @pytest.mark.parametrize("backend, submit_only, tracked, ack_error", [
     *((backend, submit_only, "memory", None)
       for backend in (DirectBackend, SupervisedBackend) for submit_only in (False, True)),
-    (SupervisedBackend, False, "disk", OSError),
+    (SupervisedBackend, False, "default", OSError),
+    (DirectBackend, False, None, None),
     (SupervisedBackend, False, None, ValueError), (SupervisedBackend, True, None, None),
 ])
 def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, monkeypatch, backend, submit_only, tracked, ack_error):
     from threading import get_ident
+    from kkrunner import FileSpec, RunFileState, RunState
+    from kkrunner.runs import DuplicateSubmissionError, FailurePhase
+    from kkrunner.client import file_session
+
     caller = get_ident()
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
-    (tmp_path / "input").write_text("prepared input")
-    manager = RunManager(RunStore(tmp_path / "runs") if tracked == "disk" else MemoryRunStore()) if tracked else None
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state-home"))
+    default = tracked == "default"
+    disk = RunManager.get_default().store if default else RunStore(tmp_path / "runs")
+    store = disk if default else MemoryRunStore() if tracked else None
+    manager = RunManager(store, conflict_stores=(disk,) if tracked == "memory" else ()) if tracked else None
+    peer = RunManager(RunStore(disk.directory), conflict_stores=(store,) if tracked == "memory" else ()) if tracked else None
+    if not tracked:
+        def unexpected(*args, **kwargs):
+            pytest.fail("Untracked execution must not access any store")
+        for cls in (MemoryRunStore, RunStore):
+            monkeypatch.setattr(cls, "save", unexpected)
+        monkeypatch.setattr(RunManager, "get_default", unexpected)
+    source = tmp_path / "input"
+    processing = not submit_only
+
+    def preprocess():
+        assert run.file_state == RunFileState.PREPROCESSING and not source.exists()
+        assert run.record.store is store
+        if peer:
+            assert peer.refresh((run.record,))[0].file_state == RunFileState.PREPROCESSING
+            competitor = Run.create(ExecutionSpec.from_declarations(("unused",), directory=tmp_path,
+                input_file=source, output_file="other.out"), tracked=peer)
+            with monkeypatch.context() as patch:
+                patch.setattr(peer, "refresh", lambda *_: pytest.fail("Submission must not refresh conflicts"))
+                with pytest.raises(DuplicateSubmissionError):
+                    competitor.run()
+            assert competitor.record.store is None
+            assert (competitor.state, competitor.file_state, competitor.record.file_failure_phase) == (
+                RunState.NEW, RunFileState.FAILED, FailurePhase.PREPROCESSING)
+            competitor.close()
+            assert peer.store.runs() == ((run.record,) if default else ())
+        source.write_text("prepared input")
+
+    prepare = file_session.prepare_submission
+    def stage(record, **kwargs):
+        if peer:
+            assert peer.refresh((record,))[0].file_state == RunFileState.PREPROCESSING
+        else:
+            assert record.store is None
+        return prepare(record, **kwargs)
+    monkeypatch.setattr(file_session, "prepare_submission", stage)
     received, staged, accepted, acknowledged = [], [], [], []
     gate = tmp_path / "resume"
-    final_state = kkrunner.RunFileState.POSTPROCESSED if tracked == "disk" else kkrunner.RunFileState.DONE
+    final_state = RunFileState.POSTPROCESSED if processing else RunFileState.DONE
     original = LocalTarget.call
 
     def snapshot():
@@ -344,13 +366,28 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
         "while not Path('resume').exists():\n"
         "    if time.monotonic() > deadline: raise SystemExit(99)\n"
         "    time.sleep(.01)\n"
+        "assert Path('input').read_text() == 'prepared input'\n"
         "print(42)\n"
     )
+    def process(outcome):
+        assert run.file_state == RunFileState.POSTPROCESSING and run.record.store is store
+        assert (tmp_path / "out").read_text() == "42\n"
+        return outcome
     run = Run.create(ExecutionSpec.from_declarations((sys.executable, "-c", code),
-        directory=tmp_path, input_files=("input",), output_file="out"),
-        backend=backend, tracked=manager if manager else False, detached=True,
-        process_result=(lambda outcome: outcome) if tracked == "disk" else None,
+        directory=tmp_path, input_file=FileSpec(source, write=True), output_file="out"),
+        backend=backend, tracked=True if default else manager if manager else False,
+        detached=backend is SupervisedBackend or bool(tracked),
+        preprocess=preprocess, process_result=process if processing else None,
         output_listener=lambda text, kind: received.append((text, kind)))
+
+    run_id = run.id
+    assert run.state == RunState.NEW
+    if default:
+        assert store.directory == tmp_path / "state-home/kkrunner/runs"
+        assert run.manager.store.lock_key == store.lock_key
+        manager, store = run.manager, run.manager.store
+    elif manager:
+        assert run.manager is manager
 
     def on_submitted(current):
         accepted.append((current, snapshot(), run.backend_id,
@@ -383,7 +420,16 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
         assert (tmp_path / "out").read_text() == "42\n"
         assert "".join(text for text, kind in received if kind == "out") == "42\n"
         assert run.spec is None
+        assert run.id == run_id and run.record.files.input.write
+        assert source.read_text() == "prepared input"
         assert snapshot() == run.record
+        if tracked == "memory" or not tracked:
+            assert not disk.runs()
+        if default:
+            assert RunManager.get_default().store.lock_key == store.lock_key
+            monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "other-state"))
+            assert RunManager.get_default().store.directory == tmp_path / "other-state/kkrunner/runs"
+            assert store.directory == tmp_path / "state-home/kkrunner/runs"
         assert run.state == kkrunner.RunState.FINISHED and run.file_state == final_state
         assert acknowledged == ([run.backend_id] if backend is SupervisedBackend else [])
         if backend is SupervisedBackend:
