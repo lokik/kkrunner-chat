@@ -37,12 +37,6 @@ def configured_command(config, argv, **options):
     return run(argv, backend=config.backend, target=config.target, **options)
 
 
-def cancel_execution(execution):
-    from kkrunner.client.backend_execution import cancel_native
-
-    return cancel_native(execution)
-
-
 def native_call_run(backend, target, *, spec=None, submission_key=None, backend_id=None, detached=False):
     """Use a real Run for native operation tests without staging any files."""
     from dataclasses import replace

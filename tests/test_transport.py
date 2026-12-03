@@ -15,7 +15,7 @@ import pytest
 
 
 from kkrunner.files.transport import query_target_files
-from kkrunner.files import transport as file_transport, OutputFiles
+from kkrunner.files import transport as file_transport
 from kkrunner.targets import LocalTarget, SshTarget
 from .transfer_helpers import LoopbackSshTransport as _LoopbackSshTransport, download_one as _download_one
 
