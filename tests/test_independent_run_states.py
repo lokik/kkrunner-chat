@@ -156,7 +156,7 @@ def test_cancel_records_native_facts_without_collecting_files(tmp_path, monkeypa
     if manager is not None:
         assert manager.store.get(record.id) == cancelled
 
-@pytest.mark.parametrize("decision", ["launch_failure", "captured", "pending"])
+@pytest.mark.parametrize("decision", ["launch_failure", "captured", "pending", "late_publication"])
 def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeypatch, decision):
     from kkrunner.files.availability import snapshot_result_files
     from kkrunner.targets import target_from_dict
@@ -172,7 +172,7 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
     record = manager.store.save(record)
     status = (ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH)
               if decision == "launch_failure" else
-              ExecutionStatus(RunState.FINISHED, return_code=0))
+              ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=decision == "late_publication"))
     record = record.update_native(status)
 
     def unexpected(*args, **kwargs):
@@ -192,17 +192,28 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
         assert owner.acquire(blocking=False)
         owner.release()
     else:
-        if decision == "launch_failure":
-            monkeypatch.setattr("kkrunner.client.backend_execution.acknowledge_native", unexpected)
+        if decision in ("launch_failure", "late_publication"):
+            if decision == "launch_failure":
+                monkeypatch.setattr("kkrunner.client.backend_execution.acknowledge_native", unexpected)
+            later = (ExecutionStatus(RunState.CANCELLED) if decision == "launch_failure" else
+                     ExecutionStatus(RunState.FINISHED, return_code=0, file_error="publisher failed"))
             update = manager.store._update
             def refine(record, updater):
-                RunStore(manager.store.directory).get(record.id).update_native(ExecutionStatus(RunState.CANCELLED))
+                RunStore(manager.store.directory).get(record.id).update_native(later)
                 return update(record, updater)
             monkeypatch.setattr(manager.store, "_update", refine)
+        if decision == "launch_failure":
             confirmed = run_observation.apply_file_observation(record)
             assert confirmed.state == RunState.CANCELLED
         else:
             confirmed = manager.collect_files(record)
+        if decision == "late_publication":
+            assert confirmed.state == RunState.FINISHED and confirmed.return_code == 0
+            assert confirmed.file_state == RunFileState.FAILED
+            assert confirmed.file_failure_phase == FailurePhase.OUTPUT and confirmed.file_message == "publisher failed"
+            assert confirmed.files.outputs.stdout.availability_state == "failed"
+            assert confirmed == manager.store.get(record.id)
+            return
         assert confirmed.file_state == RunFileState.DONE
         assert confirmed.files.outputs.stdout.availability_state == "skipped"
         if decision == "launch_failure":

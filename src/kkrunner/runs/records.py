@@ -265,22 +265,12 @@ class RunRecord:
             return "status"
         return "recover" if self.is_active and self.state == RunState.SUBMITTING else None
 
-    def collection_pending(self, *, explicit=False):
+    def collection_pending(self):
         """Whether collection or cancelled processing needs file ownership."""
-        if self.state.is_terminal and (
-            self.file_state.is_finalizing or (
-                self.state == RunState.CANCELLED
-                and self.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
-            )
-        ):
-            return True
-        if not explicit or self.file_state == RunFileState.DONE or self.files.outputs.captured_at is not None:
-            return False
-        if self.file_state == RunFileState.FAILED:
-            return True
-        if not self.state.is_terminal:
-            raise ValueError("File collection requires a confirmed exit")
-        raise ValueError("Backend output has not been confirmed ready for collection")
+        return self.state.is_terminal and (
+            self.file_state.is_finalizing or self.state == RunState.CANCELLED
+            and self.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
+        )
 
     def collection_preflight(self, error):
         """Use the native and producer facts of this snapshot before file I/O."""
@@ -342,9 +332,15 @@ class RunRecord:
     def _with_files(self, *, files=None, file_state=None, file_failure_phase=None,
                     file_message=None):
         """Compute the file transition without publishing it."""
-        if file_state == RunFileState.FINALIZING and self.file_state == RunFileState.FAILED:
-            if not self.state.is_terminal or not self.execution.target.available:
-                raise ValueError("File collection requires a confirmed exit and an available target")
+        if file_state == RunFileState.FINALIZING:
+            if self.collection_pending():
+                return self
+            if not self.state.is_terminal:
+                raise ValueError("File collection requires a confirmed exit")
+            if self.file_state != RunFileState.FAILED:
+                raise ValueError("Backend output has not been confirmed ready for collection")
+            if not self.execution.target.available:
+                raise ValueError("File collection requires an available target")
             if self.file_failure_phase == FailurePhase.DISCOVERY:
                 raise ValueError("Result discovery failed; there is no download plan to retry")
             if (self.file_failure_phase != FailurePhase.DOWNLOAD

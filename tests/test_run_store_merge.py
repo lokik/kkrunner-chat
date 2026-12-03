@@ -1,22 +1,16 @@
-from kkrunner import MemoryRunStore
-from kkrunner.files import FileEntry, FileManifest, FileVersion
-from kkrunner.targets import SshTarget
-from kkrunner.execution import FailurePhase
-from tests._helpers import selected_outputs
-from kkrunner.runs import observation as run_observation
-from kkrunner.files import FileMapping
-from kkrunner.files.manifest import FileSyncPolicy
-from kkrunner.runs.records import RunRecord
-from kkrunner.files import OutputFiles
 from dataclasses import replace
 
 import pytest
-from ._helpers import save_snapshot
 
-from kkrunner.execution import ExecutionStatus
-from kkrunner import RunFileState
-from kkrunner import RunState, RunStore
+from kkrunner import MemoryRunStore, RunFileState, RunState, RunStore
+from kkrunner.execution import ExecutionStatus, FailurePhase
+from kkrunner.files import FileEntry, FileManifest, FileMapping, FileVersion, OutputFiles
+from kkrunner.files.manifest import FileSyncPolicy
+from kkrunner.runs import observation as run_observation
 from kkrunner.runs.manager import RunManager
+from kkrunner.runs.records import RunRecord
+from kkrunner.targets import SshTarget
+from ._helpers import save_snapshot, selected_outputs
 
 
 @pytest.mark.parametrize("memory", [False, True])
@@ -38,17 +32,12 @@ def test_stale_native_replies_preserve_latest_evidence(tmp_path, monkeypatch, me
     assert resumed.file_message is None
     peer = store if memory else RunStore(store.directory)
     reference = peer.get(resumed.id)
-    queued = reference.update_native(ExecutionStatus(RunState.QUEUED))
-    assert queued.state == RunState.QUEUED
-    assert resumed.update_native(ExecutionStatus(RunState.RUNNING)) == queued
-    assert resumed.update_native(ExecutionStatus(RunState.UNKNOWN, message="connection lost")) == queued
-    resumed = queued.update_native(ExecutionStatus(RunState.RUNNING))
-    reference = peer.get(resumed.id)
     with store.observation_lock(resumed):
         released = resumed.update_files(file_state=RunFileState.FAILED, file_message="file lifecycle failed")
     queued = reference.update_native(ExecutionStatus(RunState.QUEUED))
     assert (queued.state, queued.file_state, queued.file_message) == (RunState.QUEUED, released.file_state, released.file_message)
     assert resumed.update_native(ExecutionStatus(RunState.RUNNING)) == queued
+    assert resumed.update_native(ExecutionStatus(RunState.UNKNOWN, message="connection lost")) == queued
     resumed = queued.update_native(ExecutionStatus(RunState.RUNNING))
     with pytest.raises(RuntimeError, match="not finished"):
         RunManager(store).retrieve_result_files(resumed)
@@ -138,7 +127,6 @@ def test_stale_replies_cannot_reverse_producer_decision(tmp_path, error):
 @pytest.mark.parametrize("memory", [False, True])
 def test_store_preserves_captured_identity_and_timestamps_on_restore(tmp_path, monkeypatch, memory):
     from kkrunner.runs import records
-    from kkrunner.runs.files import _update_file_availabilities
 
     path = tmp_path / "out"
     path.write_text("unchanged")
@@ -162,15 +150,15 @@ def test_store_preserves_captured_identity_and_timestamps_on_restore(tmp_path, m
     completed = save_snapshot(captured, state=RunState.FINISHED, return_code=0, file_state=RunFileState.DONE)
     timestamp = "2099-01-01T00:00:00+00:00"
     monkeypatch.setattr(records, "_now", lambda: timestamp)
-    available = {str(path): ("available", None)}
-    unavailable = {str(path): ("failed", "unavailable")}
-    assert _update_file_availabilities(completed, available) == completed
-    failed = _update_file_availabilities(completed, unavailable)
+    available = {str(path): {"availability": ("available", None)}}
+    unavailable = {str(path): {"availability": ("failed", "unavailable")}}
+    assert completed.publish_restored_files(available) == completed
+    failed = completed.publish_restored_files(unavailable)
     assert failed.updated_at == timestamp
     assert failed.files.outputs.stdout.availability_state == "failed"
     monkeypatch.setattr(records, "_now", lambda: "2099-01-02T00:00:00+00:00")
-    assert _update_file_availabilities(completed, unavailable) == failed
-    restored = _update_file_availabilities(failed, available)
+    assert completed.publish_restored_files(unavailable) == failed
+    restored = failed.publish_restored_files(available)
     for current in (failed, restored):
         assert current.files.outputs.versions_by_path() == completed.files.outputs.versions_by_path()
         assert current.files.outputs.stdout.version.fingerprint == updated.fingerprint
