@@ -68,14 +68,13 @@ def _launch(local_root, remote_root, *, input_files=FileSyncPolicy.CHANGED, outp
 
 @pytest.mark.parametrize("direct, detached, failure", [
     (False, None, None), (True, False, None), (True, True, None),
-    (True, False, "cancel"), (True, False, "download"),
+    (True, False, "cancel"),
 ])
 def test_execution_stages_declared_inputs_streams_and_collects(tmp_path, transfer_log, monkeypatch, direct, detached, failure):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
     from kkrunner import RunFileState
     from kkrunner.backends import DirectBackend
-    from kkrunner.files import transport
     from .transfer_helpers import LoopbackSshTransport
 
     local, remote = paired_directories(tmp_path, ("calculation", "remote"))
@@ -113,8 +112,7 @@ def test_execution_stages_declared_inputs_streams_and_collects(tmp_path, transfe
               "print('diagnostic', file=sys.stderr, flush=True); "
               + ("time.sleep(30); " if failure == "cancel" else "")
               + "pathlib.Path('result-one.dat').write_text('result'); "
-              + ("pathlib.Path('cache-one.dat').write_text('cache'); " if not direct else "")
-              + f"raise SystemExit({17 if failure == 'download' else 0})"),
+              + ("pathlib.Path('cache-one.dat').write_text('cache'); " if not direct else "")),
         directory=local, input_file=input_file, output_file=output_file, error_file=error_path, stdin=stdin,
         input_files=(potential, input_file),
         output_files=(FileSpec(result_path, optional=failure == "cancel"),) if direct else ("result-*.dat",),
@@ -140,19 +138,6 @@ def test_execution_stages_declared_inputs_streams_and_collects(tmp_path, transfe
     run = configured_run(client, spec, tracked=False, detached=detached, process_result=process, output_listener=receive)
     if direct:
         assert output_path.read_text() == "stale"
-    if failure == "download":
-        def fail_transfer(*args, **kwargs):
-            assert (target_dir / output_path.name).read_bytes() == b"HELLO:potential\n"
-            raise OSError("download unavailable")
-        monkeypatch.setattr(transport, "get_files", fail_transfer)
-        with pytest.raises(OSError, match="download unavailable"):
-            run.run()
-        assert (run.state, run.record.return_code, run.record.failure_phase) == (RunState.FAILED, 17, FailurePhase.EXECUTION)
-        assert run.file_state == RunFileState.FAILED and run.record.file_failure_phase == FailurePhase.DOWNLOAD
-        assert run.record.files.outputs.stdout.availability_state == "failed"
-        assert run.record.files.outputs.stdout.availability_message == "download unavailable"
-        assert not processed
-        return
     if failure == "cancel":
         with ThreadPoolExecutor(max_workers=1) as pool:
             observation = pool.submit(run.run)

@@ -236,7 +236,7 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
 
 @pytest.mark.parametrize("state, route, failure", [
     (RunState.CANCELLED, "refresh", "partial"), (RunState.FINISHED, "collect", "partial"),
-    (RunState.FINISHED, "refresh", "connection"),
+    (RunState.FINISHED, "refresh", "connection"), (RunState.FAILED, "collect", "connection"),
 ])
 def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, state, route, failure):
     from subprocess import CalledProcessError
@@ -261,7 +261,8 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     processing = state == RunState.FINISHED and failure == "partial"
     manager, record = _history(tmp_path, files, state=RunState.RUNNING, file_state=RunFileState.WAITING,
         backend=client.backend, processing_required=processing)
-    status = ExecutionStatus(state, return_code=0 if processing else None)
+    status = ExecutionStatus(state, return_code=17 if state == RunState.FAILED else 0 if processing else None,
+                             failure_phase=FailurePhase.EXECUTION if state == RunState.FAILED else None)
     failed_name = "stdout" if route == "refresh" else "stderr"
     other_name = "stderr" if failed_name == "stdout" else "stdout"
     error = (OSError("connection lost") if failure == "connection" else
@@ -307,7 +308,9 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     manager = RunManager(RunStore(tmp_path / "runs"))
     saved = manager.store.get(record.id)
     assert saved == updated
-    assert (saved.state, saved.file_state) == (state, RunFileState.FAILED)
+    assert (saved.state, saved.return_code, saved.failure_phase, saved.file_state) == (
+        state, status.return_code, status.failure_phase, RunFileState.FAILED)
+    assert saved.file_failure_phase == FailurePhase.DOWNLOAD
     missing = getattr(saved.files.outputs, failed_name)
     assert missing.version.matches(FileVersion.capture(remote / failed_name,
                                                        digest=missing.version.digest is not None))
