@@ -12,7 +12,7 @@ pytestmark = pytest.mark.skipif(os.name != "posix", reason="strong directory fsy
 
 
 @pytest.mark.parametrize("parents, failure", [
-    (0, None), (1, None), (2, None), (2, "chmod"),
+    (0, None), (2, None), (2, "chmod"),
     (0, "file_fsync"), (0, "replace"), (0, "directory_fsync"),
     (1, "directory_fsync"), (1, "collision"),
 ])

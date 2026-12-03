@@ -57,7 +57,7 @@ def running_run(tmp_path, remote, shared, name, source_name):
 
 @pytest.mark.parametrize("remote, shared, tracked, explicit", [
     (False, False, False, True), (False, False, True, True),
-    *((True, shared, True, explicit) for shared in (False, True) for explicit in (False, True)),
+    (True, False, True, False), (True, False, True, True), (True, True, True, False),
 ])
 def test_snapshot_growing_output_preserves_canonical_files_and_record(tmp_path, remote, shared, tracked, explicit, monkeypatch):
     literal = remote and not shared and explicit

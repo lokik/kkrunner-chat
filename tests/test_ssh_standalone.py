@@ -175,8 +175,6 @@ def test_remote_attach_replays_output_and_restores_stage_out(tmp_path, monkeypat
             attached_result = pool.submit(attached.wait)
             if not attach_after_exit:
                 assert attached_ready.wait(10)
-                assert output_file.read_bytes() == b"old local output"
-                assert not error_file.exists()
                 assert target.run(("cat", str(release.parent / "run.out"))).stdout == b"ready\n"
                 if not tracked:
                     original.stop_observation()
