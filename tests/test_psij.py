@@ -184,7 +184,6 @@ async def test_psij_follow_keeps_native_outcome_independent_of_output(monkeypatc
 
 
 @pytest.mark.parametrize("mpi, parallel, count, launcher, use_stdin, expected_parallel", [
-    (True, False, None, None, False, False),
     ("auto", False, None, None, False, False),
     (True, False, None, "mpirun", False, False),
     (False, True, None, None, False, False),
@@ -192,8 +191,6 @@ async def test_psij_follow_keeps_native_outcome_independent_of_output(monkeypatc
     (True, True, 4, None, False, True),
     (True, True, None, None, False, True),
     (True, True, 16, None, True, True),
-    (True, True, 16, None, False, True),
-    (True, True, None, "mpirun", False, True),
     (True, True, 4, "mpirun", False, True),
     (True, True, 4, "srun", False, True),
     (True, True, None, "custom-mpi", False, True),

@@ -190,8 +190,8 @@ def local_execution_request(spec):
     return project_request(spec, directory, files, selected=plan)
 
 
-def save_snapshot(record, *, backend_id=None, **fields):
-    """Prepare a saved test fixture without exercising calculation orchestration."""
+def save_snapshot(record, *, backend_id=None, store=None, **fields):
+    """Prepare or update a saved fixture at the required lifecycle checkpoint."""
     from dataclasses import replace
     from datetime import datetime, timezone
 
@@ -200,6 +200,8 @@ def save_snapshot(record, *, backend_id=None, **fields):
     now = datetime.now(timezone.utc).isoformat()
     if "file_state" in fields and fields["file_state"].is_terminal:
         fields.setdefault("finished_at", now)
+    if store is not None:
+        return store.save(replace(record, updated_at=now, **fields))
     return record.store._update(record, lambda current: replace(current, updated_at=now, **fields))
 
 

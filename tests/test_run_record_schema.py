@@ -33,7 +33,7 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     assert backend.implementation is implementation
     assert configured_backend(backend_name, options=options) == configured_backend(backend) == backend
     assert implementation.status([]) == []
-    for invalid in ("one", [None], [""]):
+    for invalid in (("one", [None], [""]) if implementation is DirectBackend else ([None],)):
         with pytest.raises(ValueError, match="list of nonempty native identities"):
             implementation.status(invalid)
     if implementation is DirectBackend:

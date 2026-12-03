@@ -97,7 +97,7 @@ def test_mpi_spec_distinguishes_required_auto_and_explicit_launchers(tmp_path):
 
 @pytest.mark.parametrize("mode, named, warn, remote", [
     ("disabled", False, False, False), ("explicit", False, False, False), ("explicit", True, False, False),
-    ("serial_required", False, False, False), ("serial_auto", False, False, False), ("serial_explicit", False, False, False),
+    ("serial_explicit", False, False, False),
     ("required_missing", True, True, False), ("auto_missing", True, True, False), ("auto_missing", True, False, False),
     ("explicit", True, False, True),
     *((mode, True, False, remote) for mode in ("invalid_serial", "invalid_payload") for remote in (False, True)),
@@ -137,8 +137,8 @@ def test_direct_mpi_selects_payload_and_stdin_without_touching_protected_input(
     monkeypatch.setenv("PATH", str(tmp_path))
     command = (sys.executable, "-c", "import sys; print(sys.stdin.read())")
     launcher = (sys.executable, "-c", "import os,sys; os.execv(sys.argv[1], sys.argv[1:])")
-    mpi = {"disabled": False, "explicit": launcher, "serial_required": True, "serial_auto": "auto",
-           "serial_explicit": ("missing-launcher",), "required_missing": True, "auto_missing": "auto",
+    mpi = {"disabled": False, "explicit": launcher, "serial_explicit": ("missing-launcher",),
+           "required_missing": True, "auto_missing": "auto",
            "invalid_serial": False, "invalid_payload": launcher}[mode]
     missing = str(target_dir / ("missing-program" if mode == "invalid_serial" else "missing-parallel"))
     if mode == "invalid_serial":

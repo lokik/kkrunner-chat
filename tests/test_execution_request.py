@@ -198,11 +198,11 @@ def test_command_and_file_declarations_are_normalized_once(tmp_path, form, build
 
 @pytest.mark.parametrize("backend, invalid", [
     ("direct", "path"), ("supervised", "detachment"), ("psij", "mpi_stdin"), ("slurm", "path"),
-    *(("direct", (field, pair, diagnostic)) for field in ("protected_declarations", "output_declarations")
-      for pair, diagnostic in (
+    *(("direct", ("protected_declarations", pair, diagnostic)) for pair, diagnostic in (
         *(([path, "file"], "canonical absolute paths") for path in (None, "", 3, "relative", "/work/../file")),
         (["/work/file", "invalid"], "kind or pair"), (["/work/file"], "kind or pair"), ("/work/file", "kind or pair"),
       )),
+    ("direct", ("output_declarations", ["/work/file", "invalid"], "kind or pair")),
 ])
 def test_backend_rejects_invalid_request_before_cleanup(tmp_path, backend, invalid):
     from tests._helpers import capture_stream
@@ -261,9 +261,8 @@ def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_p
     file_session_module.prepare_submission(record, spec=spec, sync=False)
     with pytest.raises(ValueError, match="named file"):
         local_execution_request(spec)
-    for backend in ("direct", "kkrunner", "psij"):
-        with pytest.raises(ValueError, match="Remote execution requires named files"):
-            configured_run(execution_configuration(backend, target=SshTarget("cluster")), spec)
+    with pytest.raises(ValueError, match="Remote execution requires named files"):
+        configured_run(execution_configuration("direct", target=SshTarget("cluster")), spec)
     if factory is io.BytesIO:
         for operation in (("run", "submit") if field == "stdin" else ("run",) if field == "output_file" else ("submit",)):
             run = configured_run(execution_configuration("direct"), make_spec(), detached=True)

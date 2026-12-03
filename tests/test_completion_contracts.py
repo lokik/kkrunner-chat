@@ -346,8 +346,8 @@ def test_captured_outcome_uses_current_primary_members(tmp_path):
     (False, RunFileState.READY), (True, RunFileState.POSTPROCESSING)])
 def test_collection_consumes_native_facts_at_publication(tmp_path, monkeypatch, historical, cancel_at):
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True))
-    record = record.update_native(ExecutionStatus(RunState.FINISHED))
+    record = manager.store.save(RunRecord.new(directory=tmp_path, processing_required=True)
+        .update_native(ExecutionStatus(RunState.FINISHED)))
     assert record.file_state == RunFileState.FINALIZING
     retry = cancel_at == RunFileState.POSTPROCESSING
     if retry:
@@ -432,9 +432,7 @@ def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
     record = manager.store.save(RunRecord.new(
         directory=tmp_path, processing_required=processing,
         backend=execution_configuration(SupervisedBackend).backend, files=files, detached=True,
-    ))
-    record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0),
-                                  backend_id="historical")
+    ).update_native(ExecutionStatus(RunState.FINISHED, return_code=0), backend_id="historical"))
     run_id = record.id
     if retry:
         record = save_snapshot(record, file_state=RunFileState.FAILED,
