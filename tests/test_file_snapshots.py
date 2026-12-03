@@ -171,15 +171,23 @@ def test_snapshot_growing_output_preserves_canonical_files_and_record(tmp_path, 
 
 
 def test_snapshot_literal_names_patterns_and_roles(tmp_path):
+    from kkrunner.files.snapshots import check_destination
+
     manager, run, local, source_root = running_run(
         tmp_path, True, "*.dat", output_kind="pattern", root_suffix="[1]",
     )
+
+    saved = run
 
     def entry(name, **kwargs):
         return FileEntry(local / name, source_root / name, **kwargs)
 
     member = FileEntry(local / "result[1].dat", source_root / "renamed.dat")
-    stream = entry("stdout[1].log")
+    stream, tree, inputs = entry("stdout[1].log"), entry("tree[1]", kind="directory"), entry("TAUDIR", kind="directory")
+    source = Path(member.local_path)
+    actual = local / "actual.bin"
+    actual.write_bytes(b"local original")
+    source.symlink_to(actual)
     nested = source_root / "nested/deep/one.dat"
     nested.parent.mkdir(parents=True)
     contents = {"renamed.dat": b"literal", "result[1].dat": b"derived decoy", "result1.dat": b"unrelated",
@@ -187,9 +195,9 @@ def test_snapshot_literal_names_patterns_and_roles(tmp_path):
                 "stdout1.log": b"unrelated", "nested/deep/one.dat": b"nested member"}
     for name, data in contents.items():
         (source_root / name).write_bytes(data)
-    run = replace(run, files=replace(run.files, outputs=named_outputs(
+    run = replace(run, files=replace(run.files, input_declarations=(*run.files.inputs, inputs), outputs=named_outputs(
         (*run.files.outputs.entries, entry("nested/**/*.dat", kind="pattern"), member),
-        caches=run.files.outputs.caches, stdout=stream,
+        caches=(*run.files.outputs.caches, tree), stdout=stream,
         uncollected=(entry("ignored*.dat", kind="pattern"),))))
     for name in ("ignored-one.dat", "unknown.txt"):
         with pytest.raises(ValueError, match="not a declared"):
@@ -197,31 +205,14 @@ def test_snapshot_literal_names_patterns_and_roles(tmp_path):
     assert snapshot_file(run, "result[1].dat") == contents["renamed.dat"]
     for name in ("stdout[1].log", "nested/deep/one.dat", "cache.bin"):
         assert snapshot_file(run, name) == contents[name]
+    for forbidden in (actual, source, Path(stream.local_path), Path(tree.local_path), local / "input.dat",
+                      local / "tree[1]/.hidden/data", local / "TAUDIR/file.dat", local / "TAUDIR/.hidden/file.dat"):
+        with pytest.raises(ValueError, match="overlaps"):
+            snapshot_file(run, member, destination=forbidden)
+    for allowed in (local / "stdout1.log", local / "tree1/data", local / "tree[2]/data", local / "other"):
+        assert check_destination(run.files, source, allowed) == allowed
+    assert actual.read_bytes() == b"local original"
+    assert manager.store.get(run.id) == saved
     (source_root / "renamed.dat").unlink()
     with pytest.raises(OSError):
         snapshot_file(run, member)
-
-
-def test_snapshot_destination_protects_literal_paths_trees_and_resolved_sources(tmp_path):
-    from kkrunner.files.snapshots import check_destination
-
-    actual = tmp_path / "actual.bin"
-    actual.write_bytes(b"output")
-    source = tmp_path / "result.dat"
-    source.symlink_to(actual)
-    stream, tree, inputs = (tmp_path / name for name in ("stream[1].log", "tree[1]", "TAUDIR"))
-    manifest = FileManifest(
-        input_declarations=(FileEntry(inputs, kind="directory"), FileEntry(tmp_path / "input.dat")),
-        outputs=named_outputs((FileEntry(tmp_path / "result*.dat", kind="pattern"),),
-                              caches=(FileEntry(tree, kind="directory"),), stdout=FileEntry(stream)),
-    )
-    for forbidden in (actual, source, stream, tree, tmp_path / "input.dat", tree / ".hidden" / "data",
-                      inputs / "file.dat", inputs / ".hidden" / "file.dat"):
-        with pytest.raises(ValueError, match="overlaps"):
-            check_destination(manifest, source, forbidden)
-    for allowed in (tmp_path / "stream1.log", tmp_path / "tree1" / "data",
-                    tmp_path / "tree[2]" / "data", tmp_path / "other"):
-        assert check_destination(manifest, source, allowed) == allowed
-    assert actual.read_bytes() == b"output"
-
-
