@@ -195,7 +195,7 @@ def test_uncertain_submission_preserves_confirmed_facts_and_application_files(tm
 
 @pytest.mark.parametrize("operation, definite, cleanup", [
     ("run", True, "binding"), ("run", False, "stream"),
-    ("run", True, "publication"), ("submit", True, "published"),
+    ("run", True, "publication"), ("submit", True, "published"), ("run", True, "published_error"),
 ])
 def test_submission_failure_preserves_acceptance_uncertainty(
     tmp_path, monkeypatch, caplog, operation, definite, cleanup,
@@ -204,6 +204,8 @@ def test_submission_failure_preserves_acceptance_uncertainty(
 
     failure = (SubmissionNotStarted("submission rejected") if definite
                else OSError("submission reply lost"))
+    publication_error = OSError("rejection committed before write failed")
+    expected = publication_error if cleanup == "published_error" else failure
     closed = []
 
     def close_stream():
@@ -229,7 +231,7 @@ def test_submission_failure_preserves_acceptance_uncertainty(
     submit = Mock(side_effect=reject)
     monkeypatch.setattr(run, "_send_submission", submit)
     monkeypatch.setattr("kkrunner.runs.run.wait_on_client_loop", close_binding)
-    if cleanup in ("publication", "published"):
+    if cleanup in ("publication", "published", "published_error"):
         update_native = RunRecord.update_native
         attempts = []
 
@@ -238,25 +240,28 @@ def test_submission_failure_preserves_acceptance_uncertainty(
             assert status.failure_phase is FailurePhase.LAUNCH
             attempts.append(status)
             if len(attempts) == 1:
-                if cleanup == "published":
+                if cleanup != "publication":
                     assert update_native(record, status, **facts).state is RunState.FAILED
+                if cleanup == "published_error":
+                    raise publication_error
                 raise KeyboardInterrupt("interrupted rejection publication")
             return update_native(record, status, **facts)
 
         monkeypatch.setattr(RunRecord, "update_native", interrupted)
 
-    with pytest.raises(type(failure)) as caught:
+    with pytest.raises(type(expected)) as caught:
         getattr(run, operation)()
-    assert caught.value is failure
+    assert caught.value is expected
     submit.assert_called_once()
     assert run._native_scope is None
-    if cleanup in ("publication", "published"):
-        assert len(attempts) == 2 and attempts[0] is attempts[1]
+    if cleanup in ("publication", "published", "published_error"):
+        assert len(attempts) == (1 if cleanup == "published_error" else 2)
+        assert all(status is attempts[0] for status in attempts)
     assert closed.count("stream") == closed.count("binding") == 1
     if cleanup == "stream":
         assert "cleanup also failed" in caplog.text
     if operation == "run":
-        assert run.exception is failure
+        assert run.exception is expected
     saved = manager.store.get(run.id)
     assert run.record == saved
     assert saved.execution.backend_id is None
