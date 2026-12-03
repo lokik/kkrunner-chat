@@ -64,7 +64,7 @@ def test_failed_preparation_never_submits_and_releases_confirmed_reservation(tmp
     cancelled = stage in ("cancelled", "remote_cancel") or stage.startswith("cancel_")
     run = configured_run(execution_configuration("direct" if stage == "flush" else "kkrunner",
         target=SshTarget("cluster") if remote else None), spec, tracked=manager,
-        preprocess=unexpected if saving else fail if stage == "callback" else None)
+        detached=True if remote else None, preprocess=unexpected if saving else fail if stage == "callback" else None)
     if remote:
         output.close.side_effect = run.cancel if cancelled else error
         monkeypatch.setattr(file_session_module, "prepare_submission",
@@ -109,7 +109,8 @@ def test_failed_preparation_never_submits_and_releases_confirmed_reservation(tmp
         assert record.store is store and store.get(record.id) == record
         assert record.files.outputs.stdout.availability_state == "skipped"
     assert not store.runs(active=True)
-    assert not manager.conflicts(RunRecord.new(directory=tmp_path, files=spec.files))
+    assert not manager.conflicts(RunRecord.new(directory=record.execution.directory, target=record.execution.target,
+                                               files=record.files if remote else spec.files))
     if remote or stage == "flush":
         run.close()
         run.close()

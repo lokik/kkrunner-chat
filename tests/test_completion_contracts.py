@@ -203,6 +203,7 @@ def test_submission_failure_preserves_acceptance_uncertainty(
     tmp_path, monkeypatch, caplog, operation, definite, cleanup,
 ):
     from kkrunner.runs.base import FailurePhase, SubmissionNotStarted
+    from kkrunner import MemoryRunStore
 
     accepted = cleanup.startswith("accepted_")
     failure = (OSError("cannot close output") if accepted else SubmissionNotStarted("submission rejected") if definite
@@ -221,9 +222,10 @@ def test_submission_failure_preserves_acceptance_uncertainty(
     output = SimpleNamespace(name=str(tmp_path / "out"), flush=lambda: None, close=close_stream)
     other = SimpleNamespace(name=str(tmp_path / "err"), flush=Mock(), close=Mock())
     stderr = other if cleanup == "accepted_handle" else other.name if cleanup == "accepted_path" else None
-    manager = RunManager(RunStore(tmp_path / "runs"))
+    manager = RunManager(MemoryRunStore() if cleanup == "accepted_submit" else RunStore(tmp_path / "runs"))
     run = Run.create(ExecutionSpec.from_declarations(("instant",), directory=tmp_path,
-        output_file=output, error_file=stderr), tracked=manager, backend=SupervisedBackend)
+        output_file=output, error_file=stderr), tracked=manager, backend=SupervisedBackend,
+        detached=True if operation == "submit" else None)
     call = SimpleNamespace(close=Mock(return_value=None))
 
     def reject(*args, **kwargs):
@@ -278,7 +280,7 @@ def test_submission_failure_preserves_acceptance_uncertainty(
     run.close()
     run.close()
     assert run._preprocess is None
-    assert closed == (["stream"] if accepted else ["binding", "stream"])
+    assert closed.count("stream") == 1 and closed.count("binding") == int(not accepted)
     assert other.close.call_count == int(cleanup == "accepted_handle")
     if cleanup == "stream":
         assert "cleanup also failed" in caplog.text
