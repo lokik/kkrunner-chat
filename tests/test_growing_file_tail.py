@@ -180,7 +180,7 @@ async def test_terminal_output_drain_uses_one_frozen_range(tmp_path, monkeypatch
             await completion
 
 
-@pytest.mark.parametrize("scenario", ["append", "reuse-paused", "removed-paused"])
+@pytest.mark.parametrize("scenario", ["append", "reuse-paused", "removed-paused", "finish-paused", "finish-race"])
 @async_test
 async def test_subscription_retains_cursor_and_open_source(tmp_path, notification_mode, monkeypatch, scenario):
     """Subscription controls reading, not the identity or lifetime of its source."""
@@ -192,6 +192,8 @@ async def test_subscription_retains_cursor_and_open_source(tmp_path, notificatio
     control = asyncio.StreamReader()
     completed, delivered, release, stopped, restarted = (asyncio.Event() for _ in range(5))
     starts = []
+    race = scenario == "finish-race"
+    terminal = asyncio.get_running_loop().create_future() if race else None
 
     async def completion():
         await completed.wait()
@@ -202,6 +204,11 @@ async def test_subscription_retains_cursor_and_open_source(tmp_path, notificatio
         if len(starts) == 2:
             restarted.set()
         try:
+            if race:
+                delivered.set()
+                await kwargs["stop"]
+                terminal.set_result({"state": "finished", "return_code": 0})
+                return True
             return await follow_growing_files(*args, **kwargs)
         finally:
             stopped.set()
@@ -218,7 +225,8 @@ async def test_subscription_retains_cursor_and_open_source(tmp_path, notificatio
 
     sink = Sink()
     task = asyncio.create_task(controlled_named_files(
-        completion(), emit_to(sink, None), stdout_path=path, control=control,
+        terminal if race else True if scenario == "finish-paused" else completion(),
+        emit_to(sink, None), stdout_path=path, control=control,
         output=reuse, poll_interval=.02,
     ))
     try:
@@ -230,6 +238,14 @@ async def test_subscription_retains_cursor_and_open_source(tmp_path, notificatio
         control.feed_data(b"unfollow\n")
         release.set()
         await asyncio.wait_for(stopped.wait(), 2)
+        if scenario.startswith("finish-"):
+            expected = {"output_drained": False}
+            if race:
+                expected.update(state="finished", return_code=0)
+            else:
+                assert 0 < len(sink.getvalue()) < len(initial)
+            assert await asyncio.wait_for(task, 2) == expected
+            return
         if reuse:
             moved = tmp_path / "moved"
             path.rename(moved)
@@ -353,48 +369,6 @@ def test_close_output_sources_retires_all_distinct_handles_after_error():
     assert not opened
     close_output_sources(opened)
     assert owner.mock_calls == [call.first.close(), call.second.close(), call.last.close()]
-
-
-@pytest.mark.parametrize("race", [False, True])
-@async_test
-async def test_unsubscribe_invalidates_concurrent_reader_drain_confirmation(tmp_path, monkeypatch, race):
-    completion = asyncio.get_running_loop().create_future() if race else True
-    entered = asyncio.Event()
-    control = asyncio.StreamReader()
-    path = tmp_path / "out"
-    path.write_bytes(b"x" * (65536 * 8))
-    received = bytearray()
-
-    async def reader(*args, stop, **kwargs):
-        entered.set()
-        await stop
-        completion.set_result({"state": "finished", "return_code": 0})
-        return True
-
-    async def emit(kind, data, *, offset):
-        received.extend(data)
-        control.feed_data(b"unfollow\n")
-        await asyncio.sleep(0)
-
-    if race:
-        monkeypatch.setattr("kkrunner.support.growing_file_tail.follow_growing_files", reader)
-    task = asyncio.create_task(controlled_named_files(
-        completion, emit, stdout_path=path, control=control, output=True, poll_interval=.2,
-    ))
-    try:
-        if race:
-            await asyncio.wait_for(entered.wait(), 2)
-            control.feed_data(b"unfollow\n")
-        expected = {"output_drained": False}
-        if race:
-            expected.update(state="finished", return_code=0)
-        assert await asyncio.wait_for(task, 2) == expected
-        if not race:
-            assert 0 < len(received) < path.stat().st_size
-    finally:
-        if not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
 
 
 @pytest.mark.parametrize("interruption, completion_kind", [
