@@ -20,7 +20,7 @@ from kkrunner import (
 )
 
 
-def test_reused_target_and_named_streams(tmp_path, capsys, monkeypatch):
+def test_default_command_and_unsubmitted_run(tmp_path, capsys):
     client = execution_configuration()
     result = configured_command(client, [sys.executable, "-c", "import sys; print(42); print('err', file=sys.stderr)"])
     assert result.return_code == 0
@@ -37,42 +37,14 @@ def test_reused_target_and_named_streams(tmp_path, capsys, monkeypatch):
     path.write_text("previous output")
     unopened = configured_run(client, ExecutionSpec.from_declarations(
         [sys.executable, "-c", "pass"], directory=tmp_path, output_file=path))
+    assert unopened.record.execution.target is client.target and unopened.record.execution.backend == client.backend
+    assert unopened.record.store is None
     unopened.close()
     assert unopened.backend_id is None and unopened.state == kkrunner.RunState.NEW
     from kkrunner.backends.contracts import SubmissionNotStarted
     with pytest.raises(SubmissionNotStarted, match="observation-only"):
         unopened.submit()
     assert path.read_text() == "previous output"
-    from kkrunner import FileSpec
-    monkeypatch.chdir(tmp_path)
-    for name in ("reports[1]", "reports*", "reports1"):
-        (tmp_path / name).mkdir()
-        (tmp_path / name / "stale").write_text("old")
-    run = configured_run(client, ExecutionSpec.from_declarations(
-        [sys.executable, "-c", "from pathlib import Path; Path('reports[1]').mkdir(); Path('reports*').mkdir(); print(42)"],
-        output_file="out", output_files=tuple(FileSpec(name, kind="directory") for name in ("reports[1]", "reports*"))))
-    try:
-        assert run.record.execution.target is client.target
-        assert run.record.execution.backend == client.backend
-        assert run.record.store is None
-        from kkrunner.backends.contracts import UnsupportedCapability
-
-        with pytest.raises(UnsupportedCapability, match="requires run"):
-            run.submit()
-        assert run.state == kkrunner.RunState.NEW
-        with pytest.raises(RuntimeError, match="Run has not been submitted"):
-            run.wait()
-        assert run.state == kkrunner.RunState.NEW
-        outcome = run.run()
-        assert outcome.return_code == 0
-        assert outcome.state == kkrunner.RunState.FINISHED
-        assert run.result is outcome
-        assert all(not tuple((tmp_path / name).iterdir()) for name in ("reports[1]", "reports*"))
-        assert (tmp_path / "reports1/stale").read_text() == "old"
-        assert (tmp_path / "out").read_text() == "42\n"
-        assert capsys.readouterr().out == ""
-    finally:
-        run.close()
 
 
 @pytest.mark.parametrize("tracked, kind, callback_fails", [
@@ -289,6 +261,11 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
     manager = RunManager(store, project_repository=projects, conflict_stores=(disk,) if tracked == "memory" else ()) if tracked else None
     peer = RunManager(RunStore(disk.directory), conflict_stores=(store,) if tracked == "memory" else ()) if tracked else None
     custom = not tracked and backend is DirectBackend
+    trees = ("reports[1]", "reports*") if custom else ()
+    if custom:
+        for name in (*trees, "reports1"):
+            (tmp_path / name).mkdir()
+            (tmp_path / name / "stale").write_text("old")
     class CustomTarget(LocalTarget):
         pass
     target = CustomTarget() if custom else None
@@ -354,14 +331,16 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
         "    if time.monotonic() > deadline: raise SystemExit(99)\n"
         "    time.sleep(.01)\n"
         "assert Path('input').read_text() == 'prepared input'\n"
-        "print(42)\n"
+        + ("Path('reports[1]').mkdir(); Path('reports*').mkdir()\n" if custom else "")
+        + "print(42)\n"
     )
     def process(outcome):
         assert run.file_state == RunFileState.POSTPROCESSING and run.record.store is store
         assert (tmp_path / "out").read_text() == "42\n"
         return outcome
     spec = ExecutionSpec.from_declarations((sys.executable, "-c", code),
-        directory=tmp_path, input_file=FileSpec(source, write=True), output_file="out")
+        directory=tmp_path, input_file=FileSpec(source, write=True), output_file="out",
+        output_files=tuple(FileSpec(name, kind="directory") for name in trees))
     def forbid_store(patch):
         unexpected = forbidden("Untracked execution must not access any store")
         for cls in (MemoryRunStore, RunStore):
@@ -392,6 +371,13 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
             assert not candidate.runs()
     if custom:
         forbid_store(monkeypatch)
+        from kkrunner.backends.contracts import UnsupportedCapability
+
+        with pytest.raises(UnsupportedCapability, match="requires run"):
+            run.submit()
+        assert run.state == RunState.NEW
+        with pytest.raises(RuntimeError, match="Run has not been submitted"):
+            run.wait()
     assert run.state == RunState.NEW
     if default:
         assert store.directory == tmp_path / "state-home/kkrunner/runs"
@@ -447,8 +433,13 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
         assert after.execution == before.execution.submitted(identity)
         assert bool(after.execution.submission_key) == bool(manager) and after.files == before.files
         assert not state.is_terminal and not early_output and early_result is None
+        assert result is run.result and result.state == RunState.FINISHED
         assert result.return_code == (None if backend is DirectBackend and submit_only else 0)
         assert (tmp_path / "out").read_text() == "42\n"
+        if custom:
+            assert all(not tuple((tmp_path / name).iterdir()) for name in trees)
+            assert (tmp_path / "reports1/stale").read_text() == "old"
+            assert capsys.readouterr().out == ""
         assert "".join(text for text, kind in received if kind == "out") == "42\n"
         assert run.spec is None
         assert run.id == run_id and run.record.files.input.write
