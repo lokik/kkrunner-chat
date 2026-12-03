@@ -18,15 +18,12 @@ from kkrunner import (
 )
 
 
-def test_one_shot_run_displays_available_unredirected_output(capsys):
+def test_reused_target_and_named_streams(tmp_path, capsys):
     result = kkrunner.run([sys.executable, "-c", "import sys; print(42); print('err', file=sys.stderr)"])
     assert result.return_code == 0
     captured = capsys.readouterr()
-    assert captured.out == "42\n"
-    assert captured.err == "err\n"
+    assert (captured.out, captured.err) == ("42\n", "err\n")
 
-
-def test_reused_target_and_named_streams(tmp_path, capsys):
     default = Run.create(sys.executable)
     assert default.spec.argv == (sys.executable,)
     assert default.record.store is None

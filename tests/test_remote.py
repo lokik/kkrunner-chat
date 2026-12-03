@@ -488,13 +488,12 @@ def test_missing_policy_never_overwrites_a_late_destination(tmp_path, role, init
     assert destination.read_text() == replacement
 
 
-@pytest.mark.parametrize("role", ("input", "output"))
 @pytest.mark.parametrize("kind", ("file", "symlink", "dangling"))
-def test_directory_transfer_rejects_non_directory_local_path(tmp_path, role, kind):
-    from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
+def test_directory_transfer_rejects_non_directory_local_path(tmp_path, kind):
+    from kkrunner.files.manifest import FileEntry, FileManifest
+    from kkrunner.files.availability import materialize_inputs
 
-    local = tmp_path / "local"
-    remote = tmp_path / "remote"
+    local, remote = tmp_path / "local", tmp_path / "remote"
     remote.mkdir()
     (remote / "data").write_text("remote")
     if kind == "file":
@@ -508,23 +507,23 @@ def test_directory_transfer_rejects_non_directory_local_path(tmp_path, role, kin
 
     mapping = FileMapping(tmp_path, tmp_path)
     entry = FileEntry(local, remote, kind="tree")
-    files = FileManifest(input_declarations=(entry,) if role == "input" else (),
-                         outputs=OutputFiles(declarations=(entry,) if role == "output" else ()), mapping=mapping,
-                         input_sync=FileSyncPolicy.ALWAYS, output_sync=FileSyncPolicy.ALWAYS)
-    session = file_fixture(LoopbackFileTransfer(), files)
-    with pytest.raises(ValueError, match="directory"):
-        if role == "input":
-            from kkrunner.files.availability import materialize_inputs
-            materialize_inputs(files, remote_target=session.target, separate=True)
+    target = LoopbackFileTransfer()
+    for role in ("input", "output"):
+        files = FileManifest(input_declarations=(entry,) if role == "input" else (),
+                             outputs=OutputFiles(declarations=(entry,) if role == "output" else ()),
+                             mapping=mapping, input_sync=FileSyncPolicy.ALWAYS, output_sync=FileSyncPolicy.ALWAYS)
+        with pytest.raises(ValueError, match="directory"):
+            if role == "input":
+                materialize_inputs(files, remote_target=target, separate=True)
+            else:
+                discover_and_collect(file_fixture(target, files), ExecutionStatus(RunState.FINISHED, return_code=0))
+        assert (remote / "data").read_text() == "remote"
+        if kind == "file":
+            assert local.read_text() == "local"
         else:
-            discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert (remote / "data").read_text() == "remote"
-    if kind == "file":
-        assert local.read_text() == "local"
-    else:
-        assert local.is_symlink()
-        if kind == "symlink":
-            assert (destination / "data").read_text() == "local"
+            assert local.is_symlink()
+            if kind == "symlink":
+                assert (destination / "data").read_text() == "local"
 
 
 @pytest.mark.parametrize("inside", [False, True])

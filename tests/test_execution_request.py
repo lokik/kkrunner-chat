@@ -386,6 +386,29 @@ def test_file_path_uses_names_without_flushing(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("argv, options, error, message", [
+    *((("unused",), {"output_file": "standard.out", "error_file": "standard.err"} | declarations, ValueError, diagnostic)
+      for declarations, diagnostic in (
+            *((declarations, "Duplicate file declaration") for declarations in (
+                {"cache_files": ("same.cache", "./same.cache")},
+                {"input_files": ("same.pot",), "cache_files": ("same.pot",)},
+                {"output_files": ("same.dat",), "cache_files": ("same.dat",)},
+                {"input_files": ("same.dat",), "output_files": ("same.dat",)},
+                {"cache_files": ("standard.out",)},
+                *({"stdin": FileSpec("shared.dat", write=write), role: value}
+                  for write in (False, True) for role, value in (
+                    ("output_file", "shared.dat"), ("error_file", "shared.dat"),
+                    ("output_files", ("shared.dat",)), ("cache_files", ("shared.dat",)))),
+            )),
+            *((declarations, "cannot be declared optional|Conflicting optionality") for declarations in (
+                {"input_file": FileSpec("main.inp", optional=True)},
+                {"input_file": "main.inp", "input_files": (FileSpec("main.inp", optional=True),)},
+                {"input_files": ("main.inp", FileSpec("main.inp", optional=True))},
+                {"input_files": (FileSpec("main.inp", optional=True), "main.inp")},
+            )),
+            *(({role: (FileSpec("same"), FileSpec("same", kind="directory"))},
+               "Duplicate file declaration|Conflicting file kinds") for role in ("input_files", "output_files", "cache_files")),
+            ({"output_file": "same", "output_files": (FileSpec("same", kind="directory"),)}, "output stream collision"),
+      )),
     *((argv, {"mpi_argv": mpi}, error, None) for argv, mpi, error in (
         (None, None, ValueError), ((), None, ValueError), (("",), None, ValueError),
         (("true",), (), ValueError), (("true",), ("",), ValueError),
