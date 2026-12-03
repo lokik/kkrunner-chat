@@ -48,10 +48,15 @@ def test_shared_filesystem_staging_and_finalization(tmp_path, monkeypatch, polic
     from kkrunner.client.file_access import snapshot_file
     from kkrunner.files import transport
 
-    local = tmp_path / "local"
+    local = tmp_path / "local[1]"
     local.mkdir()
-    remote = tmp_path / "remote"
+    remote = tmp_path / "remote[1]"
     remote.symlink_to(local, target_is_directory=True)
+    decoy = tmp_path / "remote1"
+    decoy.mkdir()
+    for root in (remote, decoy):
+        (root / "old.dat").write_text("old")
+        (root / "cache-one.dat").write_text("cache")
     (local / "written").write_text("generated input")
     (local / "tree").mkdir()
     (local / "tree" / "data").write_text("data")
@@ -83,11 +88,17 @@ def test_shared_filesystem_staging_and_finalization(tmp_path, monkeypatch, polic
     assert input_version(session.files, local / "tree" / "data").is_current(local / "tree" / "data")
     assert not (local / "stdout").exists()
 
+    from kkrunner.files.availability import prepare_target_outputs
+
+    prepare_target_outputs(request)
+    assert not (remote / "old.dat").exists()
+    assert (remote / "cache-one.dat").read_text() == "cache"
+    assert (decoy / "old.dat").read_text() == "old"
     (remote / "stdout").write_text("out")
     (remote / "stderr").write_text("err")
     (remote / "result.dat").write_text("artifact")
     (remote / "alias.dat").symlink_to("result.dat")
-    (remote / "cache-one").write_text("cache")
+    (remote / "cache-one.dat").write_text("new cache")
     (remote / "outdir").mkdir()
     (remote / "outdir" / "result").write_text("directory")
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -118,7 +129,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path, monkeypatch, polic
     assert all(entry.version.is_current(entry.local_path) for entry in files.inputs if entry.version is not None)
     assert all(version.is_current(path) for path, version in files.outputs.versions_by_path().items())
 
-    for name in ("result.dat", "alias.dat", "outdir/result", "cache-one"):
+    for name in ("result.dat", "alias.dat", "outdir/result", "cache-one.dat"):
         member, = [entry for entry in (*ordinary_outputs(files.outputs), *files.outputs.caches)
                    if entry.local_path == str(local / name)]
         assert member.remote_path == str(remote / name)

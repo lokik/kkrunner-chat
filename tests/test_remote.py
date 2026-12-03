@@ -646,7 +646,11 @@ def test_remote_run_preserves_target_input_identity_and_hashes_only_requested_fi
 def test_output_globs_exclude_protected_and_uncollected_members(tmp_path, transfer_log, remote, policy):
     from kkrunner.files.snapshots import matching_file
 
-    local, target = paired_directories(tmp_path)
+    local, target = paired_directories(tmp_path, ("local[1]", "remote[1]"))
+    decoy = tmp_path / "remote1"
+    decoy.mkdir()
+    (decoy / "result-stale.dat").write_text("decoy")
+    (decoy / "restart-a.dat").write_text("decoy cache")
     for name in ("file[1].pot", "restart-a.dat", "restart-base.dat", "ignored.txt"):
         (local / name).write_text(name)
     producer = target if remote else local
@@ -693,7 +697,11 @@ def test_output_globs_exclude_protected_and_uncollected_members(tmp_path, transf
     assert (local / "scratch.dat").exists() is not remote
     assert (local / "restart-a.dat").read_text() == "new cache"
     assert matching_file(files, local / "scratch.dat") is None
+    assert (decoy / "result-stale.dat").read_text() == "decoy"
+    assert (decoy / "restart-a.dat").read_text() == "decoy cache"
     if remote:
+        for entry in (*ordinary_outputs(files.outputs), *files.outputs.caches):
+            assert entry.remote_path == str(target / Path(entry.local_path).name)
         assert not (target / "ignored.txt").exists()
         assert not list(target.rglob("stdout")) and not list(target.rglob("stderr"))
         if policy == "changed":
