@@ -1,22 +1,16 @@
-from kkrunner import MemoryRunStore
-from kkrunner.files import FileEntry, FileManifest, FileVersion
-from kkrunner.targets import SshTarget
-from kkrunner.execution import FailurePhase
-from tests._helpers import selected_outputs
-from kkrunner.runs import observation as run_observation
-from kkrunner.files import FileMapping
-from kkrunner.files.manifest import FileSyncPolicy
-from kkrunner.runs.records import RunRecord
-from kkrunner.files import OutputFiles
 from dataclasses import replace
 
 import pytest
-from ._helpers import save_snapshot
 
-from kkrunner.execution import ExecutionStatus
-from kkrunner import RunFileState
-from kkrunner import RunState, RunStore
+from kkrunner import MemoryRunStore, RunFileState, RunState, RunStore
+from kkrunner.execution import ExecutionStatus, FailurePhase
+from kkrunner.files import FileEntry, FileManifest, FileMapping, FileVersion, OutputFiles
+from kkrunner.files.manifest import FileSyncPolicy
+from kkrunner.runs import observation as run_observation
 from kkrunner.runs.manager import RunManager
+from kkrunner.runs.records import RunRecord
+from kkrunner.targets import SshTarget
+from ._helpers import save_snapshot, selected_outputs
 
 
 @pytest.mark.parametrize("memory", [False, True])
@@ -38,17 +32,12 @@ def test_stale_native_replies_preserve_latest_evidence(tmp_path, monkeypatch, me
     assert resumed.file_message is None
     peer = store if memory else RunStore(store.directory)
     reference = peer.get(resumed.id)
-    queued = reference.update_native(ExecutionStatus(RunState.QUEUED))
-    assert queued.state == RunState.QUEUED
-    assert resumed.update_native(ExecutionStatus(RunState.RUNNING)) == queued
-    assert resumed.update_native(ExecutionStatus(RunState.UNKNOWN, message="connection lost")) == queued
-    resumed = queued.update_native(ExecutionStatus(RunState.RUNNING))
-    reference = peer.get(resumed.id)
     with store.observation_lock(resumed):
         released = resumed.update_files(file_state=RunFileState.FAILED, file_message="file lifecycle failed")
     queued = reference.update_native(ExecutionStatus(RunState.QUEUED))
     assert (queued.state, queued.file_state, queued.file_message) == (RunState.QUEUED, released.file_state, released.file_message)
     assert resumed.update_native(ExecutionStatus(RunState.RUNNING)) == queued
+    assert resumed.update_native(ExecutionStatus(RunState.UNKNOWN, message="connection lost")) == queued
     resumed = queued.update_native(ExecutionStatus(RunState.RUNNING))
     with pytest.raises(RuntimeError, match="not finished"):
         RunManager(store).retrieve_result_files(resumed)
