@@ -107,15 +107,15 @@ class FileMapping:
         if self.filesystem_id is not None and (not isinstance(self.filesystem_id, str) or not self.filesystem_id):
             raise ValueError("filesystem_id must be a nonempty string or None")
 
-    def resolve(self, target, local_root):
-        """Construct the committed mapping from configuration and a frozen root."""
+    def resolve(self, target):
+        """Resolve the target root, retaining the already frozen local root."""
         root = self.remote_root or "~"
         if not posixpath.isabs(root) and root != "~" and not root.startswith("~/"):
             root = "~/" + root
         root = target.resolve_path(root)
         if not posixpath.isabs(root):
             raise ValueError(f"Resolved remote root must be absolute: {root}")
-        return replace(self, local_root=local_root, remote_root=root)
+        return replace(self, remote_root=root)
 
     def check_local_root(self):
         """Reject a changed physical root before filesystem operations."""

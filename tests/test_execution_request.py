@@ -38,7 +38,7 @@ def mapped_request(spec, *, selected_entries=(), **options):
 
     directory, files = map_submission(
         SshTarget("cluster"), spec.files,
-        directory, mapping, Path(mapping.local_root),
+        directory, mapping,
     )
     return project_request(spec, directory, files, selected={entry.remote_path: entry for entry in selected_entries}, **options)
 

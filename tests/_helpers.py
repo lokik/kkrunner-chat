@@ -81,7 +81,7 @@ def mapped_file_session(client, spec):
 
     run = configured_run(client, spec)
     directory, files = map_submission(client.target, run.record.files, run.record.execution.directory,
-                                      spec.mapping, run._submission_root)
+                                      spec.mapping)
     session = file_fixture(client.target, files)
     session.record = replace(run.record, files=files, execution=replace(run.record.execution, directory=directory))
     return directory, session

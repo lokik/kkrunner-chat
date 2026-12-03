@@ -53,7 +53,7 @@ def test_remote_mapping_does_not_commit_rejected_or_cancelled_submission(tmp_pat
         monkeypatch.setattr(SshTarget, "run", home)
         owner = Run.create(spec, target=target, backend="kkrunner", tracked=manager)
         directory, files = file_session_module.map_submission(
-            target, owner.record.files, owner.record.execution.directory, spec.mapping, owner._submission_root)
+            target, owner.record.files, owner.record.execution.directory, spec.mapping)
         assert directory.remote == "/remote" and files.outputs.stdout.remote_path == "/remote/out"
         reserved = manager.reserve(replace(owner.record, files=files,
             execution=replace(owner.record.execution, directory=directory)))
@@ -103,8 +103,8 @@ def test_remote_mapping_does_not_commit_rejected_or_cancelled_submission(tmp_pat
             assert manager.store.get(reserved.id) == reserved
 
 
-@pytest.mark.parametrize("home", [False, True])
-def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkeypatch, home):
+@pytest.mark.parametrize("root_mode", ["relative", "home", "alias"])
+def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkeypatch, root_mode):
     from kkrunner.runs.records import resolve_reference
     from .transfer_helpers import LoopbackSshTransport
     import sys
@@ -114,6 +114,9 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
     local.mkdir(parents=True)
     (local / "input").write_text("data")
     (local / "extra.dat").write_text("auxiliary")
+    home = root_mode == "home"
+    alias = tmp_path / "alias"
+    alias.symlink_to(root, target_is_directory=True)
     monkeypatch.chdir(root)
     monkeypatch.setenv("HOME", str(root))
     monkeypatch.setattr(SshTarget, "_command", LoopbackSshTransport._command)
@@ -121,7 +124,13 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
     spec = ExecutionSpec.from_declarations(("unused",), directory="~/work" if home else "work",
         input_file="~/work/input" if home else "input", stdin="input", input_files=("extra.dat",),
         output_file="out", error_file="err", output_files=("result-*.dat",), cache_files=("cache.dat",),
-        mapping=FileMapping(".", target))
+        mapping=FileMapping({"relative": ".", "home": None, "alias": alias}[root_mode], target))
+    assert spec.mapping.local_root == str(root)
+    # Construct Run only after the environment changes; its spec owns the root.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    alias.unlink()
+    alias.symlink_to(tmp_path, target_is_directory=True)
 
     class ReloadingStore(RunStore):
         def save(self, record, **kwargs):
@@ -129,7 +138,6 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
 
     manager = RunManager(ReloadingStore(tmp_path / "runs"))
     run = configured_run(client, spec, tracked=manager)
-    monkeypatch.chdir(tmp_path)
 
     def stop(*args, **kwargs):
         saved = manager.store.get(run.id)

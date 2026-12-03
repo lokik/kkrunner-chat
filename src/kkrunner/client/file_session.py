@@ -73,7 +73,7 @@ def _compare_file_pair(local, remote, info):
     return True, True, FileVersion(info, digest) if digest is not None and digest == remote["digest"] else None
 
 
-def map_submission(target, files, directory, mapping, local_root):
+def map_submission(target, files, directory, mapping):
     """Resolve the submission namespace before reserving or staging it."""
     if target.is_local:
         return directory, files
@@ -81,7 +81,7 @@ def map_submission(target, files, directory, mapping, local_root):
         raise ValueError("Submission mapping is already committed")
     if files.input_declarations is None or files.outputs.declarations is None or files.outputs.failed_declarations:
         raise ValueError("Submission mapping requires unmaterialized declarations")
-    mapping = mapping.resolve(target, local_root)
+    mapping = mapping.resolve(target)
     mapped_path = cache(mapping.map_local)
 
     def mapped(entry):

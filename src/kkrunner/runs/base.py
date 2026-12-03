@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Optional, Any
 
 from kkrunner.backends.contracts import SubmissionNotStarted as SubmissionNotStarted
@@ -55,6 +56,8 @@ class ExecutionSpec:
     Declaring an input file does not add its name to ``argv`` or redirect stdin.
 
     A specification describes a new submission; restored runs do not have one.
+    Its local mapping root is frozen at construction; the remote root is
+    resolved only when preparing the remote submission.
     """
 
     argv: tuple[str, ...]
@@ -72,6 +75,13 @@ class ExecutionSpec:
     stderr: Any = field(default=None, repr=False)
     flush_handles: tuple = field(default=(), repr=False)
 
+    def __post_init__(self):
+        if not isinstance(self.mapping, FileMapping):
+            raise TypeError("ExecutionSpec.mapping must be a FileMapping")
+        root = str(Path(self.mapping.local_root or Path.home()).expanduser().resolve())
+        if root != self.mapping.local_root:
+            object.__setattr__(self, "mapping", replace(self.mapping, local_root=root))
+
     @classmethod
     def from_declarations(cls, argv, *, directory=".", mapping=FileMapping(),
                           input_file=None, stdin=None, input_files=(),
@@ -79,8 +89,6 @@ class ExecutionSpec:
                           input_sync=FileSyncPolicy.CHANGED, output_sync=FileSyncPolicy.CHANGED,
                           mpi_argv=None, mpi=None, mpi_uses_stdin=True):
         """Create one canonical declaration manifest; retain live resources separately."""
-        if not isinstance(mapping, FileMapping):
-            raise TypeError("ExecutionSpec.mapping must be a FileMapping")
         if type(mpi_uses_stdin) is not bool:
             raise TypeError("mpi_uses_stdin must be bool")
         if argv is None:
@@ -92,10 +100,6 @@ class ExecutionSpec:
             return parts
 
         directory = normalized_local_path(directory)
-        if mapping.local_root is not None:
-            root = os.path.join(os.getcwd(), os.path.expanduser(mapping.local_root))
-            if root != mapping.local_root:
-                mapping = replace(mapping, local_root=root)
         mpi = MpiSpec(**mpi) if isinstance(mpi, dict) else MpiSpec.from_value(mpi)
         input_files, output_files, cache_files = (tuple(sequence(values))
                                                    for values in (input_files, output_files, cache_files))
