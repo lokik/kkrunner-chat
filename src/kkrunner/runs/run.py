@@ -295,16 +295,16 @@ class Run:
                 if error is None:
                     error = exc
         self._exception = ProcessingPending(pending) if error is None and pending is not None else error
-        if not complete:
-            if error is not None:
-                raise error
-            return
-        self.result, self._settled = result, True
-        try:
-            if self.callback is not None:
-                self.callback(record, result)
-        except Exception:
-            _logger.exception("Completion observer failed")
+        if complete:
+            self.result, self._settled = result, True
+            try:
+                if self.callback is not None:
+                    self.callback(record, result)
+            except Exception:
+                _logger.exception("Completion observer failed")
+        if self._exception is not None:
+            raise self._exception
+        return result
 
     def submit(self, *, validate_inputs=None, on_submitted=None):
         """Launch independently; do not start an observer."""
@@ -325,18 +325,17 @@ class Run:
         if (record.state != RunState.NEW
                 or record.file_state != RunFileState.NEW or record.execution.backend_id is not None):
             raise RuntimeError(f"Run is already {record.state.value}")
-        manager = self.manager
+        from kkrunner.client.file_session import prepare_submission
+
         handles = ()
         try:
-            with self._lock:
-                if self.state == RunState.CANCELLED:
-                    raise asyncio.CancelledError("Run was cancelled before submission")
-                if manager is None:
+            if self.manager is None:
+                with self._lock:
+                    if self.state == RunState.CANCELLED:
+                        raise asyncio.CancelledError("Run was cancelled before submission")
                     self._claim_observation()
                     self._commit_record(RunRecord.update_files, file_state=RunFileState.PREPROCESSING)
-            from kkrunner.client.file_session import prepare_submission
-
-            if manager is not None:
+            else:
                 self._adopt_submission_namespace()
             if self.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled before preprocessing")
@@ -350,18 +349,17 @@ class Run:
                 value for value in (self._spec.stdout, self._spec.stderr)
                 if value is not None and not isinstance(value, int)
             )
-            record = self._record
-            if manager is None and not record.execution.target.is_local and record.execution.directory.remote is None:
+            if self.manager is None and not record.execution.target.is_local and record.execution.directory.remote is None:
                 self._adopt_submission_namespace()
-                if self.state == RunState.CANCELLED:
-                    raise asyncio.CancelledError("Run was cancelled before staging")
+            if self.state == RunState.CANCELLED:
+                raise asyncio.CancelledError("Run was cancelled before staging")
             # Stage exclusively from the adopted namespace, not the proposal.
             record = self._record
             request, files = prepare_submission(
                 record, spec=self._spec, sync=record.durable,
                 digest_inputs=record.requires_file_digests or validate_inputs is not None,
             )
-            self._commit_record(RunRecord.update_files, file_state=RunFileState.PREPROCESSING, files=files)
+            self._commit_record(RunRecord.update_files, files=files)
 
             if self.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled before submission")
@@ -373,27 +371,26 @@ class Run:
                 validate_inputs(self._record.files)
 
         except BaseException as exc:
-            self._finish(handles=handles, error=exc, complete=False)
-        self._execute_native(request=request, handles=handles, submit_only=submit_only,
-                             on_submitted=on_submitted)
+            return self._finish(handles=handles, error=exc, complete=False)
+        return self._execute_native(request=request, handles=handles, submit_only=submit_only,
+                                    on_submitted=on_submitted)
 
     def _adopt_submission_namespace(self):
         """Resolve the namespace once and adopt it with the required reservation."""
         from kkrunner.client.file_session import map_submission
 
         record = self._record
-        directory, files = map_submission(
-            record.execution.target, record.files, record.execution.directory,
-            self._spec.mapping, self._submission_root,
-        )
-
+        remote = not record.execution.target.is_local
+        if remote:
+            directory, files = map_submission(
+                record.execution.target, record.files, record.execution.directory,
+                self._spec.mapping, self._submission_root,
+            )
         with self._lock:
             record = self._record
             if self.manager is not None and record.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled before reservation")
-            proposed = record if record.execution.target.is_local else replace(
-                record, files=files, execution=replace(record.execution, directory=directory),
-            )
+            proposed = replace(record, files=files, execution=replace(record.execution, directory=directory)) if remote else record
             if self.manager is None:
                 # The resolved namespace is authoritative even if staging is cancelled.
                 self._record = proposed
@@ -442,11 +439,6 @@ class Run:
             if release is not None:
                 release()
 
-    def _result_or_raise(self):
-        if self._exception is not None:
-            raise self._exception
-        return self.result
-
     def wait(self):
         """Observe or finish an existing execution without submitting it."""
         if self._settled:
@@ -465,18 +457,16 @@ class Run:
             except BaseException:
                 self._release_observation()
                 raise
-        self._execute_native(observe=observe_native or (
+        return self._execute_native(observe=observe_native or (
             record.file_state.is_finalizing and self._output_observers.enabled
             and record.execution.target.available
         ))
-        return self._result_or_raise()
 
     def run(self, *, validate_inputs=None, on_submitted=None):
         """Execute and wait in the calling thread."""
         if self._settled or self._spec is None or self.backend_id is not None:
             return self.wait()
-        self._submit_impl(validate_inputs, on_submitted=on_submitted)
-        return self._result_or_raise()
+        return self._submit_impl(validate_inputs, on_submitted=on_submitted)
 
     def refresh(self):
         """Observe native facts and settle confirmed local files without invoking the processor."""
@@ -724,9 +714,9 @@ class Run:
         starting = request is not None
         accepted = not starting
         error = self._exception = None
+        if not observe:
+            return self._finish(handles=handles)
         try:
-            if not observe:
-                return
             with self._control_lock:
                 if self._native_scope is not None:
                     raise RuntimeError("Run already has an active caller")
@@ -764,8 +754,7 @@ class Run:
                         self._control_lock.notify_all()
         except BaseException as exc:
             error = exc
-        finally:
-            self._finish(handles=handles, error=error, complete=accepted and not submit_only)
+        return self._finish(handles=handles, error=error, complete=accepted and not submit_only)
 
     def _publish_observation(self, status, before, *, collect=False):
         """Publish facts; only an idle handle may settle files here."""
