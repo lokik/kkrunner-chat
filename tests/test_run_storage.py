@@ -106,22 +106,6 @@ def test_lifecycle_moves_single_record_and_preserves_history_order(tmp_path, mon
     assert store.runs(active=True) == (resumed,) and store.runs(active=False) == (newer,)
 
 
-def test_active_record_in_dated_history_is_rejected(tmp_path):
-    store = RunStore(tmp_path / "runs")
-    record = _record(store, tmp_path, "running", RunState.UNKNOWN,
-                     "2025-01-02T10:00:00+00:00")
-    path = store.directory / "2025-01-02" / f"{record.id}.json"
-    path.parent.mkdir(parents=True)
-    path.write_text(json.dumps(record.to_dict()))
-    original = path.read_bytes()
-    with pytest.raises(CorruptRunRecord, match="Active run in dated history"):
-        store.get(record.id)
-    with pytest.raises(CorruptRunRecord, match="Unsupported unmarked run store"):
-        store.runs(active=True)
-    assert path.read_bytes() == original and not store._layout_marker.exists()
-    assert _records(store) == {path}
-
-
 @pytest.mark.parametrize("newest", [False, True])
 def test_limited_history_validates_selected_day_but_skips_later_days(tmp_path, newest):
     store = RunStore(tmp_path / "runs")
@@ -175,6 +159,21 @@ def test_corrupt_history_requires_explicit_recovery(tmp_path, damage, newest, ac
 
     store = RunStore(tmp_path / "runs")
     manager = RunManager(store)
+    if damage == "invalid":
+        record = _record(store, tmp_path, "running", RunState.UNKNOWN,
+                         "2025-01-02T10:00:00+00:00")
+        path = store.directory / "2025-01-02" / f"{record.id}.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(record.to_dict()))
+        original = path.read_bytes()
+        with pytest.raises(CorruptRunRecord, match="Active run in dated history"):
+            store.get(record.id)
+        with pytest.raises(CorruptRunRecord, match="Unsupported unmarked run store"):
+            store.runs(active=True)
+        assert path.read_bytes() == original and not store._layout_marker.exists()
+        assert _records(store) == {path}
+        path.unlink()
+        path.parent.rmdir()
     good = _named_record(manager, tmp_path, "good")
     bad = _named_record(manager, tmp_path, "bad")
     if damage == "invalid":

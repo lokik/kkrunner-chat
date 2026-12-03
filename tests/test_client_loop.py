@@ -10,11 +10,18 @@ import pytest
 from kkrunner.support.client_loop import run_on_client_loop_sync
 
 
-def test_client_loop_is_reused_across_caller_threads():
+def test_client_loop_is_reused_across_caller_threads(monkeypatch):
+    from tests._helpers import native_run
+
+    job = native_run(backend_id="existing", detached=True)
+    monkeypatch.setattr(job, "_cancel_native", lambda *a: pytest.fail("Cancellation cannot reach native I/O"))
     barrier = Barrier(2)
     value = ContextVar("value")
 
     async def inspect():
+        for call in (lambda: run_on_client_loop_sync(inspect), job.cancel):
+            with pytest.raises(RuntimeError, match="Blocking KKRunner operations"):
+                call()
         return asyncio.get_running_loop(), value.get()
 
     def call(number):
@@ -27,6 +34,7 @@ def test_client_loop_is_reused_across_caller_threads():
         a, b = first.result(timeout=5), second.result(timeout=5)
     assert a[0] is b[0]
     assert (a[1], b[1]) == (1, 2)
+    assert job._cancel_future is None
 
 
 @pytest.mark.parametrize("stage", ["cancel", "drain", "reply", "error", KeyboardInterrupt, SystemExit, asyncio.CancelledError])
@@ -95,23 +103,3 @@ def test_caller_interruption_preserves_actual_native_completion(monkeypatch, sta
         assert error is failure and value is None
     else:
         assert value == "confirmed" and error is None
-
-
-def test_nested_synchronous_client_loop_call_is_rejected(monkeypatch):
-    from tests._helpers import native_run
-
-    job = native_run(backend_id="existing", detached=True)
-    monkeypatch.setattr(job, "_cancel_native", lambda *a: pytest.fail("Cancellation cannot reach native I/O"))
-
-    async def inner():
-        return None
-
-    async def work():
-        for call in (lambda: run_on_client_loop_sync(inner), job.cancel):
-            with pytest.raises(RuntimeError, match="Blocking KKRunner operations"):
-                call()
-
-    run_on_client_loop_sync(work)
-    assert job._cancel_future is None
-
-
