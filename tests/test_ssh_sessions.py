@@ -71,22 +71,55 @@ def _wait_for_file(started, release):
     return 42
 
 
-@pytest.mark.parametrize("action", ["expire", "close", "cancel", "timeout"])
+@pytest.mark.parametrize("action", ["expire", "close", "cancel", "timeout", "expire_idle", "expire_active"])
 @async_test
-async def test_queued_requests_preserve_pool_ownership(loopback, tmp_path, action):
-    target = replace(loopback, pool_size=1, pool_idle_seconds=1)
+async def test_queued_requests_preserve_pool_ownership(loopback, tmp_path, action, monkeypatch):
+    independent_expiry = action in ("expire_idle", "expire_active")
+    target = replace(loopback, pool_size=2 if independent_expiry else 1, pool_idle_seconds=1)
     other = replace(loopback, host="other-loopback", pool_idle_seconds=30)
     started, release = tmp_path / "started", tmp_path / "release"
     operation = Operation.standalone(_remote_pid)
     blocked = Operation.standalone(_wait_for_file)
     args = (blocked, str(started), str(release))
     other_pid = await other.call_async(operation) if action == "close" else None
-    first = asyncio.create_task(asyncio.to_thread(target.call, *args, rpc_timeout=2)
-                                if action == "timeout" else target.call_async(*args))
+    first = None if action == "expire_idle" else asyncio.create_task(
+        asyncio.to_thread(target.call, *args, rpc_timeout=2) if action == "timeout" else target.call_async(*args))
     queued = None
+    entered, release_close = Event(), Event()
     try:
-        await _until(lambda: started.exists() and bool(started.read_text()))
-        child = int(started.read_text())
+        if first is not None:
+            await _until(lambda: started.exists() and bool(started.read_text()))
+            child = int(started.read_text())
+        if independent_expiry:
+            with monkeypatch.context() as patch:
+                patch.setattr(sessions, "WORKER_SOURCE", sessions.WORKER_SOURCE + "\nimport time; time.sleep(30)\n")
+                first_pid = await target.call_async(operation)
+            assert await replace(target).call_async(operation) == first_pid
+            with sessions._CHANGED:
+                old_pool = sessions._POOLS[target]
+                old_session = old_pool._idle[0][1]
+            original_close = sessions._Session.close
+
+            def close(session):
+                if session is old_session:
+                    entered.set()
+                    assert release_close.wait(5)
+                original_close(session)
+
+            monkeypatch.setattr(sessions._Session, "close", close)
+            assert await asyncio.to_thread(entered.wait, 5)
+            assert (_registered(target) is old_pool) == (first is not None)
+            if first is not None:
+                assert not first.done()
+            assert await asyncio.wait_for(target.call_async(operation), 3) != first_pid
+            assert (_registered(target) is old_pool) == (first is not None)
+            release_close.set()
+            await _until(lambda: old_session.process.poll() is not None and all(
+                stream.closed for stream in (old_session.process.stdin, old_session.process.stdout, old_session.diagnostics)))
+            release.touch()
+            if first is not None:
+                assert await asyncio.wait_for(first, 5) == 42
+            return
         old_pool = _registered(target)
         if action == "timeout":
             with pytest.raises(TimeoutError):
@@ -139,55 +172,12 @@ async def test_queued_requests_preserve_pool_ownership(loopback, tmp_path, actio
             await _until(lambda: _registered(target) is None)
             assert await target.call_async(operation) != child
     finally:
+        release_close.set()
         release.touch()
-        await asyncio.gather(first, *(task for task in (queued,) if task is not None), return_exceptions=True)
+        await asyncio.gather(*(task for task in (first, queued) if task is not None), return_exceptions=True)
         target.close()
         if action == "close":
             other.close()
-
-
-@pytest.mark.parametrize("active_request", [False, True])
-@async_test
-async def test_expiring_session_does_not_block_other_requests(loopback, monkeypatch, tmp_path, active_request):
-    target = replace(loopback, pool_idle_seconds=1)
-    operation = Operation.standalone(_remote_pid)
-    started, gate = tmp_path / "started", tmp_path / "release"
-    active = None
-    entered, release = Event(), Event()
-    original_close = sessions._Session.close
-    try:
-        if active_request:
-            active = asyncio.create_task(target.call_async(
-                Operation.standalone(_wait_for_file), str(started), str(gate)))
-            await _until(started.exists)
-        with monkeypatch.context() as patch:
-            patch.setattr(sessions, "WORKER_SOURCE", sessions.WORKER_SOURCE + "\nimport time; time.sleep(30)\n")
-            first_pid = await target.call_async(operation)
-        assert await replace(target).call_async(operation) == first_pid
-        with sessions._CHANGED:
-            old_pool = sessions._POOLS[target]
-            old_session = old_pool._idle[0][1]
-
-        def close(session):
-            if session is old_session:
-                entered.set()
-                assert release.wait(5)
-            original_close(session)
-
-        monkeypatch.setattr(sessions._Session, "close", close)
-        assert await asyncio.to_thread(entered.wait, 5)
-        assert (_registered(target) is old_pool) == active_request
-        if active is not None:
-            assert not active.done()
-        assert await asyncio.wait_for(target.call_async(operation), 3) != first_pid
-        assert (_registered(target) is old_pool) == active_request
-    finally:
-        release.set()
-        gate.touch()
-        if active is not None:
-            assert await asyncio.wait_for(active, 5) == 42
-    await _until(lambda: old_session.process.poll() is not None and all(
-        stream.closed for stream in (old_session.process.stdin, old_session.process.stdout, old_session.diagnostics)))
 
 
 @portable
