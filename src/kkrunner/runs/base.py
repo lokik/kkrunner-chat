@@ -27,7 +27,7 @@ class ExecutionOutcome:
     input_file: Optional[str] = None
     return_code: Optional[int] = None
     state: RunState = RunState.UNKNOWN
-    include_error: bool = field(default=True, kw_only=True)
+    include_error: bool = True
 
     @property
     def output_file(self):
@@ -58,6 +58,7 @@ class ExecutionSpec:
     """
 
     argv: tuple[str, ...]
+    directory: str
     files: FileManifest = FileManifest()
     mpi_argv: tuple[str, ...] | None = None
     mpi: MpiSpec = MpiSpec()
@@ -65,12 +66,11 @@ class ExecutionSpec:
     # Generic executors preserve stdin unless the caller explicitly opts out.
     mpi_uses_stdin: bool = True
 
-    directory: str = field(kw_only=True)
-    mapping: FileMapping = field(default=FileMapping(), kw_only=True)
-    stdin: Any = field(default=None, kw_only=True, repr=False)
-    stdout: Any = field(default=None, kw_only=True, repr=False)
-    stderr: Any = field(default=None, kw_only=True, repr=False)
-    flush_handles: tuple = field(default=(), kw_only=True, repr=False)
+    mapping: FileMapping = FileMapping()
+    stdin: Any = field(default=None, repr=False)
+    stdout: Any = field(default=None, repr=False)
+    stderr: Any = field(default=None, repr=False)
+    flush_handles: tuple = field(default=(), repr=False)
 
     @classmethod
     def from_declarations(cls, argv, *, directory=".", mapping=FileMapping(),
