@@ -61,8 +61,11 @@ def running_run(tmp_path, remote=False, output="result.dat", *, output_kind="fil
     return manager, record, local, target if remote else local
 
 
-@pytest.mark.parametrize("remote, shared, tracked", [(False, False, False), (False, False, True), (True, False, True), (True, True, True)])
-def test_snapshot_growing_output_preserves_canonical_files_and_record(tmp_path, remote, shared, tracked, monkeypatch):
+@pytest.mark.parametrize("remote, shared, tracked, explicit", [
+    (False, False, False, True), (False, False, True, True),
+    *((True, shared, True, explicit) for shared in (False, True) for explicit in (False, True)),
+])
+def test_snapshot_growing_output_preserves_canonical_files_and_record(tmp_path, remote, shared, tracked, explicit, monkeypatch):
     manager, run, local, source_root = running_run(tmp_path, remote, shared=shared)
     saved = run
     if not tracked:
@@ -74,12 +77,16 @@ def test_snapshot_growing_output_preserves_canonical_files_and_record(tmp_path, 
     if remote:
         run = replace(run, execution=replace(run.execution, backend=BackendConfig("removed-backend")))
         assert not run.execution.available
+        if not explicit:
+            entry = replace(ordinary_outputs(run.files.outputs)[0], remote_path=None)
+            run = replace(run, files=replace(run.files, outputs=OutputFiles(declarations=(entry,))))
 
     def unexpected(*args, **kwargs):
         pytest.fail("A snapshot must not resolve or observe the execution again")
 
     monkeypatch.setattr(FileMapping, "resolve", unexpected)
-    monkeypatch.setattr(FileMapping, "map_local", unexpected)
+    if explicit or shared or not remote:
+        monkeypatch.setattr(FileMapping, "map_local", unexpected)
     if not remote or shared:
         source_root = local
         target_type = type(run.execution.target)
@@ -87,6 +94,16 @@ def test_snapshot_growing_output_preserves_canonical_files_and_record(tmp_path, 
         monkeypatch.setattr(target_type, "call_stream", unexpected)
 
     source = source_root / "result.dat"
+    outside = tmp_path / "outside.dat"
+    outside.write_bytes(b"outside")
+    local_source = local / source.name
+    if remote:
+        local_source.symlink_to(outside)
+        with pytest.raises(ValueError, match="outside mapped root"):
+            snapshot_file(run, "result.dat")
+        local_source.unlink()
+        if not shared:
+            local_source.write_bytes(b"local decoy")
     payload = b"partial\x00line\n" * 100000
     source.write_bytes(payload)
     destination = tmp_path / "observed.bin"
@@ -95,6 +112,9 @@ def test_snapshot_growing_output_preserves_canonical_files_and_record(tmp_path, 
     assert snapshot_file(run, entry) == payload
     assert snapshot_file(run, "result.dat", destination=destination) == destination
     assert destination.read_bytes() == source.read_bytes() == payload
+    if remote and not shared:
+        assert local_source.read_bytes() == b"local decoy"
+        local_source.unlink()
     source.write_bytes(b"partial\x00more")
     assert snapshot_file(run, "result.dat") == b"partial\x00more"
     assert destination.read_bytes() == payload
@@ -113,74 +133,41 @@ def test_snapshot_growing_output_preserves_canonical_files_and_record(tmp_path, 
         assert destination.read_bytes() == payload
         assert not list(tmp_path.glob(".*.tmp"))
     if remote and not shared:
-        assert not (local / "result.dat").exists()
+        assert not local_source.exists()
+        source.rmdir()
+        source.symlink_to(outside)
+        with pytest.raises(OSError, match="outside mapped root"):
+            snapshot_file(run, "result.dat", destination=destination)
+        entry = replace(entry, remote_path=str(outside))
+        escaped = replace(run, files=replace(run.files, outputs=OutputFiles(declarations=(entry,))))
+        with pytest.raises(OSError, match="outside mapped root"):
+            snapshot_file(escaped, "result.dat", destination=destination)
+        assert destination.read_bytes() == payload
         unmapped = replace(run, files=replace(run.files, mapping=None))
         monkeypatch.setattr(file_transport, "snapshot_file", unexpected)
         monkeypatch.setattr(SshTarget, "resolve_path", unexpected)
         with pytest.raises(ValueError, match="requires a committed file mapping"):
             snapshot_file(unmapped, "result.dat")
     assert manager.store.get(saved.id) == saved
-    if not tracked:
-        assert run.store is None and manager.store.runs() == (saved,)
-
-
-@pytest.mark.parametrize("shared", [False, True])
-@pytest.mark.parametrize("explicit_remote", [False, True])
-def test_snapshot_respects_mapped_root(tmp_path, shared, explicit_remote):
-    manager, run, local, _ = running_run(tmp_path, remote=True, shared=shared)
-
-    outside = tmp_path / "outside.dat"
-    outside.write_bytes(b"outside")
-    source = local / "result.dat"
-    source.symlink_to(outside)
-    entry = ordinary_outputs(run.files.outputs)[0]
-    if not explicit_remote:
-        entry = replace(entry, remote_path=None)
-    files = replace(run.files, outputs=OutputFiles(declarations=(entry,)))
-    run = manager.store._update(run, lambda latest: replace(latest, files=files))
-    with pytest.raises(ValueError, match="outside mapped root"):
-        snapshot_file(run, "result.dat")
-    source.unlink()
-    source.write_bytes(b"shared result")
-    if not shared:
-        Path(run.execution.directory.remote, "result.dat").write_bytes(b"remote result")
-    assert snapshot_file(run, "result.dat") == (b"shared result" if shared else b"remote result")
-    if not shared:
-        destination = tmp_path / "snapshot"
-        destination.write_bytes(b"previous")
-        remote = Path(run.execution.directory.remote) / "result.dat"
-        remote.unlink()
-        remote.symlink_to(outside)
-        with pytest.raises(OSError, match="outside mapped root"):
-            snapshot_file(run, "result.dat", destination=destination)
-        entry = replace(entry, remote_path=str(outside))
-        run = manager.store._update(run, lambda latest: replace(
-            latest, files=replace(latest.files, outputs=OutputFiles(declarations=(entry,)))))
-        with pytest.raises(OSError, match="outside mapped root"):
-            snapshot_file(run, "result.dat", destination=destination)
-        assert destination.read_bytes() == b"previous"
-    else:
+    if shared:
+        source.rmdir()
+        source.write_bytes(b"shared result")
         alias = tmp_path / "alias"
         alias.symlink_to(local.parent, target_is_directory=True)
         alias_source = alias / local.name / source.name
-        files = replace(
-            run.files, outputs=replace(run.files.outputs, declarations=(
-                replace(ordinary_outputs(run.files.outputs)[0], local_path=str(alias_source)),
-            )),
-        )
-        run = manager.store._update(run, lambda latest: replace(latest, files=files))
-
-        assert snapshot_file(run, alias_source) == b"shared result"
-        destination = tmp_path / "snapshot"
-        assert snapshot_file(run, alias_source, destination=destination) == destination
+        aliased = replace(run, files=replace(run.files, outputs=OutputFiles(declarations=(
+            replace(entry, local_path=str(alias_source)),))))
+        assert snapshot_file(aliased, alias_source) == b"shared result"
+        assert snapshot_file(aliased, alias_source, destination=destination) == destination
         assert destination.read_bytes() == b"shared result"
-
         root = local.parent
         moved = tmp_path / "moved"
         root.rename(moved)
         root.symlink_to(moved, target_is_directory=True)
         with pytest.raises(ValueError, match="Recorded local root is no longer canonical"):
-            snapshot_file(run, alias_source)
+            snapshot_file(aliased, alias_source)
+    if not tracked:
+        assert run.store is None and manager.store.runs() == (saved,)
 
 
 def test_snapshot_literal_names_patterns_and_roles(tmp_path):
