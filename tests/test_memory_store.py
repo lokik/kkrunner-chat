@@ -82,11 +82,6 @@ def test_disk_store_updates_do_not_lock_unrelated_records(tmp_path, monkeypatch)
         assert not contender.acquire(blocking=False)
 
 
-@pytest.fixture(params=["disk", "memory"])
-def store(request, tmp_path):
-    return RunStore(tmp_path / "store") if request.param == "disk" else MemoryRunStore()
-
-
 def test_only_save_creates_record_and_forget_never_deletes_files(store, tmp_path, monkeypatch):
     from kkrunner.runs import ActiveRunDeletionError
 
@@ -200,9 +195,7 @@ def test_only_save_creates_record_and_forget_never_deletes_files(store, tmp_path
     assert path.read_text() == "keep"
 
 
-@pytest.mark.parametrize("memory", [False, True])
-def test_history_order_filters_and_limits_with_timestamp_ties(tmp_path, memory):
-    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+def test_history_order_filters_and_limits_with_timestamp_ties(tmp_path, store):
     records = []
     for day, hour, running in ((3, 0, True), (1, 0, False), (2, 17, True), (2, 12, False),
                                (2, 12, True), (2, 12, False), (3, 0, False), (1, 8, True),
@@ -228,7 +221,7 @@ def test_history_order_filters_and_limits_with_timestamp_ties(tmp_path, memory):
                 assert store.runs(active=active, newest=newest, limit=limit) == expected[:limit]
     with pytest.raises(ValueError):
         store.runs(limit=-1)
-    if not memory:
+    if store.durable:
         from kkrunner.runs import CorruptRunRecord
 
         running = next(record for record in records if record.is_active)
@@ -255,14 +248,12 @@ def test_history_order_filters_and_limits_with_timestamp_ties(tmp_path, memory):
                     path.write_bytes(data)
 
 
-@pytest.mark.parametrize("memory", [False, True])
-def test_reservations_bind_only_on_success_and_distinguish_store_identity(tmp_path, monkeypatch, memory):
-    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+def test_reservations_bind_only_on_success_and_distinguish_store_identity(tmp_path, monkeypatch, store):
     foreign = MemoryRunStore()
     manager = RunManager(store, conflict_stores=[foreign])
     files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(tmp_path / "out"),), stdout_index=0))
     proposed = RunRecord.new(directory=tmp_path, run_id=dated_id("same"), files=files)
-    active = reserve_submitting(RunManager(foreign), RunRecord.new(directory=tmp_path, run_id=proposed.id, files=files))
+    active = reserve_submitting(RunManager(foreign), proposed)
     with monkeypatch.context() as patch:
         patch.setattr(manager, "refresh", lambda *a, **k: pytest.fail("Reservation must not refresh another run"))
         with patch.context() as interrupted:
@@ -281,7 +272,7 @@ def test_reservations_bind_only_on_success_and_distinguish_store_identity(tmp_pa
     assert saved.store is store and proposed.store is None
     assert saved.file_state == RunFileState.WAITING and store.get(saved.id) == saved
     # Deliberately omit the cross-store conflict domain for the second producer.
-    peer = reserve_submitting(RunManager(foreign), RunRecord.new(directory=tmp_path, run_id=saved.id, files=files))
+    peer = reserve_submitting(RunManager(foreign), proposed)
     unbound = RunRecord.from_dict(saved.to_dict())
     assert manager.conflicts(unbound) == (peer,)
     assert manager.conflicts(peer) == (saved,)
@@ -294,7 +285,7 @@ def test_reservations_bind_only_on_success_and_distinguish_store_identity(tmp_pa
     manager.forget(saved, force=True)
     manager.forget(peer, force=True)
 
-    if not memory:
+    if store.durable:
         barrier = Barrier(2)
 
         def reserve(concurrent):

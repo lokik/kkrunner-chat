@@ -31,14 +31,7 @@ class SharedMount(LocalTarget):
         assert argv[:3] == ("mkdir", "-p", "--")
         Path(argv[3]).mkdir(parents=True, exist_ok=True)
 
-    def call(self, *args, **kwargs):
-        pytest.fail("Shared files must not be hashed remotely")
-
-    async def call_async(self, *args, **kwargs):
-        pytest.fail("Shared files must not be hashed remotely")
-
-    def call_stream(self, *args, **kwargs):
-        pytest.fail("Shared files must not be transferred")
+    call = call_async = call_stream = staticmethod(forbidden("Shared files must not be observed or transferred remotely"))
 
 
 @pytest.mark.parametrize("policy", [FileSyncPolicy.ALWAYS, FileSyncPolicy.NEVER])
@@ -104,7 +97,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path, monkeypatch, polic
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(RunRecord.new(store=manager.store, directory=local,
         remote_directory=remote, target=SshTarget("cluster"), files=staged_files))
-    record = save_snapshot(record, state=RunState.RUNNING, execution=record.execution.submitted("shared-job"))
+    record = save_snapshot(record, state=RunState.RUNNING, backend_id="shared-job")
 
     def call(target, operation, identity):
         assert operation.method == "status" and identity == ["shared-job"]

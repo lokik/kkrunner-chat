@@ -10,7 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from tests._helpers import paired_directories
+from tests._helpers import paired_directories, forbidden
 import pytest
 
 
@@ -76,17 +76,14 @@ def test_binary_exchange_preserves_primary_outcome_and_reaps_process(tmp_path, u
             return size
 
     target = _LoopbackSshTransport()
-    if failure in ("remote", "remote_after_eof"):
-        with pytest.raises(subprocess.CalledProcessError) as error:
+    if failure:
+        remote_failure = failure in ("remote", "remote_after_eof")
+        error_type = subprocess.CalledProcessError if remote_failure else KeyboardInterrupt if failure == "interrupt" else OSError
+        message = {"local_io": "destination full", "local_parser": "invalid archive header"}.get(failure)
+        with pytest.raises(error_type, match=message) as error:
             target._exchange_stream(command, local, upload=upload)
-        assert error.value.returncode == 7
-        assert b"remote failed" in error.value.stderr
-    elif failure == "interrupt":
-        with pytest.raises(KeyboardInterrupt):
-            target._exchange_stream(command, local, upload=upload)
-    elif failure:
-        with pytest.raises(OSError, match="destination full" if failure == "local_io" else "invalid archive header"):
-            target._exchange_stream(command, local, upload=upload)
+        if remote_failure:
+            assert error.value.returncode == 7 and b"remote failed" in error.value.stderr
     else:
         try:
             assert target._exchange_stream(command, local, upload=upload) == size
@@ -187,9 +184,8 @@ def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path
     if compression == "in_process":
         with pytest.raises(FileNotFoundError):
             file_transport.get_files(target, [("missing", "missing", False)], remote, returned)
-        def unexpected(*args, **kwargs):
-            pytest.fail("Invalid or empty member selection must not start a transfer")
-        monkeypatch.setattr(LoopbackFileTransfer, "call_stream", unexpected)
+        monkeypatch.setattr(LoopbackFileTransfer, "call_stream",
+                            forbidden("Invalid or empty member selection must not start a transfer"))
         for transfer in (file_transport.put_files, file_transport.get_files):
             with pytest.raises(TypeError):
                 transfer(target, [("literal[1].dat", "first", None)], source, remote)
@@ -304,9 +300,7 @@ def test_invalid_archive_never_publishes_even_independent_members(tmp_path, comp
 
     if compression and ("zstd" if compression == "zst" else compression) not in archive_compressions():
         pytest.skip(f"{compression} unavailable in this Python")
-    source, destination = tmp_path / "source", tmp_path / "target"
-    source.mkdir()
-    destination.mkdir()
+    source, destination = paired_directories(tmp_path, ("source", "target"))
     old = destination / "result"
     old.write_bytes(b"old")
     (source / "result").write_bytes(b"new" if damage != "read_error" else b"x" * (2 * 1024 * 1024))

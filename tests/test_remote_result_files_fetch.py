@@ -8,7 +8,7 @@ from pathlib import Path
 from dataclasses import replace
 from kkrunner import RunStore, RunManager
 
-from tests._helpers import paired_directories, reserve_submitting, assert_observation_available, released_call
+from tests._helpers import paired_directories, reserve_submitting, assert_observation_available, released_call, forbidden
 from tests._helpers import named_outputs, ordinary_outputs
 from tests._helpers import execution_configuration
 
@@ -102,7 +102,7 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
     path, source = Path(entry.local_path), Path(entry.remote_path)
     target = record.execution.target
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions",
-                        lambda *_: pytest.fail("File retrieval must not reconstruct a backend"))
+                        forbidden("File retrieval must not reconstruct a backend"))
     directory_reader = RunRecord.new(directory=work, files=FileManifest(
         input_declarations=(FileEntry(work, kind="directory"),)))
     _, input_history = _history(tmp_path, FileManifest(
@@ -152,23 +152,20 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
     reader = RunRecord.new(directory=work, files=FileManifest(input_declarations=(FileEntry(path),)))
     assert not manager.conflicts(writer)
 
-    def remote_run(role, filesystem="cluster-fs"):
-        root = tmp_path / ("remote-" + role + "-" + filesystem)
-        entry = FileEntry(root / path.name, source)
-        files = FileManifest(mapping=FileMapping(root, remote, filesystem_id=filesystem),
-            outputs=OutputFiles(declarations=(entry,) if role == "writer" else ()),
-            input_declarations=(entry,) if role == "reader" else (), input_sync=FileSyncPolicy.NEVER)
-        return RunRecord.new(directory=root, remote_directory=remote, target=target, files=files)
+    root = tmp_path / "remote-writer"
+    remote_writer = RunRecord.new(directory=root, remote_directory=remote, target=target,
+        files=FileManifest(mapping=FileMapping(root, remote, filesystem_id="cluster-fs"),
+            outputs=OutputFiles(declarations=(FileEntry(root / path.name, source),)),
+            input_sync=FileSyncPolicy.NEVER))
 
     def submit():
-        for proposed in (writer, reader, RunRecord.new(directory=work, files=directory_reader.files),
-                         remote_run("writer")):
+        # The complete namespace/read-write conflict matrix is covered by test_conflict_details.
+        for proposed in (writer, remote_writer):
             with pytest.raises(DuplicateSubmissionError):
                 reserve_submitting(other, proposed)
-        for proposed in (remote_run("reader"), remote_run("writer", "other-fs"),
-                         RunRecord.new(directory=work, files=FileManifest(
-                             outputs=named_outputs(stdout=FileEntry(work / "unrelated.out"))))):
-            assert reserve_submitting(other, proposed).state == RunState.SUBMITTING
+        unrelated = RunRecord.new(directory=work, files=FileManifest.from_declarations(
+            directory=work, output_file="unrelated.out"))
+        assert reserve_submitting(other, unrelated).state == RunState.SUBMITTING
 
     published = []
     publish = transfer._publish_staged_file
@@ -427,9 +424,8 @@ def test_failed_discovery_never_starts_or_retries_transfer(tmp_path, monkeypatch
 
     local, remote = paired_directories(tmp_path)
     (remote / "stdout").write_text("stdout")
-    bad = FileEntry(local / "bad*.dat", remote / "bad*.dat", kind="pattern")
-    if failure == "tree":
-        bad = FileEntry(local / "missing-tree", remote / "missing-tree", kind="tree")
+    name, kind = ("missing-tree", "tree") if failure == "tree" else ("bad*.dat", "pattern")
+    bad = FileEntry(local / name, remote / name, kind=kind)
     malformed = failure in ("incomplete", "excess", "outside", "wrong-kind")
     declarations = (bad, FileEntry(local / "other*.dat", remote / "other*.dat", kind="pattern")) if malformed else (bad,)
     if role == "earlier_pattern":
@@ -461,7 +457,7 @@ def test_failed_discovery_never_starts_or_retries_transfer(tmp_path, monkeypatch
 
     monkeypatch.setattr(SshTarget, "call", discover)
     monkeypatch.setattr(file_transport, "get_files",
-                        lambda *a, **k: pytest.fail("No download before discovery succeeds"))
+                        forbidden("No download before discovery succeeds"))
     failed, error = finish_files(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
     expected = ValueError if malformed else PermissionError if failure == "permission" else FileNotFoundError
     assert isinstance(error, expected)
@@ -586,7 +582,7 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
         return real_sync(path)
 
     monkeypatch.setattr(SshTarget, "call", call)
-    monkeypatch.setattr(file_transport, "query_target_files", lambda *a, **k: pytest.fail("Restore must not query or rediscover files"))
+    monkeypatch.setattr(file_transport, "query_target_files", forbidden("Restore must not query or rediscover files"))
     monkeypatch.setattr(durability, "fsync_directory", sync)
     if history == "captured":
         def open_source(path, *args, **kwargs):
@@ -607,7 +603,7 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
         monkeypatch.setattr(queries, "open_regular_file", read)
         monkeypatch.setattr(SshTarget, "call_stream", download)
     if history == "unresolved":
-        monkeypatch.setattr(SshTarget, "call_stream", lambda *a, **k: pytest.fail("Unresolved patterns cannot transfer"))
+        monkeypatch.setattr(SshTarget, "call_stream", forbidden("Unresolved patterns cannot transfer"))
     restored = manager.retrieve_result_files(record)
     assert restored.files.inputs == files.inputs
     assert restored.files.outputs.versions_by_path() == files.outputs.versions_by_path()
