@@ -126,14 +126,3 @@ def test_shared_filesystem_staging_and_finalization(tmp_path, monkeypatch, polic
     assert snapshot_file(finished, local / "stdout") == b"out"
     (local / "stdout").unlink()
     assert manager.retrieve_result_files(finished) == finished
-
-
-@pytest.mark.parametrize("field,value,error", [
-    ("shared_filesystem", 1, TypeError),
-    ("filesystem_id", "", ValueError),
-])
-def test_mapping_rejects_invalid_shared_fields(tmp_path, field, value, error):
-    from kkrunner.files.manifest import FileMapping
-
-    with pytest.raises(error):
-        FileMapping(local_root=tmp_path, remote_root="/remote", **{field: value})

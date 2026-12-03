@@ -64,6 +64,9 @@ def test_mapping_protects_root_and_preserves_internal_aliases(tmp_path, monkeypa
     assert declared.inputs[1].local_path == str(root / "nested")
     monkeypatch.chdir(tmp_path)
     mapping = FileMapping(root, "/remote")
+    for field, value, error in (("shared_filesystem", 1, TypeError), ("filesystem_id", "", ValueError)):
+        with pytest.raises(error):
+            replace(mapping, **{field: value})
     assert mapping.map_remote("/remote") == root
     for path in ("/remote-other/file", "/remote/../file", "/remote/nested/../file"):
         with pytest.raises(ValueError, match="outside mapped root"):

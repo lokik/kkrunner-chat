@@ -172,7 +172,7 @@ jobs:
               'tests/test_process_identity.py',
               'tests/test_local_managed.py',
               'tests/test_direct_ended_status.py',
-              'tests/test_backend_contracts.py',
+              'tests/test_backend_submission_acceptance.py',
               'tests/test_remote_service.py',
               'tests/test_path_streams.py',
           ]

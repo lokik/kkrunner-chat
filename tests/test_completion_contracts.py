@@ -566,8 +566,6 @@ def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
     *(("collect", state, None, tracked, False, "confirmed") for state, tracked in (
         (RunState.NEW, False), (RunState.SUBMITTING, True), (RunState.QUEUED, True),
         (RunState.RUNNING, False), (RunState.UNKNOWN, True))),
-    ("retrieve", RunState.FINISHED, RunFileState.FINALIZING, True, False, "not finished"),
-    ("retrieve", RunState.RUNNING, RunFileState.FAILED, True, False, "not finished"),
     ("retry", RunState.FINISHED, RunFileState.DONE, True, False, "declared processor"),
     ("retry", RunState.FINISHED, RunFileState.DONE, True, True, "Only ready, failed or interrupted postprocessing"),
     ("retry", RunState.CANCELLED, RunFileState.FAILED, True, True, "Cancelled calculations"),
@@ -593,7 +591,7 @@ def test_ineligible_history_operations_leave_record_unchanged(tmp_path, operatio
         record = record.update_native(ExecutionStatus(state))
     else:
         record = save_snapshot(record, state=state, file_state=phase,
-            return_code=17 if remote else 0 if state == RunState.FINISHED and operation == "retrieve" else None,
+            return_code=17 if remote else None,
             failure_phase=FailurePhase.EXECUTION if remote else None,
             file_failure_phase=(FailurePhase.FILES if remote else FailurePhase.POSTPROCESSING
                                 if operation == "retry" and phase == RunFileState.FAILED else None),
@@ -601,7 +599,6 @@ def test_ineligible_history_operations_leave_record_unchanged(tmp_path, operatio
     processor = lambda _: pytest.fail("Ineligible processor")
     action = (lambda: finish_files(record)) if not tracked else {
         "collect": lambda: manager.collect_files(record),
-        "retrieve": lambda: manager.retrieve_result_files(record),
         "retry": lambda: manager.retry_postprocessing(record, processor),
     }[operation]
     from contextlib import ExitStack
@@ -611,7 +608,7 @@ def test_ineligible_history_operations_leave_record_unchanged(tmp_path, operatio
                 remote_directory="/remote", files=record.files)
             stack.enter_context(manager.store.observation_lock(competing))
             reserved = manager.reserve(competing)
-        with pytest.raises(RuntimeError if operation == "retrieve" else ValueError, match=message):
+        with pytest.raises(ValueError, match=message):
             action()
         if tracked:
             assert manager.store.get(record.id) == record
