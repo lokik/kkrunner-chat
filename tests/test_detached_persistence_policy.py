@@ -65,55 +65,6 @@ gc.collect()
                 client.wait(timeout=5)
 
 
-@pytest.mark.parametrize("backend, detached", [(DirectBackend, True), (DirectBackend, False), (SupervisedBackend, False)])
-def test_stop_observation_respects_detachment(tmp_path, monkeypatch, backend, detached):
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Event
-
-    gate, marker = tmp_path / "continue", tmp_path / "completed"
-    spec = ExecutionSpec.from_declarations(
-        (sys.executable, "-u", "-c",
-         "from pathlib import Path; import time\n"
-         "print('ready', flush=True)\n"
-         "deadline=time.monotonic()+10\n"
-         "while not Path('continue').exists() and time.monotonic()<deadline: time.sleep(.02)\n"
-         "Path('completed').touch(); print('finished', flush=True)"),
-        directory=tmp_path, output_file="out.txt")
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
-    manager = RunManager(MemoryRunStore()) if detached else None
-    ready, received = Event(), []
-
-    def listener(data, kind):
-        received.append(data)
-        if "ready" in data:
-            ready.set()
-
-    run = configured_run(execution_configuration(backend), spec, detached=detached,
-                         tracked=manager if detached else False, output_listener=listener)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(run.run)
-        try:
-            assert ready.wait(5)
-            run.stop_observation()
-            run.stop_observation()
-            if detached:
-                assert future.result(timeout=5).return_code is None
-                assert run.state == RunState.UNKNOWN
-                before = manager.store.get(run.id)
-                assert before.execution.backend_id
-                run.close()
-                assert manager.store.get(run.id) == before
-                assert not marker.exists()
-        finally:
-            gate.touch()
-        if not detached:
-            assert future.result(timeout=5).return_code == 0
-            assert run.state == RunState.FINISHED
-            assert "finished" not in "".join(received)
-            assert (tmp_path / "out.txt").read_text() == "ready\nfinished\n"
-    wait_until(marker.exists, interval=.05)
-
-
 @pytest.mark.parametrize("use_pidfd, cancel", [(False, False), (True, False), (False, True), (True, True)])
 def test_detached_native_wait_returns_exit_code_without_worker(tmp_path, monkeypatch, use_pidfd, cancel):
     from kkrunner.backends.implementations.direct.process import wait_detached_process

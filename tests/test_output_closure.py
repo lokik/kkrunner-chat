@@ -30,35 +30,6 @@ class _TrackedOutput:
         pass
 
 
-@pytest.mark.parametrize("symlink, denied", [(True, False), (False, True)])
-def test_output_replacement_never_truncates_previous_reader(tmp_path, monkeypatch, symlink, denied):
-    import os
-    from kkrunner.files.streams import open_new_output
-
-    original = tmp_path / "out"
-    original.write_bytes(b"old")
-    path = original
-    if symlink:
-        path = tmp_path / "alias"
-        path.symlink_to(original)
-    with path.open("rb") as previous:
-        if denied:
-            def fail(*args):
-                raise PermissionError("cannot publish new output")
-            monkeypatch.setattr(os, "replace", fail)
-            with pytest.raises(PermissionError, match="cannot publish new output"):
-                open_new_output(path)
-            assert list(tmp_path.iterdir()) == [path]
-        else:
-            with open_new_output(path, "w+b", buffering=0) as current:
-                current.write(b"new")
-                current.seek(0)
-                assert current.read() == b"new"
-        assert previous.read() == b"old"
-    assert path.is_symlink() is symlink
-    assert original.read_bytes() == path.read_bytes() == (b"old" if denied else b"new")
-
-
 @pytest.mark.parametrize("backend, mode, other", [
     (DirectBackend, "unused", "merged"),
     (SupervisedBackend, "unused", "handle"),

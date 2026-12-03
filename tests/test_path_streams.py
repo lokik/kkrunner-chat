@@ -16,9 +16,9 @@ from kkrunner.targets import SshTarget
 
 @pytest.mark.parametrize("detached, borrowed_role, remote", [
     (False, None, False), (True, None, False), (False, "out", False),
-    (True, "err", False), (False, None, True),
+    (True, "err", False), (False, None, True), (False, "symlink", False),
 ])
-def test_direct_merged_named_output(tmp_path, detached, borrowed_role, remote):
+def test_direct_merged_named_output(tmp_path, monkeypatch, detached, borrowed_role, remote):
     from contextlib import nullcontext
 
     path = tmp_path / "nested" / "out"
@@ -26,11 +26,28 @@ def test_direct_merged_named_output(tmp_path, detached, borrowed_role, remote):
     path.write_bytes(b"old\n")
     alias = tmp_path / "previous"
     alias.hardlink_to(path)
-    with path.open("wb") if borrowed_role else nullcontext() as handle, alias.open("rb") as previous:
+    symlink = borrowed_role == "symlink"
+    original = path
+    if symlink:
+        import os
+        from kkrunner.files.streams import open_new_output
+
+        path = path.with_name("link")
+        path.symlink_to(original)
+        def fail(*args):
+            raise PermissionError("cannot publish new output")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "replace", fail)
+            with pytest.raises(PermissionError, match="cannot publish new output"):
+                open_new_output(path)
+        assert set(path.parent.iterdir()) == {original, path}
+        assert original.read_bytes() == alias.read_bytes() == b"old\n"
+    with path.open("wb") if borrowed_role in ("out", "err") else nullcontext() as handle, alias.open("rb") as previous:
         spec = ExecutionSpec.from_declarations(
             (sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr)"),
             directory=tmp_path, output_file=handle if borrowed_role == "out" else path,
-            error_file=handle if borrowed_role == "err" else "nested/out")
+            error_file=handle if borrowed_role == "err" else str(path.relative_to(tmp_path)))
         if remote:
             from .transfer_helpers import LoopbackSshTransport
             # The SSH backend cannot merge its two named streams.
@@ -45,11 +62,13 @@ def test_direct_merged_named_output(tmp_path, detached, borrowed_role, remote):
         run = configured_run(execution_configuration(DirectBackend), spec, detached=detached)
         assert run.run().return_code == 0
         assert sorted(path.read_bytes().splitlines()) == [b"err", b"out"]
-        if borrowed_role:
+        if handle is not None:
             assert handle.closed and path.samefile(alias)
         else:
             assert previous.read() == alias.read_bytes() == b"old\n"
             assert not path.samefile(alias)
+        if symlink:
+            assert path.is_symlink() and original.read_bytes() == path.read_bytes()
 
 
 @pytest.mark.parametrize("remote,backend,detached,subscription", [
@@ -63,11 +82,15 @@ def test_direct_merged_named_output(tmp_path, detached, borrowed_role, remote):
     (False, DirectBackend, True, "before"),
     (True, DirectBackend, True, "during"),
     (False, DirectBackend, False, "receiver_failure"),
+    (False, DirectBackend, True, "stop"),
+    (False, DirectBackend, False, "stop"),
+    (False, SupervisedBackend, False, "stop"),
 ])
 def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch, remote, backend, detached, subscription, caplog):
     from threading import Event
     import time
     from kkrunner.targets import LocalTarget
+    from kkrunner import RunManager, MemoryRunStore, RunState
 
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
     local = tmp_path / "local"
@@ -95,7 +118,9 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
             assert cwd is None
             return tuple(argv)
 
-    target = TracedSsh("loopback", python_command=(sys.executable,)) if remote else TracedLocal()
+    stop = subscription == "stop"
+    manager = RunManager(MemoryRunStore()) if stop and detached else False
+    target = TracedSsh("loopback", python_command=(sys.executable,)) if remote else LocalTarget() if stop else TracedLocal()
     replay = subscription == "replay"
     live = subscription == "live"
     spec = ExecutionSpec.from_declarations(
@@ -104,6 +129,7 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
          + ("print('live-before', file=sys.stderr, flush=True); " if replay or live else "")
          + "Path('started').touch(); "
          + "exec('while not Path(\"release\").exists(): time.sleep(.01)'); print('done'); "
+         + "Path('completed').touch(); "
          + ("print('live-after', file=sys.stderr, flush=True)" if replay or live else "pass")),
         directory=local,
         output_file=None if live else "stdout.txt",
@@ -121,8 +147,8 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
     from concurrent.futures import ThreadPoolExecutor
 
     run = configured_run(client, 
-        spec, tracked=False, detached=detached,
-        output_listener=listener if subscription in ("before", "replay", "live", "receiver_failure") else None,
+        spec, tracked=manager, detached=detached,
+        output_listener=listener if stop or subscription in ("before", "replay", "live", "receiver_failure") else None,
     )
     cursors = []
     if replay:
@@ -153,15 +179,31 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
             wait_until(lambda: (target_root / "started").exists() if live else
                        (target_root / "stdout.txt").exists() and
                        (target_root / "stdout.txt").read_bytes() == b"ready\n")
-            if subscription not in ("before", "accepted", "replay", "live", "receiver_failure"):
+            if not stop and subscription not in ("before", "accepted", "replay", "live", "receiver_failure"):
                 assert observed == []
             if subscription == "during":
                 run.add_output_listener(listener)
-            if subscription in ("before", "during", "accepted", "replay", "live", "receiver_failure"):
+            if stop or subscription in ("before", "during", "accepted", "replay", "live", "receiver_failure"):
                 assert ready.wait(5)
+            if stop:
+                run.stop_observation()
+                run.stop_observation()
+                if detached:
+                    assert observation.result(timeout=5).return_code is None and run.state == RunState.UNKNOWN
+                    saved = manager.store.get(run.id)
+                    assert saved.execution.backend_id
+                    run.close()
+                    assert manager.store.get(run.id) == saved
+                    assert not (local / "completed").exists()
         finally:
             (target_root / "release").touch()
         outcome = observation.result(timeout=10)
+    if stop:
+        assert outcome.return_code == (None if detached else 0)
+        assert run.state == (RunState.UNKNOWN if detached else RunState.FINISHED)
+        assert "done" not in "".join(text for text, _ in received)
+        wait_until(lambda: (local / "completed").exists() and (local / "stdout.txt").read_bytes() == b"ready\ndone\n")
+        return
     if backend is DirectBackend and subscription == "submitted":
         # Independent Direct submission discards the live invocation, even
         # locally. Reattachment observes liveness, not a native exit receipt.
