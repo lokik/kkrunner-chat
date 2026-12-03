@@ -189,7 +189,6 @@ def test_hierarchy_validation_is_not_limited_by_python_recursion_depth():
                 parent_id=f"{i + 1:032x}" if i < 2500 else None)
         for i in range(1, 2501)
     )
-    validate_hierarchy(projects)
     validate_hierarchy((*projects, Project(id=ROOT_A, generation=1, name="Branch",
                                           parent_id=projects[0].id)))
     with pytest.raises(ProjectRepositoryError, match="cycle"):

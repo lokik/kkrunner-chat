@@ -96,7 +96,7 @@ def test_binary_exchange_preserves_primary_outcome_and_reaps_process(tmp_path, u
 
 @pytest.mark.parametrize("compression, failure", [
     *((codec, None) for codec in (None, "auto", "gz", "bz2", "xz", "zstd", "in_process")),
-    (None, "missing"), (None, "collision"), (None, "digest"), (None, "rewrite"),
+    (None, "rewrite"),
 ])
 def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path, compression, failure, monkeypatch):
     from kkrunner.files.transfer import archive_compressions
@@ -139,20 +139,6 @@ def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path
         with pytest.raises(RuntimeError, match="File changed while transferring"):
             send_archive(source, stream=BytesIO(), files={"literal[1].dat": ("literal[1].dat", False)})
         return
-    if failure:
-        remote.mkdir()
-        previous = remote / "literal[1].dat"
-        previous.write_bytes(b"old")
-        upload = upload[:1]
-        if failure == "digest":
-            upload[0] = (upload[0][0], upload[0][1], "0" * 64)
-        elif failure == "missing":
-            upload.append(("missing", "missing", True))
-        with pytest.raises(OSError):
-            file_transport.put_files(target, upload, source, remote, overwrite=failure != "collision")
-        assert previous.read_bytes() == b"old"
-        assert list(remote.iterdir()) == [previous]
-        return
     sent = file_transport.put_files(target, upload, source, remote)
     assert set(sent) == {str(remote / name) for name in ("literal[1].dat", long_name, second)}
     assert not (remote / "literal1.dat").exists()
@@ -179,6 +165,16 @@ def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path
             assert stat.S_IMODE(path.stat().st_mode) == 0o640
     assert sent == {str(remote / name): hashlib.sha256(b"content").hexdigest()
                     for name in ("literal[1].dat", long_name)} | {str(remote / second): None}
+    if compression is None:
+        rejected = remote / "rejected"
+        rejected.mkdir()
+        previous = rejected / "literal[1].dat"
+        previous.write_bytes(b"old")
+        for members, overwrite in (([upload[0], ("missing", "missing", True)], True),
+                ([upload[0]], False), ([(upload[0][0], upload[0][1], "0" * 64)], True)):
+            with pytest.raises(OSError):
+                file_transport.put_files(target, members, source, rejected, overwrite=overwrite)
+            assert list(rejected.iterdir()) == [previous] and previous.read_bytes() == b"old"
     if compression == "in_process":
         with pytest.raises(FileNotFoundError):
             file_transport.get_files(target, [("missing", "missing", False)], remote, returned)
