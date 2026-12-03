@@ -387,7 +387,9 @@ def test_interrupted_submission_publication_drains_queued_cancellation(stage, er
     job, execution, request = _controlled_job()
     execution.release.set()
     entered, release = Event(), Event()
-    begin, publish = job._begin_native_submission, job._record_native
+    from kkrunner.runs.records import RunRecord
+
+    commit_record, publish = job._commit_record, job._record_native
     failure = error_type("submission checkpoint failed")
     closed, accepted = [], []
 
@@ -396,9 +398,11 @@ def test_interrupted_submission_publication_drains_queued_cancellation(stage, er
         assert release.wait(5)
         raise failure
 
-    def fail(prelaunch=None):
+    def fail(operation, *args, **kwargs):
+        if operation is not RunRecord.begin_submission:
+            return commit_record(operation, *args, **kwargs)
         if stage == "committed":
-            begin(prelaunch)
+            commit_record(operation, *args, **kwargs)
         interrupt()
 
     def commit(status, **kwargs):
@@ -414,13 +418,13 @@ def test_interrupted_submission_publication_drains_queued_cancellation(stage, er
     if stage == "accepted":
         monkeypatch.setattr(job, "_record_native", commit)
     else:
-        monkeypatch.setattr(job, "_begin_native_submission", fail)
+        monkeypatch.setattr(job, "_commit_record", fail)
         monkeypatch.setattr(job._output_observers, "finish_bytes",
                             lambda: pytest.fail("No observer was started"))
     monkeypatch.setattr(execution, "close", close)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        submission = pool.submit(job._execute_native, request=request, submit_only=stage != "accepted",
-                                 on_submitted=lambda: accepted.append(job.backend_id))
+        submission = pool.submit(drive_native, job, request=request, submit_only=stage != "accepted",
+                                 on_submitted=lambda run: accepted.append(run.backend_id))
         try:
             assert entered.wait(5)
             cancellation = _queued_cancel(pool, job, monkeypatch) if queued else None
