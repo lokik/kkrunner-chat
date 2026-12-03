@@ -158,86 +158,11 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, monkeyp
         assert manager.store.get(run.id) == record
 
 
-@pytest.mark.parametrize("old_store", ["same", "disk", "memory"])
-def test_run_requires_explicit_refresh_of_conflicting_reservation(
-    tmp_path, monkeypatch, old_store,
-):
-    from kkrunner.runs import DuplicateSubmissionError
-
-    stale_submission = old_store != "same"
-    backend = SupervisedBackend if stale_submission else DirectBackend
-    client = execution_configuration(backend)
-    disk, memory = RunStore(tmp_path / "runs"), MemoryRunStore()
-    owner, store = (disk, memory) if old_store == "disk" else (memory, disk if stale_submission else memory)
-    manager = RunManager(store, conflict_stores=(owner,) if owner is not store else ())
-    previous = RunManager(owner, conflict_stores=(store,) if owner is not store else ())
-    spec = ExecutionSpec.from_declarations(
-        (sys.executable, "-c", "print('new')"),directory=tmp_path, output_file="out")
-    (tmp_path / "out").write_text("previous result\n")
-    old = reserve_submitting(previous, RunRecord.new(store=owner,
-        directory=tmp_path, target=client.target, backend=client.backend,
-        files=spec.files, submission_key="old-submission",
-    ))
-    if not stale_submission:
-        old = save_snapshot(
-            old, state=kkrunner.RunState.RUNNING,
-            execution=old.execution.submitted("old-native"),
-        )
-    run = configured_run(client, spec, tracked=manager)
-    original = type(client.target).call
-    operations = []
-
-    def invoke(target, operation, *args, **kwargs):
-        name = operation.method
-        if name == "recover" and args[0] == "old-submission":
-            operations.append(name)
-            return {"remote_id": "old-native"}
-        if name == "status" and args[0] == ["old-native"]:
-            operations.append(name)
-            return [{"state": "finished", "return_code": 0 if stale_submission else None}]
-        if name == "acknowledge" and args[0] == "old-native":
-            operations.append(name)
-            return True
-        return original(target, operation, *args, **kwargs)
-
-    monkeypatch.setattr(type(client.target), "call", invoke)
-    if old_store == "same":
-        output = tmp_path / "out"
-        for role in ("stdin", "output_file"):
-            with output.open("r+") as stream:
-                stream.write("buffered")
-                borrowed = configured_run(client, ExecutionSpec.from_declarations(
-                    spec.argv, directory=tmp_path, **{role: stream}), tracked=manager)
-                with pytest.raises(DuplicateSubmissionError):
-                    borrowed.run()
-                borrowed.close()
-                assert not stream.closed and output.read_text() == "previous result\n"
-            output.write_text("previous result\n")
-    with pytest.raises(DuplicateSubmissionError) as error:
-        run.run()
-    assert operations == []
-    assert owner.get(old.id) == old
-    assert (tmp_path / "out").read_text() == "previous result\n"
-    assert error.value.conflicts == (old,)
-    manager.refresh(error.value.conflicts)
-    run = configured_run(client, spec, tracked=manager)
-    assert run.run().return_code == 0
-    recovered = owner.get(old.id)
-    assert recovered.state is kkrunner.RunState.FINISHED
-    assert recovered.file_state is kkrunner.RunFileState.DONE
-    assert recovered.execution.backend_id == "old-native"
-    assert run.record.store is store
-    assert manager.store.get(run.id).state is kkrunner.RunState.FINISHED
-    assert (tmp_path / "out").read_text() == "new\n"
-    if stale_submission:
-        assert operations == ["recover", "status", "acknowledge"]
-    else:
-        assert operations == ["status"]
-
 @pytest.mark.parametrize("backend, submit_only, tracked, ack_error", [
     *((backend, submit_only, "memory", None)
       for backend in (DirectBackend, SupervisedBackend) for submit_only in (False, True)
       if not (backend is SupervisedBackend and submit_only)),
+    (SupervisedBackend, False, "disk-peer", None),
     (SupervisedBackend, True, "default", None),
     (SupervisedBackend, False, "default", OSError),
     (SupervisedBackend, False, "project", None),
@@ -261,9 +186,16 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
     if projects:
         first, project = projects.create("First"), projects.create("Project")
     disk = projects.run_store if projects else RunManager.get_default().store if default else RunStore(tmp_path / "runs")
-    store = MemoryRunStore() if tracked == "memory" else disk if tracked else None
-    manager = RunManager(store, project_repository=projects, conflict_stores=(disk,) if tracked == "memory" else ()) if tracked else None
+    memory = MemoryRunStore()
+    store = memory if tracked == "memory" else disk if tracked else None
+    conflicts = (disk,) if tracked == "memory" else (memory,) if tracked == "disk-peer" else ()
+    manager = RunManager(store, project_repository=projects, conflict_stores=conflicts) if tracked else None
     peer = RunManager(RunStore(disk.directory), conflict_stores=(store,) if tracked == "memory" else ()) if tracked else None
+    old_owner = (store if backend is DirectBackend else disk) if tracked == "memory" and not submit_only else (
+        memory if tracked == "disk-peer" else None)
+    old = None
+    recovered = None
+    old_operations = []
     custom = not tracked and backend is DirectBackend
     trees = ("reports[1]", "reports*") if custom else ()
     if custom:
@@ -312,6 +244,17 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
         return manager.store.get(run.id) if manager else run.record
 
     def invoke(target, operation, *args, **kwargs):
+        if old is not None:
+            method = operation.method
+            if method == "recover" and args[0] == "old-submission":
+                old_operations.append(method)
+                return {"remote_id": "old-native"}
+            if method == "status" and args[0] == ["old-native"]:
+                old_operations.append(method)
+                return [{"state": "finished", "return_code": None if backend is DirectBackend else 0}]
+            if method == "acknowledge" and args[0] == "old-native":
+                old_operations.append(method)
+                return True
         if operation.method != "acknowledge":
             return original(target, operation, *args, **kwargs)
         assert get_ident() == caller and target == run.record.execution.target
@@ -361,6 +304,39 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
         output_listener=lambda text, kind: received.append((text, kind)))
 
     run_id = run.id
+    if old_owner is not None:
+        # The same successful execution is the retry after an explicit refresh.
+        old = reserve_submitting(RunManager(old_owner), RunRecord.new(
+            directory=tmp_path, target=run.record.execution.target, backend=run.record.execution.backend,
+            files=FileManifest.from_declarations(directory=tmp_path, output_file="out"),
+            submission_key="old-submission"))
+        if backend is DirectBackend:
+            old = save_snapshot(old, state=RunState.RUNNING, backend_id="old-native")
+        output = tmp_path / "out"
+        output.write_text("previous result\n")
+        if backend is DirectBackend:
+            for role in ("stdin", "output_file"):
+                with output.open("r+") as stream:
+                    stream.write("buffered")
+                    rejected = Run.create(ExecutionSpec.from_declarations(spec.argv,
+                        directory=tmp_path, **{role: stream}), tracked=manager)
+                    with pytest.raises(DuplicateSubmissionError):
+                        rejected.run()
+                    rejected.close()
+                    assert not stream.closed and output.read_text() == "previous result\n"
+                output.write_text("previous result\n")
+        rejected = Run.create(spec, backend=backend, tracked=manager,
+                              preprocess=forbidden("Conflicting execution reached preprocessing"))
+        with pytest.raises(DuplicateSubmissionError) as error:
+            rejected.run()
+        assert old_operations == [] and old_owner.get(old.id) == old
+        assert output.read_text() == "previous result\n" and error.value.conflicts == (old,)
+        recovered, = manager.refresh(error.value.conflicts)
+        assert recovered == old_owner.get(old.id)
+        assert (recovered.state, recovered.file_state, recovered.execution.backend_id) == (
+            RunState.FINISHED, RunFileState.DONE, "old-native")
+        assert old_operations == (["status"] if backend is DirectBackend else ["recover", "status", "acknowledge"])
+        rejected.close()
     if custom:
         assert run.record.execution.target is target
         assert run.record.metadata["test"]["task"] == "DOS" and run.manager is None
@@ -449,7 +425,7 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
         assert source.read_text() == "prepared input"
         assert snapshot() == run.record
         if tracked == "memory" or not tracked:
-            assert not disk.runs()
+            assert disk.runs() == ((recovered,) if old_owner is disk else ())
         if projects:
             assert run.record.project_id == project.id and run.record.execution.submission_key == key
             assert run.record.metadata["test"]["input_definition"] == "DOS"
