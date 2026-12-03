@@ -206,11 +206,10 @@ class RunManager:
         with ExitStack() as ownership:
             store, _ = ownership.enter_context(file_ownership(run, self.store))
             current = resolve_record(run, store)
-            phase = current.collection_phase(explicit=True)
-            if phase is None:
+            if not current.collection_pending(explicit=True):
                 return current
-            if phase != current.file_state:
-                current = self._claim_file_phase(current, phase)
+            if current.file_state == RunFileState.FAILED:
+                current = self._claim_file_phase(current, RunFileState.FINALIZING)
             current = run_observation.finish_observed_files(current, ownership, retrieve_ended=True)
             if current.file_state.is_finalizing:
                 raise ValueError("File collection requires an available target")

@@ -125,7 +125,7 @@ def finish_files(record, *, commit=None, close_error=None, collect=True, retriev
     if not record.file_state.is_finalizing:
         # A late cancellation of an already captured result is the only
         # remaining completion work outside discovery and collection.
-        if close_error is None and record.collection_phase():
+        if close_error is None and record.collection_pending():
             record = commit(RunRecord.update_files, file_state=RunFileState.DONE)
         return record, close_error if record.is_active else None
 

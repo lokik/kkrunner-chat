@@ -244,7 +244,7 @@ class Run:
                     _logger.warning("File cleanup after failed submission also failed: %s", exc)
             if complete:
                 record = self._record
-                if record.collection_phase():
+                if record.collection_pending():
                     collecting = record.file_state.is_finalizing
                     record, file_error = finish_files(
                         record, commit=self._commit_record, close_error=file_error,
@@ -763,7 +763,7 @@ class Run:
                 return
             if status is not None:
                 self._commit_record(RunRecord.update_native, status, before=before, recover_unobserved=idle)
-            if idle and self._record.collection_phase():
+            if idle and self._record.collection_pending():
                 run_observation.finish_observed_files(self._record, collect=collect, commit=self._commit_record)
 
     def cancel(self):
