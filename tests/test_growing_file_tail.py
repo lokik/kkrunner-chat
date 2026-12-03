@@ -32,17 +32,6 @@ def notification_mode(request, monkeypatch):
                             lambda paths: nullcontext())
 
 
-async def _read_files(paths, emit, completion, *, offsets=None, poll_interval=1.0, stop=None):
-    sources = {}
-    try:
-        return await follow_growing_files(
-            paths, emit, completion, offsets=dict.fromkeys(paths, 0) if offsets is None else offsets,
-            sources=sources, poll_interval=poll_interval, stop=stop,
-        )
-    finally:
-        close_output_sources(sources)
-
-
 @pytest.mark.parametrize("initial", ["existing", "empty", "missing", "missing_parent", "live_only", "frozen_eof", "append_during_stat", "portable", "borrowed"])
 @async_test
 async def test_growing_reader_continues_from_committed_cursor(tmp_path, sources, monkeypatch, initial):
@@ -119,7 +108,7 @@ def _completed(value):
 
 @pytest.mark.parametrize("scenario", ["delivery", "scheduler", "late_file", "remove", "truncate"])
 @async_test
-async def test_terminal_output_drain_uses_one_frozen_range(tmp_path, monkeypatch, scenario):
+async def test_terminal_output_drain_uses_one_frozen_range(tmp_path, monkeypatch, scenario, sources):
     path = tmp_path / "out"
     initial = b"A" * (65536 * (10 if scenario == "scheduler" else 3 if scenario in ("remove", "truncate") else 2))
     if scenario != "late_file":
@@ -155,7 +144,7 @@ async def test_terminal_output_drain_uses_one_frozen_range(tmp_path, monkeypatch
 
     completion = asyncio.create_task(mark_terminal()) if scenario in ("scheduler", "late_file") else None
     try:
-        following = _read_files({"out": path}, on_chunk, finished, poll_interval=.01)
+        following = follow_growing_files({"out": path}, on_chunk, finished, offsets={"out": 0}, sources=sources, poll_interval=.01)
         if scenario == "truncate":
             with pytest.raises(ValueError, match="Frozen output range was truncated"):
                 await asyncio.wait_for(following, 3)
@@ -375,7 +364,7 @@ def test_close_output_sources_retires_all_distinct_handles_after_error():
     ("read_error", "borrowed"), ("cancel", "borrowed"),
 ])
 @async_test
-async def test_observation_interruption_preserves_only_confirmed_completion(tmp_path, interruption, completion_kind):
+async def test_observation_interruption_preserves_only_confirmed_completion(tmp_path, interruption, completion_kind, sources):
     path = tmp_path / "stdout"
     borrowed = completion_kind == "borrowed"
     if interruption == "read_error":
@@ -403,8 +392,9 @@ async def test_observation_interruption_preserves_only_confirmed_completion(tmp_
             await asyncio.Future()
 
     if borrowed:
-        task = asyncio.create_task(_read_files(
-            {"out": path}, lambda *_, **kw: pytest.fail("No output expected"), completion, poll_interval=30))
+        task = asyncio.create_task(follow_growing_files(
+            {"out": path}, lambda *_, **kw: pytest.fail("No output expected"), completion,
+            offsets={"out": 0}, sources=sources, poll_interval=30))
         try:
             if interruption == "cancel":
                 await asyncio.sleep(0)

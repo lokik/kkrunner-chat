@@ -11,7 +11,7 @@ from kkrunner import Run
 from kkrunner.targets import LocalTarget
 from dataclasses import replace
 from kkrunner.targets.calls import Call
-from tests._helpers import native_call_run, released_call
+from tests._helpers import released_call
 from kkrunner.backends.contracts import decode_reply
 from kkrunner.remote.stream import StreamProtocolError
 from tests._helpers import execution_configuration
@@ -264,7 +264,9 @@ def test_run_publishes_exit_received_during_owned_call_retirement(observation_fa
             return Call(invoke, send, output=options["output"], on_output=receive)
 
     lost = observation_failure == "lost"
-    run = native_call_run(BackendConfig("kkrunner" if lost else "direct"), Target(), detached=not attached)
+    from kkrunner.runs import RunRecord
+    run = Run(record=RunRecord.new(directory=".", backend=BackendConfig("kkrunner" if lost else "direct"),
+                                   target=Target(), detached=not attached))
     if lost or attached:
         run.add_output_listener(lambda *_: None)
 

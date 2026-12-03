@@ -355,7 +355,9 @@ def test_literal_mapping_root_alias_has_same_exclusion_and_reservation_semantics
         else:
             assert check_destination(files, source, path) == path
 
-    # The remote root is literal even if its spelling contains glob characters.
+    # Independent of the local alias spelling; exercise the remote root matrix only once.
+    if mapping_root != "alias":
+        return
     for shared in (False, True):
         mapping = FileMapping(actual, "/work[1]", filesystem_id="fs", shared_filesystem=shared)
         owner = RunRecord.new(directory=actual, remote_directory="/work[1]", target=SshTarget("cluster"),
