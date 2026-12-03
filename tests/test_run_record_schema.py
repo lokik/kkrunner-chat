@@ -69,13 +69,14 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     path = tmp_path / "input.dat"
     path.write_text("input")
     stream = FileEntry(tmp_path / "combined.log", None if target.is_local else "/work/combined.log")
-    cache = FileEntry(remote_path="/remote/cache")
-    baselines = ((cache.remote_path, FileFingerprint(1, 2, 3, 4, 5, 6)),)
+    cache = FileEntry(tmp_path / "cache", None if target.is_local else "/work/cache")
+    cache_input = replace(cache, cache_only=True, optional=True, availability_state="available",
+                          version=FileVersion(FileFingerprint(1, 2, 0o100644, 4, 5, 6)))
     diagnostic = FileEntry(tmp_path / "*.out", kind="pattern", availability_state="failed", availability_message="not created")
-    outputs = OutputFiles(failed_declarations=(diagnostic,)) if empty else named_outputs(
-        (FileEntry(tmp_path / "result"),), (cache,), stdout=stream, stderr=stream, cache_baselines=baselines)
+    outputs = OutputFiles(failed_declarations=(("output", diagnostic),)) if empty else named_outputs(
+        (FileEntry(tmp_path / "result"),), (cache,), stdout=stream, stderr=stream)
     record = replace(record, files=FileManifest(input_declarations=None, input_members=(FileEntry(path, None if target.is_local else "/work/input.dat",
-                                                    version=FileVersion.capture(path)),),
+                                                    version=FileVersion.capture(path)), cache_input),
         outputs=outputs,
         mapping=None if target.is_local else FileMapping(tmp_path, "/work")))
     saved = store.save(record)
@@ -94,18 +95,17 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
             value["items"][0]["value"] = 1
     assert isinstance(loaded.files.inputs[0].version.fingerprint, FileFingerprint)
     frozen = selected_outputs(outputs)
-    for state in (outputs, frozen, frozen.publish_results(captured_at="captured")):
+    for state in (outputs, frozen, replace(frozen, captured_at="captured")):
         files = replace(record.files, outputs=state)
         restored = loaded.files if state is outputs else RunRecord.from_dict(replace(record, files=files).to_dict()).files
         assert restored == files
+        assert restored.input_members[-1] == cache_input
+        assert isinstance(restored.input_members[-1].version.fingerprint, FileFingerprint)
+        assert cache_input not in restored.inputs
         if empty:
             assert not restored.outputs.entries and restored.outputs.first_failed_file == diagnostic
         else:
             assert restored.outputs.stdout is restored.outputs.stderr
-            if state.captured_at is None:
-                assert isinstance(restored.outputs.cache_baselines[0][1], FileFingerprint)
-            else:
-                assert not restored.outputs.cache_baselines
 
 
 @pytest.mark.parametrize("field, value, materialized, error", [
@@ -198,7 +198,6 @@ _MISSING = object()
     *((("files", name), "unsupported", name) for name in ("input_sync", "output_sync")),
     (("files", "outputs", "stdout_index"), 1, "Named stream indices"),
     (("files", "outputs", "caches"), {}, "arrays"),
-    (("files", "outputs", "cache_baselines"), [["/work/cache", "invalid"]], "array"),
     (("execution", "backend"), _MISSING, "backend"),
     *((("execution", "backend"), {"name": kind, "options": options}, message) for kind, options, message in (
         *((kind, {"unexpected": True}, "Unknown .* backend options") for kind in ("direct", "psij", "kkrunner", "slurm")),

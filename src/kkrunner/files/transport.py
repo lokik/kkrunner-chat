@@ -3,12 +3,13 @@
 import os
 import posixpath
 import shutil
+import stat
 from contextlib import nullcontext
 from functools import partial
 from pathlib import Path, PurePosixPath
 
 from kkrunner.targets.contracts import Operation
-from kkrunner.files.queries import _sources, checked_files, query_files
+from kkrunner.files.queries import _sources, decode_files, query_files
 from kkrunner.files.snapshots import stream_snapshot
 from kkrunner.files.staging import atomic_writer
 from kkrunner.files.transfer import (
@@ -43,7 +44,7 @@ def archive_compression(target):
 
 
 def _transfer_files(target, files, source_directory, destination_directory, *, upload,
-                          overwrite=True, results=None, best_effort=False):
+                          overwrite=True, results=None, best_effort=False, sync=False):
     if not target.supports_file_transfer:
         raise NotImplementedError("Target does not transfer files")
     local = Path(source_directory if upload else destination_directory).expanduser().resolve()
@@ -54,23 +55,30 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
         return {} if results is None else results
     compression = archive_compression(target)
     if upload:
-        digests = target.call_stream(
+        receipts = target.call_stream(
             Operation.standalone(receive_and_publish_archive), os.fspath(destination_root), compression,
             files=members, overwrite=overwrite,
             stream_from=partial(send_archive, source_root, compression=compression, files=members),
         )
-        if not isinstance(digests, dict) or digests.keys() != members.keys():
+        if not isinstance(receipts, dict) or receipts.keys() != members.keys():
             raise OSError("Incomplete file transfer receipt")
         uploaded = {}
         for name, (_, policy) in members.items():
-            value = digests[name]
-            valid = (value is None if policy is False else
+            try:
+                version = FileVersion.from_dict(receipts[name])
+                if (version.fingerprint is None or any(type(value) is not int for value in version.fingerprint)
+                        or not stat.S_ISREG(version.fingerprint.mode)):
+                    raise ValueError("Invalid destination fingerprint")
+            except (TypeError, ValueError, KeyError) as exc:
+                raise OSError("Invalid file transfer receipt") from exc
+            value = version.digest
+            valid = (value is None if policy is False or isinstance(policy, tuple) else
                      isinstance(value, str) and len(value) == 64
                      and all(ch in "0123456789abcdef" for ch in value)
                      and (policy is True or value == policy))
             if not valid:
                 raise OSError("Invalid file transfer digest")
-            uploaded[os.fspath(destination_root / name)] = value
+            uploaded[os.fspath(destination_root / name)] = version
         return uploaded
 
     if results is None:
@@ -81,7 +89,7 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
         nonlocal receipts
         # Keep ownership even if the RPC fails after the callback returns.
         receipts = receive_archive(destination_root, compression, stream=stream,
-                                   files=members, best_effort=best_effort)
+                                   files=members, best_effort=best_effort, sync=sync)
 
     try:
         target.call_stream(
@@ -104,13 +112,13 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
 
 
 def put_files(target, files, source_directory, destination_directory, *, overwrite=True):
-    """Upload exact members with the same digest policy as downloads."""
+    """Upload exact members, returning the published target identities."""
     return _transfer_files(target, files, source_directory, destination_directory,
                            upload=True, overwrite=overwrite)
 
 
 def get_files(target, files, source_directory, destination_directory, *, results=None,
-                    overwrite=True, best_effort=False):
+                    overwrite=True, best_effort=False, sync=False):
     """Return one absolute-destination map of FileVersions or error messages.
 
     An optional results mapping is populated and returned, preserving
@@ -118,20 +126,22 @@ def get_files(target, files, source_directory, destination_directory, *, results
     transfers record independent member errors as strings in the same map.
     Invalid archives and transport failures still raise for the entire batch.
     Each member is (source, destination, digest policy): False omits hashing,
-    True hashes the contents, a string requires that digest before publication.
+    True hashes the contents, a string requires that digest before publication;
+    a fingerprint binds the opened source without hashing.
     Overwrite applies to the whole batch.
     """
     return _transfer_files(target, files, source_directory, destination_directory,
                                  upload=False, results=results,
-                                 overwrite=overwrite, best_effort=best_effort)
+                                 overwrite=overwrite, best_effort=best_effort, sync=sync)
 
 
-def query_target_files(target, sources, *, digest=False):
-    """Observe concrete files through the same operation on either target."""
+def query_target_files(target, sources, *, digest=False, fingerprints=None):
+    """Observe concrete files on either target, retaining per-path OSError results."""
     if not target.is_local:
         sources = [os.fsdecode(path) for path in _sources(sources)]
-    return checked_files(target.call(
+    return decode_files(target.call(
         Operation.standalone(query_files), sources, digest=digest,
+        **({"fingerprints": fingerprints} if fingerprints else {}),
     ))
 
 

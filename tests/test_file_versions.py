@@ -1,4 +1,5 @@
 from __future__ import annotations
+from dataclasses import replace
 from tests._helpers import named_outputs
 
 from kkrunner.files import OutputFiles
@@ -69,10 +70,10 @@ def test_file_identity_io_failure_is_not_retried(tmp_path, monkeypatch, operatio
     *(pytest.param(True, change, marks=pytest.mark.skipif(os.name != "posix",
         reason="POSIX file synchronization")) for change in ("before", "during", "fifo")),
 ])
-def test_final_capture_verifies_published_version_and_retires_cache_baselines(tmp_path, monkeypatch, digest, change):
+def test_final_capture_verifies_published_version(tmp_path, monkeypatch, digest, change):
     from kkrunner.files import FileEntry, FileManifest, queries
-    from kkrunner.files.availability import snapshot_result_files
-    from kkrunner.files.versions import FileVersionCaptureError
+    from ._helpers import collect_fixture, file_fixture
+    from kkrunner.targets import LocalTarget
     from unittest.mock import Mock
 
     path = tmp_path / "output.dat"
@@ -90,18 +91,17 @@ def test_final_capture_verifies_published_version_and_retires_cache_baselines(tm
     cache = FileEntry(tmp_path / "cache.dat", "/remote/cache.dat", availability_state="available")
     caches = (cache, FileEntry(remote_path="/remote/old-cache.dat"),
               FileEntry(tmp_path / "tree", "/remote/tree", kind="directory", availability_state="skipped"))
-    baselines = tuple((entry.remote_path, FileFingerprint(1, 2, 0o100644 if entry.kind == "file" else 0o40755, 4, 5, 6))
-                      for entry in caches)
     stream = FileEntry(path, availability_state="available", version=version)
     files = FileManifest(outputs=named_outputs(stdout=stream, stderr=stream, caches=caches,
-        cache_baselines=baselines, concrete=True))
+        concrete=True))
     if change == "content":
         path.write_bytes(b"rewritten")
     elif change == "metadata":
         info = path.stat()
         os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
     elif change == "transfer":
-        files = files.with_outputs(files.outputs.publish_results({cache.local_path: {"availability": ("failed", "download failed")}}))
+        files = files.with_outputs(files.outputs.publish_results(
+            lambda entry: entry.with_availability("failed", "download failed") if entry is cache else entry))
     current = FileFingerprint.from_stat(path.stat())
     open_file = queries.open_regular_file
     opened = Mock(wraps=open_file)
@@ -131,18 +131,18 @@ def test_final_capture_verifies_published_version_and_retires_cache_baselines(tm
         opened.side_effect = replace_before_open
         monkeypatch.setattr(os, "fsync", replace_during_sync)
         with pytest.raises((OSError, ValueError), match="changed|regular file"):
-            snapshot_result_files(files, sync=True)
+            collect_fixture(file_fixture(LocalTarget(), files), sync=True)
         assert len(synced) == int(change == "during")
-    elif change == "transfer":
-        with pytest.raises(OSError, match="download failed"):
-            snapshot_result_files(files, sync=False)
-        assert not opened.called
-    elif change == "content" or change == "metadata" and not digest:
-        with pytest.raises(FileVersionCaptureError, match="File identity changed before capture"):
-            snapshot_result_files(files, sync=False, digest_regular_files=digest)
-        assert opened.call_count == int(digest)
+    elif change == "transfer" or change == "content" or change == "metadata" and not digest:
+        session = file_fixture(LocalTarget(), files)
+        with pytest.raises(OSError, match="download failed" if change == "transfer" else "File identity changed before capture"):
+            collect_fixture(session, sync=False, digest_regular_files=digest)
+        assert session.files.outputs.captured_at is not None
+        assert session.files.outputs.stdout.version is version
+        assert session.files.outputs.stdout.availability_state == ("available" if change == "transfer" else "failed")
+        assert opened.call_count == int(change != "transfer" and digest)
     else:
-        captured = snapshot_result_files(files, sync=sync, digest_regular_files=digest)
+        captured = collect_fixture(file_fixture(LocalTarget(), files), sync=sync, digest_regular_files=digest)
         refreshed = captured.outputs.stdout.version
         assert refreshed is captured.outputs.stderr.version
         assert refreshed.fingerprint == current
@@ -151,15 +151,13 @@ def test_final_capture_verifies_published_version_and_retires_cache_baselines(tm
             assert refreshed is version
         assert opened.call_count == int(digest and change != "unchanged")
         assert captured.outputs.captured_at is not None
-        assert captured.outputs.caches is files.outputs.caches and not captured.outputs.cache_baselines
-        assert snapshot_result_files(captured, sync=False) is captured
+        assert tuple((entry.local_path, entry.remote_path, entry.availability_state) for entry in captured.outputs.caches) == tuple(
+            (entry.local_path, entry.remote_path, entry.availability_state) for entry in files.outputs.caches)
         assert [(entry.local_path, entry.remote_path) for entry in captured.namespace_entries()] == [
             (entry.local_path, entry.remote_path) for entry in files.namespace_entries()]
     assert files.outputs.stdout.version is version and files.outputs.captured_at is None
-    assert files.outputs.cache_baselines == baselines
-    if change == "metadata" and digest:
-        from dataclasses import replace
 
+    if change == "metadata" and digest:
         assert refreshed.fingerprint != version.fingerprint and refreshed == version
         replacement = tmp_path / "replacement"
         replacement.write_bytes(b"published")
@@ -168,6 +166,7 @@ def test_final_capture_verifies_published_version_and_retires_cache_baselines(tm
         prior = path.stat()
         path.write_bytes(b"rewritten")
         os.utime(path, ns=(prior.st_atime_ns, prior.st_mtime_ns))
+        from kkrunner.files.versions import FileVersionCaptureError
         with pytest.raises(FileVersionCaptureError, match="File identity changed"):
             FileVersion.capture(path, expected=version)
         assert replace(version, fingerprint=None).state(path) is FileState.OVERWRITTEN
@@ -175,9 +174,11 @@ def test_final_capture_verifies_published_version_and_retires_cache_baselines(tm
         assert version.state(path) is FileState.MISSING
 
 
-def test_final_capture_synchronizes_materialized_directory_members(tmp_path, monkeypatch):
+@pytest.mark.parametrize("sync", [False, True])
+def test_final_capture_synchronizes_materialized_directory_members(tmp_path, monkeypatch, sync):
     from kkrunner.files import FileEntry, FileManifest
-    from kkrunner.files.availability import snapshot_result_files
+    from ._helpers import collect_fixture, file_fixture
+    from kkrunner.targets import LocalTarget
     from kkrunner.files import queries
     from unittest.mock import Mock
 
@@ -194,19 +195,20 @@ def test_final_capture_synchronizes_materialized_directory_members(tmp_path, mon
                     for path, kind in ((tree, "directory"), (empty, "directory"),
                                        (data, "directory"), (member, "file"), (second, "file")))
     files = FileManifest(outputs=OutputFiles(declarations=None,members=entries))
-    from kkrunner.files.versions import FileVersionCaptureError
+    if not sync:
+        from kkrunner.files.versions import FileVersionCaptureError
 
-    version = FileVersion.capture(member)
-    for fields in ({"local_path": tree, "kind": "directory"}, {"remote_path": "/remote/input"}):
-        with pytest.raises(ValueError, match="concrete local file"):
-            FileEntry(version=version, **fields)
-    with monkeypatch.context() as patch:
-        patch.setattr(queries, "open_regular_file", lambda *a, **k: pytest.fail("Directory content is not a file version"))
-        for digest in (False, True):
-            with pytest.raises(FileVersionCaptureError, match="Expected file"):
-                FileVersion.capture(tree, digest=digest, strict=True)
-            observed = FileVersion.capture(tree, digest=digest)
-            assert not observed.available and observed.state(tree) is FileState.OVERWRITTEN
+        version = FileVersion.capture(member)
+        for fields in ({"local_path": tree, "kind": "directory"}, {"remote_path": "/remote/input"}):
+            with pytest.raises(ValueError, match="concrete local file"):
+                FileEntry(version=version, **fields)
+        with monkeypatch.context() as patch:
+            patch.setattr(queries, "open_regular_file", lambda *a, **k: pytest.fail("Directory content is not a file version"))
+            for digest in (False, True):
+                with pytest.raises(FileVersionCaptureError, match="Expected file"):
+                    FileVersion.capture(tree, digest=digest, strict=True)
+                observed = FileVersion.capture(tree, digest=digest)
+                assert not observed.available and observed.state(tree) is FileState.OVERWRITTEN
     synced = []
     names = {path.stat().st_ino: str(path) for path in (member, second)}
     monkeypatch.setattr(os, "fsync", lambda fd: synced.append(("file", names[os.fstat(fd).st_ino])))
@@ -216,22 +218,51 @@ def test_final_capture_synchronizes_materialized_directory_members(tmp_path, mon
     monkeypatch.setattr(durability, "fsync_directory",
                         lambda path: synced.append(("directory", path)))
 
-    for sync in (False, True):
-        captured = snapshot_result_files(files, sync=sync)
-        assert [str(call.args[0]) for call in open_file.call_args_list] == list(map(str, (member, second)))
-        assert captured.outputs.captured_at is not None
-        assert synced == ([("file", str(member)), ("file", str(second)), ("directory", str(data)),
-                           ("directory", str(empty)), ("directory", str(tree)),
-                           ("directory", str(tmp_path))] if sync else [])
-        open_file.reset_mock()
-    with monkeypatch.context() as patch:
-        patch.setattr(durability, "fsync_directory", Mock(side_effect=OSError("directory sync failed")))
+    captured = collect_fixture(file_fixture(LocalTarget(), files), sync=sync)
+    assert [str(call.args[0]) for call in open_file.call_args_list] == list(map(str, (member, second)))
+    assert captured.outputs.captured_at is not None
+    if sync:
+        assert synced == [("file", str(member)), ("file", str(second)), ("directory", str(data)),
+                          ("directory", str(empty)), ("directory", str(tree)),
+                          ("directory", str(tmp_path))]
+        def fail(directory):
+            if directory == str(data):
+                raise OSError("directory sync failed")
+        monkeypatch.setattr(durability, "fsync_directory", fail)
+        session = file_fixture(LocalTarget(), files)
         with pytest.raises(OSError, match="directory sync failed"):
-            snapshot_result_files(files, sync=True)
-    empty.rmdir()
-    with pytest.raises(OSError):
-        snapshot_result_files(files, sync=False)
-    empty.mkdir()
-    member.unlink()
-    with pytest.raises(OSError):
-        snapshot_result_files(files, sync=False)
+            collect_fixture(session, sync=True)
+        assert [entry.availability_state for entry in session.files.outputs.members] == [
+            "available", "available", "failed", "failed", "failed"]
+        assert set(session.files.outputs.versions_by_path()) == {str(member), str(second)}
+
+        def interrupt(directory):
+            raise KeyboardInterrupt("barrier interrupted")
+        monkeypatch.setattr(durability, "fsync_directory", interrupt)
+        session = file_fixture(LocalTarget(), files)
+        with pytest.raises(KeyboardInterrupt):
+            collect_fixture(session, sync=True)
+        assert session.files.outputs.captured_at is None
+        assert not session.files.outputs.pending_downloads  # The first capture was not committed.
+        monkeypatch.setattr(durability, "fsync_directory", lambda _: None)
+        resumed = collect_fixture(session, sync=True)
+        assert resumed.outputs.captured_at is not None
+        assert all(entry.availability_state == "available" for entry in resumed.outputs.members)
+    else:
+        assert not synced
+        empty.rmdir()
+        with pytest.raises(OSError):
+            collect_fixture(file_fixture(LocalTarget(), files), sync=False)
+        empty.mkdir()
+        blocked = files.with_outputs(replace(files.outputs, members=(
+            *entries[:2], entries[2].with_availability("failed", "directory unavailable"), *entries[3:])))
+        open_file.reset_mock()
+        session = file_fixture(LocalTarget(), blocked)
+        with pytest.raises(OSError, match="directory unavailable"):
+            collect_fixture(session, sync=False)
+        assert not open_file.called
+        assert [entry.availability_state for entry in session.files.outputs.members] == [
+            "available", "available", "failed", "failed", "failed"]
+        member.unlink()
+        with pytest.raises(OSError):
+            collect_fixture(file_fixture(LocalTarget(), files), sync=False)

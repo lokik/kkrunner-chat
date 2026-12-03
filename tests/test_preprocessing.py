@@ -195,8 +195,9 @@ def test_preprocessing_recovery_and_scoped_reservations(tmp_path, monkeypatch, m
         assert owner.runs() == (settled,)
         assert not (disk if owner is memory else memory).runs() and not other.store.runs()
         assert foreign.store.get(unrelated.id) == unrelated
-    monkeypatch.setattr(availability, "sync_file_data",
-                        lambda *a: pytest.fail("Reservation synchronized files"))
+    from kkrunner.files import versions
+    monkeypatch.setattr(versions, "observe_file_contents",
+                        lambda *a, **k: pytest.fail("Reservation observed file contents"))
     for fails in ((False, True) if mode == "disk" and not cancelled else (False,)):
         from contextlib import nullcontext
         with pytest.raises(ValueError, match="bad input") if fails else nullcontext():

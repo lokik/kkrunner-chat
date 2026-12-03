@@ -46,7 +46,7 @@ def current_input_file(files):
             if entry.kind == "directory" else
             entry.version is not None and entry.version.is_current(entry.local_path)
             for entry in files.input_members
-            if entry.local_path is not None
+            if not entry.cache_only and entry.local_path is not None
             and (entry.local_path != path or entry.kind != "directory")
             and (entry.availability_state == "available" or entry.version is not None)
             and Path(entry.local_path).is_relative_to(path)

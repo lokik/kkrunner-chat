@@ -7,16 +7,17 @@ caller's file ownership.
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from pathlib import Path
 import stat
 from subprocess import SubprocessError
 
 from kkrunner.client import backend_execution
-from kkrunner.client.file_access import download_result_files, plan_result_downloads
+from kkrunner.client.file_access import (group_destination, mapped_local_destination,
+                                         transfer_selected_files, validate_remote_member)
 from kkrunner.files.transport import requires_file_transfer
-from kkrunner.files.queries import ensure_directories
 from kkrunner.files.fingerprints import FileFingerprint
-from kkrunner.files.paths import directory_entry_path
+from kkrunner.files.paths import directory_entry_path, relative_local_path
 from kkrunner.files.versions import FileState, FileVersion, FileVersionCaptureError, directory_state
 from kkrunner.execution import FailurePhase, RunFileState
 from kkrunner.runs.conflicts import FileReference, FileReservation, filesystem_namespace
@@ -24,11 +25,12 @@ from kkrunner.runs.conflicts import FileReference, FileReservation, filesystem_n
 
 def acknowledge_receipt(record):
     """Best-effort final ACK once the client no longer needs the native receipt."""
-    if not record.state.is_terminal or record.file_failure_phase == FailurePhase.DOWNLOAD:
+    if (not record.state.is_terminal or record.file_failure_phase == FailurePhase.DOWNLOAD
+            or record.files.outputs.pending_downloads):
         return False
     if not record.file_state.is_terminal and not (
         record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
-        and record.files.outputs.captured_at is not None
+        and record.files.outputs.settled
     ):
         return False
     try:
@@ -37,47 +39,56 @@ def acknowledge_receipt(record):
         return False
 
 
-def _historical_files(files, *, include_outputs=True):
-    """Select literal restoration requests and their recorded content evidence."""
+def _historical_files(files, *, include_outputs):
+    """Select concrete recorded members and local verification, not new sources."""
     captured = files.outputs.captured_at is not None
-    restore_captured = captured and include_outputs
-    paths, versions, result_paths, directories = {}, {}, {}, []
+    pending = {name for _, names in files.outputs.pending_downloads for name in names}
+    versions = {}
     for entry in files.versioned_entries():
         versions.setdefault(entry.local_path, entry.version)
-    for entry in files.input_members:
-        if entry.version is not None:
-            paths.setdefault(entry.local_path, (entry, False))
-    if not captured and not paths:
-        paths.update((entry.local_path, (entry, True))
-                     for entry in files.inputs if entry.kind == "file" and entry.local_path is not None)
 
-    outputs = (entry for entry in files.outputs.entries if entry.local_path is not None)
-    if restore_captured:
-        outputs = sorted(outputs, key=lambda entry: Path(entry.local_path))
+    members = {entry.local_path: entry for entry in files.inputs
+               if entry.version is not None and entry.version.digest is not None}
+    fallback = not captured and not members
+    if fallback:
+        members.update((entry.local_path, entry) for entry in files.inputs
+                       if entry.kind == "file" and entry.local_path is not None)
+
+    results = {entry.local_path: entry for entry in (*files.outputs.entries, *files.outputs.caches)
+               if entry.local_path is not None and entry.kind in ("file", "directory")
+               and entry.local_path not in pending}
+    outputs = files.outputs.entries
+    if captured and include_outputs:
+        outputs = sorted(outputs, key=lambda entry: Path(entry.local_path or ""))
     for entry in outputs:
         path = entry.local_path
-        unconfirmed = entry.availability_state in ("pending", "failed")
-        if entry.kind == "file":
-            result_paths[path] = restore_captured and unconfirmed
-            if include_outputs and (not captured or entry.version is not None):
-                paths[path] = entry, not captured
-        elif entry.kind == "directory" and restore_captured and (
-                unconfirmed or entry.availability_state == "available"
-                and directory_state(path) is FileState.MISSING):
-            directories.append(path)
+        if path in pending:
+            members.pop(path, None)
+        elif include_outputs and path is not None and (
+                entry.kind == "file" and (entry.version is not None or not captured)
+                or entry.kind == "directory" and captured and (
+                    entry.availability_state in ("pending", "failed") or entry.availability_state == "available"
+                    and directory_state(path) is FileState.MISSING)):
+            members[path] = entry
 
-    requests = []
-    for path, (entry, declared) in paths.items():
+    verify = set()
+    for path, entry in tuple(members.items()):
+        if entry.kind == "directory":
+            continue
+        result = results.get(path) is entry
+        declared = not captured and (fallback or result)
         try:
             info = os.stat(path)
+            missing = declared and not stat.S_ISREG(info.st_mode)
         except OSError as exc:
             missing = declared or isinstance(exc, FileNotFoundError)
-        else:
-            missing = declared and not stat.S_ISREG(info.st_mode)
-        if missing or (result_paths.get(path) and (version := versions.get(path)) is not None and version.digest is not None):
-            requests.append((entry, not missing))
-    result_paths.update((entry.local_path, False) for entry in files.outputs.caches if entry.kind == "file")
-    return requests, versions, result_paths, directories
+        if not missing:
+            version = versions.get(path)
+            if captured and result and entry.availability_state in ("pending", "failed") and version is not None and version.digest is not None:
+                verify.add(path)
+            else:
+                del members[path]
+    return members, verify, versions, results
 
 
 def retrieve_result_files(record, *, reserve):
@@ -92,64 +103,87 @@ def retrieve_result_files(record, *, reserve):
     if record.execution.backend_id is None and record.files.outputs.captured_at is None:
         return record
     include_outputs = (record.failure_phase != FailurePhase.LAUNCH
-                       and record.file_failure_phase != FailurePhase.DISCOVERY)
-    requests, versions, result_paths, directories = _historical_files(
-        record.files, include_outputs=include_outputs,
-    )
-    if not requests and not directories:
+                       and (record.file_failure_phase != FailurePhase.DISCOVERY
+                            or record.files.outputs.captured_at is not None))
+    requests, verify, versions, result_paths = _historical_files(record.files, include_outputs=include_outputs)
+    if not requests:
         return record
 
-    # Each destination has one transfer, one agreed digest and all its
-    # requested aliases. Reserve all mapped requests before attempting I/O
-    # on their remote sources, including sources that may have disappeared.
+    # Historical identities are content constraints, not remote inode identities.
+    # Group exact destinations by the same rules as ordinary collection.
+    mapping = record.files.mapping
+    if mapping is None:
+        raise ValueError("Remote file access requires a committed file mapping")
+    transfers, updates = {}, {}
     try:
-        mapping = record.files.mapping
-        if mapping is None:
-            raise ValueError("Remote file access requires a committed file mapping")
         mapping.check_local_root()
-        transfers, errors = plan_result_downloads(mapping, requests, versions.get)
     except (OSError, SubprocessError) as exc:
-        if directories:
+        if any(entry.kind == "directory" for entry in requests.values()):
             raise
-        transfers, errors = {}, dict.fromkeys((entry.local_path for entry, _ in requests), exc)
-    for path in directories:
-        Path(path).relative_to(mapping.local_root)
-    updates = {path: ("failed", str(error)) for path, error in errors.items() if path in result_paths}
+        return record.publish_restored_files({path: ("failed", str(exc)) for path in requests if path in result_paths})
+    pending = dict(record.files.outputs.pending_downloads)
+    for path, entry in requests.items():
+        try:
+            destination = mapped_local_destination(mapping, path, entry.kind)
+            if destination in pending:
+                continue  # An alias cannot bypass ownership of an unfinished delivery.
+            if entry.kind == "directory":
+                group_destination(transfers, requests, path, destination)
+                continue
+            remote = None if path in verify else entry.remote_path
+            if path not in verify:
+                if remote is None:
+                    remote = os.fspath(mapping.map_local(destination, resolve=Path(destination).is_symlink()))
+                elif Path(destination).is_symlink():
+                    relative_local_path(destination, mapping.local_root)
+            entry = replace(entry, remote_path=remote)
+            validate_remote_member(mapping, entry)
+        except (OSError, SubprocessError) as exc:
+            if path in result_paths:
+                updates[path] = ("failed", str(exc))
+            continue
+        requests[path] = replace(entry, version=None)
+        aliases = group_destination(transfers, requests, path, destination)
+        first = aliases[0]
+        identities = [version for version in (requests[first].version, versions.get(path), versions.get(destination))
+                      if version is not None and version.digest is not None]
+        if identities:
+            if any(version != identities[0] for version in identities):
+                raise ValueError(f"Conflicting result versions map to {destination}")
+            requests[first] = replace(requests[first], version=identities[0])
 
-    def mark(members, state, message=None, *, version=None):
-        updates.update((member.local_path, (state, message)) for member in members if member.local_path in result_paths)
+    if not transfers:
+        return record.publish_restored_files(updates)
 
-    verification = {path: transfers.pop(path) for path in tuple(transfers) if transfers[path][0] is None}
+    def mark(names, state, message=None, *, version=None):
+        updates.update((name, (state, message)) for name in names if name in result_paths)
+
+    verification = {path: transfers.pop(path) for path in tuple(transfers)
+                    if transfers[path][0] in verify}
     reservation = FileReservation(
         local=(frozenset(map(FileReference, verification)),
-               frozenset(map(FileReference, transfers)) |
-               frozenset(FileReference(path, directory=True) for path in directories)),
-        target=(frozenset(FileReference(remote) for remote, _, _ in transfers.values()), frozenset()),
+               frozenset(FileReference(path, directory=requests[names[0]].kind == "directory")
+                         for path, names in transfers.items())),
+        target=(frozenset(FileReference(requests[names[0]].remote_path) for names in transfers.values()
+                          if requests[names[0]].kind == "file"), frozenset()),
         namespace=filesystem_namespace(record),
     )
     with reserve(reservation, owner=record.store):
         try:
-            # Restore only recorded literal directories; never walk the target.
-            for path in directories:
-                try:
-                    ensure_directories((path,), root=mapping.local_root)
-                except (OSError, ValueError) as exc:
-                    updates[path] = "failed", str(exc)
-                else:
-                    updates[path] = "available", None
-            for path, (_, expected, aliases) in verification.items():
+            for path, aliases in verification.items():
+                expected = requests[aliases[0]].version
                 try:
                     if directory_entry_path(path) != path or expected is None:
                         raise FileVersionCaptureError(f"Cannot verify historical file: {path}")
-                    FileVersion.capture(path, expected=FileVersion(None, expected),
+                    FileVersion.capture(path, expected=FileVersion(None, expected.digest),
                                         fingerprint=FileFingerprint.from_stat(os.lstat(path)))
                 except (OSError, ValueError) as exc:
                     mark(aliases, "failed", str(exc))
                 else:
                     mark(aliases, "available")
-            download_result_files(
-                record.execution.target, mapping, transfers,
-                overwrite=False, best_effort=True, digest=False, mark=mark,
+            transfer_selected_files(
+                record.execution.target, mapping, transfers, requests,
+                overwrite=False, mark=mark,
             )
         finally:
             # Commit confirmed publications before releasing file ownership,

@@ -10,7 +10,6 @@ import pytest
 from kkrunner import ExecutionSpec
 from kkrunner.client.file_session import map_submission, prepare_submission, validate_collection
 from kkrunner.files import FileEntry, FileManifest, FileMapping, OutputFiles
-from kkrunner.files.fingerprints import FileFingerprint
 from kkrunner.runs import RunRecord, WorkingDirectory
 from kkrunner.targets import SshTarget
 
@@ -83,7 +82,7 @@ def test_mapping_protects_root_and_preserves_internal_aliases(tmp_path, monkeypa
 
     record = RunRecord.new(directory=root, remote_directory="/remote", target=SshTarget("cluster"),
                            files=FileManifest(mapping=mapping))
-    from kkrunner.client.file_access import plan_result_downloads
+    from kkrunner.client.file_access import mapped_local_destination
     from kkrunner.runs.files import retrieve_result_files
     from kkrunner.files import transport
     from kkrunner import RunState, RunFileState
@@ -93,12 +92,19 @@ def test_mapping_protects_root_and_preserves_internal_aliases(tmp_path, monkeypa
     final = root / "final.dat"
     final.symlink_to(protected)
     (outside / "back").symlink_to(root / "value")
-    for remote_path in (None, "/remote/result.dat"):
-        for path in (root / "outside/result.dat", root / "outside/*.dat", root / "outside/back", final):
-            with pytest.raises(ValueError, match="outside mapped root"):
-                plan_result_downloads(mapping, [(FileEntry(path, remote_path), False)])
-    transfers, errors = plan_result_downloads(mapping, [(FileEntry(final, "/remote/result.dat"), False)], overwrite=True)
-    assert not errors and transfers[str(final)][0] == "/remote/result.dat"
+    for path in (root / "outside/result.dat", root / "outside/*.dat", root / "outside/back"):
+        with pytest.raises(ValueError, match="outside mapped root"):
+            mapped_local_destination(mapping, str(path), "file")
+    assert mapped_local_destination(mapping, str(final), "file") == str(final)
+    # A missing destination which is a dangling symlink outside the root
+    # cannot be restored by following that symlink.
+    dangling = root / "dangling"
+    dangling.symlink_to(outside / "missing")
+    invalid = replace(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
+        execution=record.execution.submitted("historical"), files=FileManifest(mapping=mapping,
+            outputs=OutputFiles(declarations=(FileEntry(dangling, "/remote/result.dat"),))))
+    with pytest.raises(ValueError, match="outside mapped root"):
+        retrieve_result_files(invalid, reserve=forbidden("Invalid destination cannot reserve"))
     assert protected.read_text() == "preserved" and set(outside.iterdir()) == {protected, outside / "back"}
 
     historical = replace(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
@@ -118,23 +124,21 @@ def test_mapping_protects_root_and_preserves_internal_aliases(tmp_path, monkeypa
                         caches=(FileEntry(remote_path="/remote/cache"),))):
         validate_collection(target, FileManifest(outputs=outputs))
     for outputs in (OutputFiles(declarations=(entry,)), OutputFiles(caches=(entry,)),
-                    OutputFiles(failed_declarations=(FileEntry(root / "*.dat", kind="pattern", availability_state="failed"),))):
+                    OutputFiles(failed_declarations=(("output", FileEntry(root / "*.dat", kind="pattern", availability_state="failed")),))):
         with pytest.raises(ValueError, match="requires a committed file mapping"):
             validate_collection(target, FileManifest(outputs=outputs))
     cache = FileEntry(remote_path="/remote/remote-only")
-    baselines = ((cache.remote_path, FileFingerprint(1, 2, 3, 4, 5, 6)),)
     first, second, alias = root / "value", actual / "value", root / "input-alias"
     alias.symlink_to(first)
     primary = FileEntry(local_path=str(alias))
     declared = FileManifest(input_path=primary.local_path, input_declarations=(primary,), stdin_path=primary.local_path,
-                            outputs=OutputFiles(caches=(cache,), cache_baselines=baselines))
+                            outputs=OutputFiles(caches=(cache,)))
     with pytest.raises(ValueError, match="committed file mapping"):
         prepare_submission(RunRecord.new(directory=root, target=target, files=declared),
                            spec=ExecutionSpec.from_declarations(("unused",), directory=root))
     directory, files = map_submission(target, declared, WorkingDirectory(str(root)), mapping)
     assert files.mapping == mapping and declared.mapping is None
     assert files.outputs.caches == (cache,)
-    assert files.outputs.cache_baselines == baselines
     assert files.input is files.stdin is files.inputs[0]
     assert files.input.remote_path == "/remote/value"
     alias.unlink()

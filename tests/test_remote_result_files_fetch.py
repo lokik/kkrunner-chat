@@ -23,7 +23,7 @@ from ._helpers import save_snapshot
 
 from kkrunner import RunFileState
 from kkrunner import RunState
-from kkrunner.files import FileEntry, FileManifest, FileVersion
+from kkrunner.files import FileEntry, FileManifest, FileState, FileVersion
 from kkrunner.files.manifest import FileMapping, FileSyncPolicy
 from kkrunner.targets import SshTarget, LocalTarget
 from kkrunner.runs.processing import finish_files
@@ -241,7 +241,7 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
 def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, state, route, failure):
     from subprocess import CalledProcessError
     from kkrunner.backends import SupervisedBackend
-    from kkrunner.files.queries import discover_members
+    from kkrunner.files.queries import discover_members, query_files
     from kkrunner.files.transfer import send_archive
 
     local, remote = paired_directories(tmp_path)
@@ -262,14 +262,16 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     manager, record = _history(tmp_path, files, state=RunState.RUNNING, file_state=RunFileState.WAITING,
         backend=client.backend, processing_required=processing)
     status = ExecutionStatus(state, return_code=0 if processing else None)
+    failed_name = "stdout" if route == "refresh" else "stderr"
+    other_name = "stderr" if failed_name == "stdout" else "stdout"
     error = (OSError("connection lost") if failure == "connection" else
-             CalledProcessError(255, ["ssh", "download"]) if route == "refresh" else OSError("stdout transfer failed"))
+             CalledProcessError(255, ["ssh", "download"]) if route == "refresh" else OSError("stderr transfer failed"))
     publish, call, stream = transfer._publish_staged_file, SshTarget.call, SshTarget.call_stream
     acknowledgements, attempts = [], []
     retry = False
 
     def fail_publication(temporary, destination, **kwargs):
-        if failure == "partial" and not retry and destination == local / "stdout":
+        if failure == "partial" and not retry and destination == local / failed_name:
             raise error
         return publish(temporary, destination, **kwargs)
 
@@ -280,7 +282,8 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
         if operation.method == "acknowledge":
             acknowledgements.append(args[0])
             return True
-        assert not retry or operation.function is not discover_members
+        if operation.function in (discover_members, query_files):
+            assert not retry and not attempts, "No source observation after the selection checkpoint"
         return call(target, operation, *args, **kwargs)
 
     def download(target, operation, *args, **kwargs):
@@ -288,6 +291,7 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
             saved = manager.store.get(record.id)
             assert saved.file_state == RunFileState.FINALIZING
             assert saved.files.outputs.declarations is None
+            assert saved.files.outputs.pending_downloads
             assert {Path(entry.local_path).name for entry in saved.files.outputs.entries
                     if entry.kind == "file" and entry.availability_state != "skipped"} == set(names)
             attempts.append(set(Path(name).name for name in kwargs["files"]))
@@ -304,14 +308,33 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     saved = manager.store.get(record.id)
     assert saved == updated
     assert (saved.state, saved.file_state) == (state, RunFileState.FAILED)
-    stdout = saved.files.outputs.stdout
-    assert (stdout.version, stdout.availability_state, stdout.availability_message) == (None, "failed", str(error))
-    assert saved.files.outputs.captured_at is None
-    assert not (local / "stdout").exists()
+    missing = getattr(saved.files.outputs, failed_name)
+    assert missing.version.matches(FileVersion.capture(remote / failed_name,
+                                                       digest=missing.version.digest is not None))
+    assert (missing.availability_state, missing.availability_message) == ("failed", str(error))
+    assert saved.files.outputs.captured_at is not None and not saved.files.outputs.settled
+    assert not (local / failed_name).exists()
     assert not manager.reconcile_acknowledgements(saved) and not acknowledgements
+    # Historical restoration must not consume a pending collection delivery,
+    # even when the source's content identity has already been recorded.
+    assert manager.retrieve_result_files(saved) == saved
+    from kkrunner.runs.files import retrieve_result_files
+    alias = local / "alias"
+    alias.symlink_to(local, target_is_directory=True)
+    aliased_input = FileEntry(alias / failed_name, remote / failed_name, version=FileVersion.capture(remote / failed_name))
+    alias_record = replace(saved, files=replace(saved.files, input_declarations=None, input_members=(aliased_input,)))
+    assert retrieve_result_files(alias_record, reserve=forbidden("Pending destination cannot be restored through an alias")) == alias_record
+    alias.unlink()
+    assert len(attempts) == 1
     if failure == "partial":
-        assert saved.files.outputs.stderr.version.is_current(local / "stderr")
-        (remote / "stderr").unlink()
+        assert getattr(saved.files.outputs, other_name).version.is_current(local / other_name)
+        (remote / other_name).unlink()
+        if failed_name == "stderr":
+            from kkrunner.runs.processing import read_captured_result, CapturedResultUnavailable
+            assert read_captured_result(saved, lambda outcome: Path(outcome.output_file).read_text(),
+                                        primary_only=True) == "stdout"
+            with pytest.raises(CapturedResultUnavailable):
+                read_captured_result(saved, lambda _: pytest.fail("No full processing before retry"))
     else:
         assert list(local.iterdir()) == [local / "empty"]
     assert next(entry.availability_state for entry in saved.files.outputs.entries if entry.kind == "directory") == "available"
@@ -327,209 +350,260 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     assert finished.execution == saved.execution
     assert acknowledgements == ["historical"]
     assert {p.name: p.read_text() for p in local.iterdir() if p.is_file()} == {name: name for name in names}
-    assert (local / "empty").is_dir()
+    assert not (local / "empty").exists()  # Previously acquired directories are not recreated by retry.
+    assert finished.files.outputs.settled and finished.files.outputs.captured_at == saved.files.outputs.captured_at
     assert all(version.is_current(path) for path, version in finished.files.outputs.versions_by_path().items())
     assert attempts[0] == set(names)
-    assert attempts[-1] == (set(names) if failure == "connection" else {"stdout"})
+    assert attempts[-1] == (set(names) if failure == "connection" else {failed_name})
 
 
-@pytest.mark.parametrize("scenario", ["required", "optional", "failed", "unknown_code"])
-def test_frozen_collection_preserves_published_members_and_requirements(tmp_path, scenario):
+@pytest.mark.parametrize("scenario", ["required", "optional", "failed", "unknown_code", "cache"])
+def test_frozen_collection_preserves_requirements_and_members(tmp_path, scenario):
     local, remote = paired_directories(tmp_path)
     first, second = local / "first-1.dat", local / "second-1.dat"
     for path in (first, second):
         (remote / path.name).write_text(path.name)
-    patterns = tuple(FileEntry(local / pattern, remote / pattern, kind="pattern",
-                               optional=scenario == "optional")
+    patterns = tuple(FileEntry(local / pattern, remote / pattern, kind="pattern", optional=scenario == "optional")
                      for pattern in ("*-1.dat", "second-*.dat"))
-    literals = ()
-    optionalities = ((False, True), (True, False)) if scenario == "required" else ((scenario == "optional",),)
-    for index, flags in enumerate(optionalities):
-        path = local / f"previous-{index}"
-        path.write_text("previous result")
-        literals += tuple(FileEntry(path, remote / path.name, optional=flag) for flag in flags)
-    files = FileManifest(outputs=OutputFiles(declarations=(*literals, *patterns)),
-        mapping=FileMapping(local, remote), output_sync=FileSyncPolicy.ALWAYS)
+    literal = local / "previous"
+    literal.write_text("previous result")
+    declarations = tuple(FileEntry(literal, remote / literal.name, optional=flag)
+                         for flag in ((False, True) if scenario == "required" else (scenario == "optional",)))
+    cache = scenario == "cache"
+    files = FileManifest(outputs=OutputFiles(
+        declarations=() if cache else (*declarations, *patterns), caches=patterns if cache else ()),
+        mapping=FileMapping(local, remote), output_sync=FileSyncPolicy.MISSING if cache else FileSyncPolicy.ALWAYS)
     session = file_fixture(LoopbackFileTransfer(), files)
-    code = {"failed": 1, "unknown_code": None}.get(scenario, 0)
-    frozen = discover_fixture(session, ExecutionStatus(RunState.FAILED if code == 1 else RunState.FINISHED, return_code=code))
-    assert frozen.outputs.declarations is None
-    literal_paths = {entry.local_path for entry in literals}
-    assert {entry.local_path: entry.optional for entry in frozen.outputs.entries if entry.local_path in literal_paths} == dict.fromkeys(literal_paths, scenario != "required")
-    version = None
-    if scenario != "required":
-        first.write_text(first.name)
-        version = FileVersion.capture(first)
-        session.files = frozen.with_outputs(frozen.outputs.publish_results({
-            str(first): {"availability": ("available", None), "version": version}}))
-    else:
-        (remote / first.name).unlink()
-    (remote / second.name).unlink()
-    (remote / "second-later.dat").write_text("not selected")
-    if scenario == "required":
-        for retry in (False, True):
-            if retry:
-                session.files = session.files.with_outputs(session.files.outputs.publish_results(retry_failed=True))
-            with pytest.raises(FileNotFoundError, match="disappeared"):
-                collect_fixture(session, sync=False)
-            assert session.files.outputs.captured_at is None
-            assert all(entry.availability_state == "failed" for entry in session.files.outputs.entries)
-    else:
-        completed = collect_fixture(session, sync=False)
-        assert completed.outputs.captured_at is not None
-        assert [entry.availability_state for entry in completed.outputs.entries] == ["skipped"] * len(literal_paths) + ["available", "skipped"]
-    assert session.files.outputs.versions_by_path() == ({str(first): version} if version is not None else {})
+
+    def checkpoint(selected):
+        assert selected.outputs.declarations is None
+        (remote / second.name).unlink()
+        (remote / "second-later.dat").write_text("not selected")
+        return selected
+
+    with pytest.raises(OSError):
+        collect_fixture(session, sync=False, checkpoint=checkpoint, require_outputs=scenario not in ("failed", "unknown_code"))
+    assert first.read_text() == first.name and not second.exists()
     assert not (local / "second-later.dat").exists()
-    for entry in session.files.outputs.entries:
-        if entry.local_path in literal_paths:
-            assert Path(entry.local_path).read_text() == "previous result"
-            assert entry.availability_state == ("failed" if scenario == "required" else "skipped")
+    outputs = session.files.outputs
+    assert outputs.captured_at is not None and outputs.settled == cache
+    assert [path for path, _ in outputs.pending_downloads] == ([] if cache else [str(second)])
+    if not cache:
+        entry = next(entry for entry in outputs.entries if entry.local_path == str(literal))
+        assert entry.optional == (scenario != "required")
+        assert entry.availability_state == ("failed" if scenario == "required" else "skipped")
+        assert literal.read_text() == "previous result"
 
 
-@pytest.mark.parametrize("role, failure", [
-    ("output", "permission"), ("cache", "permission"),
-    ("directory_only", "pattern"), ("earlier_pattern", "pattern"), ("earlier_pattern", "tree"),
-    ("local", "pattern"),
-    *(("output", reply) for reply in ("incomplete", "excess", "outside", "wrong-kind")),
-])
-def test_failed_discovery_never_starts_or_retries_transfer(tmp_path, monkeypatch, role, failure):
+@pytest.mark.parametrize("role", ["output", "cache", "directory_only", "batch", "mixed", "tree",
+                                  "local", "incomplete", "excess", "outside", "wrong-kind"])
+def test_failed_discovery_preserves_independent_members(tmp_path, monkeypatch, role):
     from kkrunner.files.queries import discover_members
-    from kkrunner.files import availability
-    from kkrunner.files.availability import discover_result_files
-    from kkrunner.files.fingerprints import FileFingerprint
+    from kkrunner.runs.processing import read_captured_result, CapturedResultUnavailable
+    from kkrunner.client import file_session
+    from kkrunner.client.file_session import collect_files
 
     local, remote = paired_directories(tmp_path)
     local_only = role == "local"
-    root = local if local_only else remote
-    mapping = None if local_only else FileMapping(local, remote)
-    target = LocalTarget() if local_only else SshTarget("loopback")
-    def entry(name, **options):
-        return FileEntry(local / name, None if local_only else remote / name, **options)
-
-    (root / "stdout").write_text("stdout")
-    name, kind = ("missing-tree", "tree") if failure == "tree" else ("bad*.dat", "pattern")
-    bad = entry(name, kind=kind)
-    malformed = failure in ("incomplete", "excess", "outside", "wrong-kind")
-    declarations = (bad, FileEntry(local / "other*.dat", remote / "other*.dat", kind="pattern")) if malformed else (bad,)
-    if role in ("earlier_pattern", "local"):
-        (root / "first-one.dat").write_text("already discovered")
-        declarations = (entry("first*.dat", kind="pattern"), bad)
-    retained = FileEntry(remote_path=remote / "bad-existing.dat")
-    files = FileManifest(outputs=named_outputs(
-        declarations if role in ("output", "earlier_pattern", "local") else (), stdout=entry("stdout"),
-        caches=(bad, retained) if role == "cache" else ()), mapping=mapping)
-    if role in ("earlier_pattern", "local") and failure == "pattern":
-        # The same failed discovery also exposes the optional/required
-        # policy, including absence of a required directory.
-        missing_tree = entry("missing-tree", kind="tree")
-        optional = entry("optional*.dat", kind="pattern", optional=True)
-        probe = files.with_outputs(named_outputs((*declarations, missing_tree, optional), stdout=entry("stdout")))
-        endpoint = None if local_only else LoopbackFileTransfer()
-        for required in ((True, False) if local_only else (False,)):
-            found, _ = discover_result_files(probe, remote_target=endpoint, require_outputs=required)
-            outputs = found.outputs
-            assert outputs.declarations is None
-            member, *directories = ordinary_outputs(outputs)
-            assert member.local_path == str(local / "first-one.dat")
-            assert member.availability_state == ("available" if local_only else "pending")
-            assert [item.kind for item in directories] == ([] if required else ["directory"])
-            if required:
-                assert [(item.local_path, item.kind) for item in outputs.failed_declarations] == [
-                    (item.local_path, item.kind) for item in (bad, missing_tree)]
-                assert outputs.first_failed_file is outputs.failed_declarations[0]
-                assert all(item.availability_state == "failed" and item.availability_message for item in outputs.failed_declarations)
-                assert not any(item.kind in ("pattern", "tree") for item in found.namespace_entries())
-                assert outputs.publish_results(retry_failed=True) is outputs
+    if role in ("local", "output"):
+        root = local if local_only else remote
+        mapping = None if local_only else FileMapping(local, remote)
+        transport = LocalTarget() if local_only else LoopbackFileTransfer()
+        (root / "first-one.dat").write_text("result")
+        first = FileEntry(local / "first*.dat", None if local_only else remote / "first*.dat", kind="pattern")
+        missing = tuple(FileEntry(local / name, None if local_only else remote / name, kind=kind, optional=optional)
+                        for name, kind, optional in (("missing*.dat", "pattern", False),
+                            ("missing-tree", "tree", False), ("optional*.dat", "pattern", True)))
+        probe_files = FileManifest(outputs=OutputFiles(declarations=(first, *missing)), mapping=mapping)
+        for require_outputs in (True, False):
+            found, _ = collect_files(transport, probe_files, require_outputs=require_outputs, sync=False)
+            result = found.outputs
+            assert result.declarations is None
+            member = next(entry for entry in ordinary_outputs(result) if entry.local_path == str(local / "first-one.dat"))
+            assert member.availability_state == ("pending" if not local_only else "available")
+            assert [entry.kind for entry in ordinary_outputs(result) if entry is not member] == (
+                ["directory"] if not require_outputs else [])
+            if local_only:
+                literal = FileEntry(local / "missing.dat", optional=True)
+                duplicate = FileEntry(literal.local_path, availability_state="skipped")
+                combined, _ = collect_files(transport, probe_files.with_outputs(OutputFiles(declarations=(literal, duplicate))),
+                                         require_outputs=require_outputs, sync=False)
+                entry, = combined.outputs.entries
+                assert entry.optional == (not require_outputs)
+                assert entry.availability_state == ("failed" if require_outputs else "skipped")
+            if require_outputs:
+                assert result.first_failed_file is result.failed_declarations[0][1]
+                assert [(entry.local_path, entry.kind) for _, entry in result.failed_declarations] == [
+                    (entry.local_path, entry.kind) for entry in missing[:2]]
+                assert all(entry.availability_state == "failed" and entry.availability_message
+                           for _, entry in result.failed_declarations)
+                assert not any(entry.kind in ("pattern", "tree") for entry in found.namespace_entries())
                 with monkeypatch.context() as patch:
-                    patch.setattr(availability, "discover_members", lambda *_a, **_kw: pytest.fail("rediscovery"))
-                    assert discover_result_files(found)[0] is found
+                    patch.setattr(file_session, "discover_members",
+                                  lambda *a, **k: pytest.fail("A failed expansion is not a new discovery request"))
+                    with pytest.raises(ValueError, match="already been collected"):
+                        collect_files(transport, found, sync=False)
             else:
-                assert outputs.first_failed_file is None
+                assert result.first_failed_file is None
+
+        # Use the same observed filesystem and mapping for invalid selections.
+
         (root / "tree").mkdir()
         (root / "tree/member.dat").write_text("result")
-        literal, tree, pattern = entry("tree/member.dat"), entry("tree", kind="tree"), entry("tree/*.dat", kind="pattern")
+        def entry(name, **kwargs):
+            return FileEntry(local / name, remote / name if not local_only else None, **kwargs)
+
+        literal = entry("tree/member.dat")
+        pattern = entry("tree/*.dat", kind="pattern")
+        tree = entry("tree", kind="tree")
         conflicts = [(replace(literal, kind="directory"), tree, False),
-                     (literal, pattern if local_only else tree, True)]
+                     (literal, tree if not local_only else pattern, True)]
         if not local_only:
             conflicts.append((replace(literal, remote_path=str(remote / "other"), optional=True), pattern, False))
         for member, declaration, cache in conflicts:
-            invalid = OutputFiles(declarations=(member,) if cache else (member, declaration),
+            outputs = OutputFiles(declarations=(member,) if cache else (member, declaration),
                                   caches=(declaration,) if cache else ())
+            invalid = FileManifest(outputs=outputs, mapping=mapping)
             with pytest.raises(ValueError, match="Conflicting result roles" if cache else "Conflicting concrete member identity"):
-                discover_result_files(files.with_outputs(invalid), remote_target=endpoint)
-            assert not invalid.members
-        (root / "tree/member.dat").unlink()
-        (root / "tree").rmdir()
-    if local_only:
-        return
-    if role == "earlier_pattern":
-        # Settlement of an unresolved declaration also consumes cache
-        # baselines, preserving published files and older diagnostics.
-        previous = replace(entry("old*", kind="pattern"), availability_state="failed", availability_message="previous error")
-        published = replace(entry("stdout"), availability_state="available")
-        literal = replace(bad, kind="file")
-        remote_failed = FileEntry(remote_path="/remote/failed*", kind="pattern", availability_state="failed", availability_message="older error")
-        cache = entry("cache", kind="tree")
-        scratch = entry("scratch", kind=kind)
-        original = OutputFiles(declarations=(literal, published, bad, remote_failed), uncollected=(scratch,),
-            caches=(cache, retained), failed_declarations=(previous,),
-            cache_baselines=((cache.remote_path, FileFingerprint(1, 2, 0o40755, 0, 0, 0)),
-                             (retained.remote_path, FileFingerprint(1, 2, 0o100644, 0, 0, 0))))
-        skipped = original.publish_results({literal.local_path: {"availability": ("available", None)}}, pending=("skipped", None))
-        assert skipped.entries[0].availability_state == "available" and skipped.entries[1] is published
+                collect_files(transport, invalid, sync=False)
+            assert invalid.outputs is outputs and not outputs.members
+        if local_only:
+            return
         for message in ("discovery error", ""):
-            settled = original.publish_results(pending=("failed", message))
-            assert settled.entries == (replace(literal, availability_state="failed", availability_message=message), published)
-            assert settled.entries[1] is published and settled.uncollected == (scratch,)
-            assert settled.caches == (retained,) and not settled.cache_baselines and settled.declarations is None
-            assert settled.failed_declarations == (previous, replace(bad, availability_state="failed", availability_message=message),
-                remote_failed, replace(cache, availability_state="failed", availability_message=message))
-            selected = files.with_outputs(settled)
-            assert discover_result_files(selected)[0] is selected
-            assert FileEntry(remote_path=cache.remote_path, kind="directory") not in tuple(selected.namespace_entries())
-            assert settled.publish_results(pending=("failed", "different error")) is settled
-        assert original.entries[0] is literal and original.failed_declarations == (previous,)
+            previous = FileEntry(local / "old*", kind="pattern", availability_state="failed",
+                                 availability_message="previous error")
+            literal = FileEntry(local / "result", availability_state="pending")
+            published = FileEntry(local / "published", availability_state="available")
+            declaration = FileEntry(local / "result", kind="pattern")
+            ignored = FileEntry(local / "scratch", kind="pattern")
+            remote_failed = FileEntry(remote_path="/remote/failed*", kind="pattern",
+                                      availability_state="failed", availability_message="older error")
+            cache_root = FileEntry(local / "cache", "/remote/cache", kind="tree")
+            remote_root = FileEntry(remote_path="/remote/retained")
+            original = FileManifest(outputs=OutputFiles(
+                declarations=(literal, published, declaration, remote_failed), uncollected=(ignored,), caches=(cache_root, remote_root),
+                failed_declarations=(("output", previous),)))
+            skipped = original.with_outputs(original.outputs.publish_results(
+                lambda entry: entry.with_availability("available") if entry is literal else entry, pending=("skipped", None)))
+            assert skipped.outputs.entries[0].availability_state == "available"
+            assert skipped.outputs.entries[1] is published
+            failed = original.with_outputs(original.outputs.publish_results(pending=("failed", message)))
+            assert failed.outputs.entries[0].availability_message == message
+            assert failed.outputs.entries[1] is published
+            assert failed.outputs.uncollected == (ignored,)
+            assert len(failed.outputs.entries) == 2
+            assert failed.outputs.caches == (remote_root,)
+            assert failed.outputs.declarations is None
+            assert FileEntry(remote_path=cache_root.remote_path, kind="directory") not in tuple(failed.namespace_entries())
+            (old_role, old), (output_role, diagnostic), (remote_role, failed_remote), (cache_role, cache) = failed.outputs.failed_declarations
+            assert (old_role, output_role, remote_role, cache_role) == ("output", "output", "output", "cache")
+            assert old is previous and failed_remote is remote_failed
+            assert diagnostic == replace(declaration, availability_state="failed",
+                                                  availability_message=message)
+            assert cache == replace(cache_root, availability_state="failed",
+                                             availability_message=message)
+            assert failed.with_outputs(failed.outputs.publish_results(pending=("failed", "different error"))) is failed
+            assert original.outputs.entries[0] is literal
+            assert original.outputs.failed_declarations == (("output", previous),)
+        (remote / "tree/member.dat").unlink()
+        (remote / "tree").rmdir()
+
+    (remote / "stdout").write_text("stdout")
+    if role == "tree":
+        bad = FileEntry(local / "tree", remote / "tree", kind="tree")
+        (remote / "tree").mkdir()
+        (remote / "tree" / "good").write_text("retained")
+        (remote / "tree" / "bad").symlink_to("good")
+    else:
+        bad = FileEntry(local / "bad*.dat", remote / "bad*.dat", kind="pattern")
+    retained = FileEntry(remote_path=remote / "bad-existing.dat")
+    files = FileManifest(outputs=named_outputs(
+        () if role == "cache" else (bad,), stdout=FileEntry(local / "stdout", remote / "stdout"),
+        caches=(bad, retained) if role == "cache" else ()),
+        mapping=FileMapping(local, remote))
+    target = SshTarget("loopback")
     if role == "directory_only":
         tree = local / "tree.dat"
         tree.mkdir()
+        (remote / tree.name).mkdir()
         files = files.with_outputs(OutputFiles(declarations=(
             FileEntry(tree, remote / tree.name, kind="directory", availability_state="available"), bad)))
-    record = RunRecord.new(directory=local, remote_directory=None if local_only else remote, target=target, files=files)
-    original_call = SshTarget.call
+    record = RunRecord.new(directory=local, remote_directory=remote, target=target, files=files)
+    original, download = SshTarget.call, file_transport.get_files
+    retry = False
 
     def discover(self, operation, *args, **kwargs):
         if operation.function is discover_members:
-            if failure == "permission":
+            assert not retry
+            if role == "batch":
                 raise PermissionError("cannot expand source")
-            if malformed:
-                member = (str(remote / ("unrelated.dat" if failure == "outside" else "bad-one.dat")),
-                          "directory" if failure == "wrong-kind" else "file")
-                return ([[member]] if failure == "incomplete" else
-                        [[member], [], []] if failure == "excess" else [[member], []])
-        return original_call(self, operation, *args, **kwargs)
+            groups = original(self, operation, *args, **kwargs)
+            if role == "incomplete":
+                return groups[:-1]
+            if role == "excess":
+                return [*groups, ([], None)]
+            if role in ("outside", "wrong-kind"):
+                index = args[0].index((str(bad.remote_path), "pattern"))
+                groups[index] = ([(str(remote / "outside" if role == "outside" else remote / "bad-one.dat"),
+                                   "file" if role == "outside" else "directory", None)], None)
+                return groups
+            if role not in ("directory_only", "tree"):
+                groups[args[0].index((str(bad.remote_path), "pattern"))] = (
+                    [], {"errno": 13, "message": "cannot expand source"})
+            return groups
+        return original(self, operation, *args, **kwargs)
+
+    def transfer(*args, **kwargs):
+        assert role not in ("batch", "directory_only", "incomplete", "excess", "outside", "wrong-kind")
+        if role == "mixed" and not retry:
+            raise OSError("connection lost")
+        return download(*args, **kwargs)
 
     monkeypatch.setattr(SshTarget, "call", discover)
-    monkeypatch.setattr(file_transport, "get_files",
-                        forbidden("No download before discovery succeeds"))
+    monkeypatch.setattr(file_transport, "get_files", transfer)
     failed, error = finish_files(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
-    expected = ValueError if malformed else PermissionError if failure == "permission" else FileNotFoundError
-    assert isinstance(error, expected)
-    if failure in ("incomplete", "excess"):
-        assert "Discovery response does not match request count" in str(error)
+    if role in ("incomplete", "excess", "outside", "wrong-kind"):
+        assert isinstance(error, ValueError)
+        assert failed.files.outputs.captured_at is None and not failed.files.outputs.pending_downloads
+        assert not tuple(local.iterdir())
+        return
+    (group, diagnostic), = failed.files.outputs.failed_declarations
+    assert group == ("cache" if role == "cache" else "output")
+    assert diagnostic.local_path == bad.local_path and diagnostic.availability_state == "failed"
+    if role == "cache":
+        assert error is None and failed.files.outputs.settled
+        assert failed.file_state in (RunFileState.READY, RunFileState.DONE)
+        assert failed.files.outputs.first_failed_file is diagnostic
+        assert read_captured_result(failed, lambda outcome: Path(outcome.output_file).read_text()) == "stdout"
+        return
+    assert isinstance(error, OSError)
+    if role == "mixed":
+        assert failed.file_failure_phase == FailurePhase.DOWNLOAD
+        assert failed.files.outputs.captured_at is not None and not failed.files.outputs.settled
+        retry = True
+        (remote / "bad-later.dat").write_text("not selected")
+        failed, error = finish_files(failed.update_files(file_state=RunFileState.FINALIZING))
+        assert not (local / "bad-later.dat").exists()
     assert failed.file_failure_phase == FailurePhase.DISCOVERY
-    diagnostics = failed.files.outputs.failed_declarations
-    assert [(entry.local_path, entry.kind, entry.availability_state) for entry in diagnostics] == [
-        (entry.local_path, entry.kind, "failed") for entry in declarations]
-    assert files.outputs.declarations is not None and not files.outputs.members
-    assert not any(entry.local_path == str(local / "first-one.dat") for entry in failed.files.outputs.entries)
     assert failed.files.outputs.caches == ((retained,) if role == "cache" else ())
-    with pytest.raises(ValueError, match="discovery failed"):
-        RunManager()._reopen_download_owned(failed)
+    if role == "batch":
+        assert not tuple(local.iterdir())
+        with pytest.raises(ValueError, match="discovery failed"):
+            failed.update_files(file_state=RunFileState.FINALIZING)
+        return
+    assert failed.files.outputs.settled
+    assert not failed.collection_pending()
     if role == "directory_only":
         assert ordinary_outputs(failed.files.outputs)[0].availability_state == "available"
         assert list(local.iterdir()) == [tree]
     else:
-        assert not tuple(local.iterdir())
+        assert read_captured_result(failed, lambda outcome: Path(outcome.output_file).read_text(),
+                                    primary_only=True) == "stdout"
+        if role == "tree":
+            assert (local / "tree" / "good").read_text() == "retained"
+            assert not (local / "tree" / "bad").exists()
+        with pytest.raises(OSError, match="Invalid directory member" if role == "tree" else "cannot expand"):
+            read_captured_result(failed, lambda outcome: pytest.fail("Incomplete result cannot be processed"))
 
 
 @pytest.mark.parametrize("history", ["captured", "uncaptured", "failed_discovery"])
@@ -796,3 +870,41 @@ def assert_restored_stream_replay(record, stdout, stderr, literal, monkeypatch):
             replacement.replace(err)
 
     replay(stdout, stderr, [out_chunk, err_chunk], receive=replace_during_replay)
+
+
+@pytest.mark.parametrize("case", ["same", "changed", "missing", "published"])
+def test_collection_preserves_previous_identity(tmp_path, case):
+    local, remote = paired_directories(tmp_path)
+    first, second = local / "first", local / "second"
+    first.write_text("original result")
+    original = FileVersion.capture(first)
+    if case == "published":
+        first.write_text("another producer")
+    else:
+        first.unlink()
+    if case in ("same", "changed"):
+        (remote / first.name).write_text("original result" if case == "same" else "different result")
+    (remote / second.name).write_text("independent result")
+    stdout = FileEntry(first, remote / first.name, version=original,
+                       availability_state="available" if case == "published" else "failed")
+    stderr = FileEntry(second, remote / second.name, version=FileVersion.capture(remote / second.name))
+    pending = tuple((str(path), (str(path),)) for path in ((second,) if case == "published" else (first, second)))
+    record = RunRecord.new(
+        directory=local, remote_directory=remote, target=SshTarget("loopback"),
+        backend=BackendConfig("unavailable-test-backend"), files=FileManifest(
+            outputs=named_outputs(stdout=stdout, stderr=stderr, concrete=True, captured_at="captured", pending_downloads=pending),
+            mapping=FileMapping(local, remote), output_sync=FileSyncPolicy.ALWAYS),
+    )
+    confirmed, error = finish_files(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
+    outputs = confirmed.files.outputs
+    assert outputs.stderr.version.is_current(second)
+    assert outputs.stdout.version == original
+    if case in ("same", "published"):
+        assert error is None and outputs.captured_at is not None and outputs.pending_downloads == ()
+        assert outputs.stdout.version.is_current(first) == (case == "same")
+    else:
+        assert isinstance(error, OSError)
+        assert ("expected digest" if case == "changed" else "not retrieved") in str(error)
+        assert outputs.stdout.availability_state == "failed"
+        assert outputs.pending_downloads == ((str(first), (str(first),)),)
+        assert not first.exists()

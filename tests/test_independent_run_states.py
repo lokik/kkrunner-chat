@@ -119,7 +119,7 @@ def test_cancel_records_native_facts_without_collecting_files(tmp_path, monkeypa
 
 @pytest.mark.parametrize("decision", ["launch_failure", "captured", "pending", "late_publication"])
 def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeypatch, decision):
-    from kkrunner.files.availability import snapshot_result_files
+    from kkrunner.files.availability import capture_local_manifest
     from kkrunner.targets import target_from_dict
 
     files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(tmp_path / "out"),), stdout_index=0))
@@ -128,7 +128,7 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
     if decision == "launch_failure":
         (tmp_path / "out").write_text("stale output")
     if decision == "captured":
-        files = snapshot_result_files(files.with_outputs(selected_outputs(files.outputs.publish_results(pending=("skipped", None)))))
+        files = capture_local_manifest(files.with_outputs(files.outputs.publish_results(pending=("skipped", None))))
     record = RunRecord.new(directory=tmp_path, files=files, target=target)
     record = manager.store.save(record)
     status = (ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH)
@@ -362,12 +362,16 @@ def test_collection_keeps_native_outcome_and_existing_file_diagnostics(
             return True
         monkeypatch.setattr(type(client.target), "call", call)
     if remote:
-        record = save_snapshot(record, files=files.with_outputs(files.outputs.publish_results({
-            str(path): {"availability": ("failed", "file observation failed")}})))
+        record = save_snapshot(record, files=files.with_outputs(files.outputs.publish_results(
+            lambda entry: entry.with_availability("failed", "file observation failed") if entry.local_path == str(path) else entry)))
     if route == "sync_failure":
-        def fail_sync(path, fingerprint):
-            raise OSError("cannot synchronize diagnostic")
-        monkeypatch.setattr(availability, "sync_file_data", fail_sync)
+        from kkrunner.files import versions
+        observe = versions.observe_file_contents
+        def fail_sync(path, *args, **kwargs):
+            if kwargs.get("sync"):
+                raise OSError("cannot synchronize diagnostic")
+            return observe(path, *args, **kwargs)
+        monkeypatch.setattr(versions, "observe_file_contents", fail_sync)
     if cleanup or producer_error is not None:
         monkeypatch.setattr(file_session_module, "validate_collection",
             lambda *a, **k: pytest.fail("A known publication or cleanup failure must not start discovery"))
