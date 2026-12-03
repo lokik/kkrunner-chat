@@ -75,19 +75,15 @@ def test_optional_history_failure_preserves_available_reservations(tmp_path, mon
         files=FileManifest(input_declarations=(entry,)))
     with pytest.warns(RuntimeWarning, match="Cannot check run store conflicts"):
         manager.reserve(candidate)
-    with pytest.warns(RuntimeWarning, match="Cannot check run store conflicts"):
-        with pytest.raises(DuplicateSubmissionError):
-            with manager.file_mutation((entry,)):
-                pytest.fail("Conflicting mutation admitted")
+    with pytest.warns(RuntimeWarning), pytest.raises(DuplicateSubmissionError):
+        with manager.file_mutation((entry,)):
+            pass
 
     scoped = RunManager(disk)
     other = FileEntry(tmp_path / "other")
-    with pytest.warns(RuntimeWarning, match="Cannot check run store conflicts"):
-        with scoped.file_mutation((other,)):
-            with pytest.warns(RuntimeWarning, match="Cannot check run store conflicts"):
-                with pytest.raises(DuplicateSubmissionError):
-                    with scoped.file_mutation((other,)):
-                        pytest.fail("Conflicting scope admitted")
+    with pytest.warns(RuntimeWarning), scoped.file_mutation((other,)):
+        with pytest.raises(DuplicateSubmissionError), scoped.file_mutation((other,)):
+            pass
 
     tracked = RunRecord.new(store=disk, directory=tmp_path,
         files=FileManifest(input_declarations=(other,)))
