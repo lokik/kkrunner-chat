@@ -2,6 +2,7 @@
 
 from kkrunner.support import client_loop
 from threading import get_ident
+from types import SimpleNamespace
 from kkrunner.runs import run as run_module
 from tests._helpers import execution_configuration, configured_run, ordinary_outputs
 
@@ -88,9 +89,6 @@ class _ControlledExecution:
     async def cancel(self, record):
         self.cancel_calls += 1
         self.cancelled.set()
-
-    def close(self):
-        return None, None, None
 
 
 def _controlled_job(*, fail_submit=False, already_running=False, prepare=True, detached=True, **options):
@@ -318,13 +316,12 @@ def test_native_cleanup_drains_dispatched_cancellation(idle, cancel_error, inter
         assert await asyncio.to_thread(entered.wait, 5)
         return status if failure else ExecutionStatus(RunState.RUNNING), {}
 
-    def close():
+    async def close():
         if undispatched:
             draining.set()
             assert release.wait(5)
         else:
             closed.append(pending.done())
-        return None, None, None
 
     def wait(futures):
         first = not draining.is_set()
@@ -335,8 +332,7 @@ def test_native_cleanup_drains_dispatched_cancellation(idle, cancel_error, inter
 
     if not undispatched:
         execution.cancel = cancel
-    execution._observe = observe
-    execution.close = close
+    run._call = SimpleNamespace(wait=lambda _: observe(), close=close)
     monkeypatch.setattr(run_module, "wait", wait)
     with ThreadPoolExecutor(max_workers=2) as pool:
         if idle is True:
@@ -407,13 +403,13 @@ def test_interrupted_submission_publication_drains_queued_cancellation(stage, er
 
     def commit(status, **kwargs):
         if kwargs.get("backend_id") is not None and not entered.is_set():
+            job._call = SimpleNamespace(close=close)
             interrupt()
         return publish(status, **kwargs)
 
-    def close():
+    async def close():
         assert pending is None or pending.done()
         closed.append(True)
-        return None, None, None
 
     if stage == "accepted":
         monkeypatch.setattr(job, "_record_native", commit)
@@ -421,7 +417,6 @@ def test_interrupted_submission_publication_drains_queued_cancellation(stage, er
         monkeypatch.setattr(job, "_commit_record", fail)
         monkeypatch.setattr(job._output_observers, "finish_bytes",
                             lambda: pytest.fail("No observer was started"))
-    monkeypatch.setattr(execution, "close", close)
     with ThreadPoolExecutor(max_workers=2) as pool:
         submission = pool.submit(drive_native, job, request=request, submit_only=stage != "accepted",
                                  on_submitted=lambda run: accepted.append(run.backend_id))
@@ -440,7 +435,7 @@ def test_interrupted_submission_publication_drains_queued_cancellation(stage, er
                 cancellation.result(timeout=5)
         elif cancellation is not None:
             cancellation.result(timeout=5)
-    assert closed == [True] and job._native_scope is None
+    assert closed == ([True] if stage == "accepted" else []) and job._native_scope is None
     if stage == "accepted":
         assert job.backend_id == "job-1" and accepted == ["job-1"]
         assert execution.cancel_calls == 1 and execution.observation_calls == 0
