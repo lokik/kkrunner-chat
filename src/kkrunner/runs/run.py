@@ -298,68 +298,94 @@ class Run:
         if not self.detached:
             from kkrunner.backends.contracts import UnsupportedCapability
             raise UnsupportedCapability("This execution requires run()")
-        self._submit_impl(validate_inputs, submit_only=True, on_submitted=on_submitted)
+        self._operate(start=True, submit_only=True, validate_inputs=validate_inputs, on_submitted=on_submitted)
 
-    def _submit_impl(self, validate_inputs=None, *, submit_only=False, on_submitted=None):
-        # The caller serializes lifecycle entry and close(). Cancellation
-        # can publish a new immutable record, but does not consume staging.
-        record = self._record
-        if self._spec is None or record.store is not None:
-            raise SubmissionNotStarted("An observation-only Run cannot submit")
-        if not record.can_submit:
-            if record.state == RunState.CANCELLED and record.execution.backend_id is None:
-                self._preprocess = None
-                raise asyncio.CancelledError("Run was cancelled before submission")
-            raise RuntimeError(f"Run is already {record.state.value}")
-        from kkrunner.client.file_session import prepare_submission
+    def _operate(self, *, start, submit_only=False, validate_inputs=None, on_submitted=None):
+        """Own preparation, native execution and finalization on the calling thread."""
+        # Lifecycle entry and close() are serialized by the caller.
+        if start:
+            record = self._record
+            if self._spec is None or record.store is not None:
+                raise SubmissionNotStarted("An observation-only Run cannot submit")
+            if not record.can_submit:
+                if record.state == RunState.CANCELLED and record.execution.backend_id is None:
+                    self._preprocess = None
+                    raise asyncio.CancelledError("Run was cancelled before submission")
+                raise RuntimeError(f"Run is already {record.state.value}")
+            observe_native = True
+        else:
+            if self._settled:
+                raise RuntimeError("Run observation already completed; use a fresh handle")
+            # A rejected claim has not started an observation and must not consume
+            # this handle's resources. Only the owner may proceed.
+            record = self._claim_observation()
+            observe_native = record.is_active and record.native_observation_pending
+            try:
+                if observe_native and record.execution.backend_id is None:
+                    raise RuntimeError("Run has not been submitted")
+                if observe_native and not record.execution.available:
+                    raise ValueError("Unsupported backend or transport; only local history is available")
+            except BaseException:
+                self._release_observation()
+                raise
+            observe_native = observe_native or (record.file_state.is_finalizing
+                and self._output_observers.enabled and record.execution.target.available)
 
         handles = ()
+        request = error = None
+        complete = not start
         try:
-            if self.manager is None:
-                with self._lock:
-                    if self.state == RunState.CANCELLED:
-                        raise asyncio.CancelledError("Run was cancelled before submission")
-                    self._claim_observation()
-                    self._commit_record(RunRecord.update_files, file_state=RunFileState.PREPROCESSING)
-            else:
-                self._adopt_submission_namespace()
-            if self.state == RunState.CANCELLED:
-                raise asyncio.CancelledError("Run was cancelled before preprocessing")
-            if self._preprocess is not None:
-                self._preprocess()
-                self._preprocess = None
-            if self.state == RunState.CANCELLED:
-                raise asyncio.CancelledError("Run was cancelled during preprocessing")
-            # The active submission owns output handles from the first file use.
-            handles = tuple(
-                value for value in (self._spec.stdout, self._spec.stderr)
-                if value is not None and not isinstance(value, int)
-            )
-            record = self._record
-            if not record.execution.target.is_local and record.execution.directory.remote is None:
-                self._adopt_submission_namespace()
+            if start:
+                from kkrunner.client.file_session import prepare_submission
+
+                if self.manager is None:
+                    with self._lock:
+                        if self.state == RunState.CANCELLED:
+                            raise asyncio.CancelledError("Run was cancelled before submission")
+                        self._claim_observation()
+                        self._commit_record(RunRecord.update_files, file_state=RunFileState.PREPROCESSING)
+                else:
+                    self._adopt_submission_namespace()
+                if self.state == RunState.CANCELLED:
+                    raise asyncio.CancelledError("Run was cancelled before preprocessing")
+                if self._preprocess is not None:
+                    self._preprocess()
+                    self._preprocess = None
+                if self.state == RunState.CANCELLED:
+                    raise asyncio.CancelledError("Run was cancelled during preprocessing")
+                # The active submission owns output handles from the first file use.
+                handles = tuple(
+                    value for value in (self._spec.stdout, self._spec.stderr)
+                    if value is not None and not isinstance(value, int)
+                )
                 record = self._record
-            if record.state == RunState.CANCELLED:
-                raise asyncio.CancelledError("Run was cancelled before staging")
-            request, files = prepare_submission(
-                record, spec=self._spec, sync=record.durable,
-                digest_inputs=record.requires_file_digests or validate_inputs is not None,
-            )
-            self._commit_record(RunRecord.update_files, files=files)
+                if not record.execution.target.is_local and record.execution.directory.remote is None:
+                    self._adopt_submission_namespace()
+                    record = self._record
+                if record.state == RunState.CANCELLED:
+                    raise asyncio.CancelledError("Run was cancelled before staging")
+                request, files = prepare_submission(
+                    record, spec=self._spec, sync=record.durable,
+                    digest_inputs=record.requires_file_digests or validate_inputs is not None,
+                )
+                self._commit_record(RunRecord.update_files, files=files)
 
-            if not record.execution.target.is_local:
-                # Remote producers never borrow client output handles.
-                closing, handles = handles, ()
-                _close_distinct(closing)
-            if self.state == RunState.CANCELLED:
-                raise asyncio.CancelledError("Run was cancelled before submission")
-            if validate_inputs is not None:
-                validate_inputs(self._record.files)
+                if not record.execution.target.is_local:
+                    # Remote producers never borrow client output handles.
+                    closing, handles = handles, ()
+                    _close_distinct(closing)
+                if self.state == RunState.CANCELLED:
+                    raise asyncio.CancelledError("Run was cancelled before submission")
+                if validate_inputs is not None:
+                    validate_inputs(self._record.files)
 
+            if observe_native:
+                accepted, error = self._execute(request=request, submit_only=submit_only,
+                                                on_submitted=on_submitted)
+                complete = (not start or accepted) and not submit_only
         except BaseException as exc:
-            return self._finish(handles=handles, error=exc, complete=False)
-        return self._execute(request=request, handles=handles, submit_only=submit_only,
-                                    on_submitted=on_submitted)
+            error = exc
+        return self._finish(handles=handles, error=error, complete=complete)
 
     def _adopt_submission_namespace(self):
         """Resolve the namespace once and adopt it with the required reservation."""
@@ -421,30 +447,13 @@ class Run:
 
     def wait(self):
         """Observe or finish an existing execution without submitting it."""
-        if self._settled:
-            raise RuntimeError("Run observation already completed; use a fresh handle")
-        # A rejected claim has not started an observation and must not consume
-        # this handle's resources. Only the owner may proceed.
-        record = self._claim_observation()
-        observe_native = record.is_active and record.native_observation_pending
-        try:
-            if observe_native and record.execution.backend_id is None:
-                raise RuntimeError("Run has not been submitted")
-            if observe_native and not record.execution.available:
-                raise ValueError("Unsupported backend or transport; only local history is available")
-        except BaseException:
-            self._release_observation()
-            raise
-        if observe_native or (record.file_state.is_finalizing and self._output_observers.enabled
-                              and record.execution.target.available):
-            return self._execute()
-        return self._finish()
+        return self._operate(start=False)
 
     def run(self, *, validate_inputs=None, on_submitted=None):
         """Execute and wait in the calling thread."""
         if self._spec is None or self.backend_id is not None:
             return self.wait()
-        return self._submit_impl(validate_inputs, on_submitted=on_submitted)
+        return self._operate(start=True, validate_inputs=validate_inputs, on_submitted=on_submitted)
 
     def refresh(self):
         """Observe native facts and settle confirmed local files without invoking the processor."""
@@ -669,8 +678,8 @@ class Run:
                     _logger.warning("Backend observation cleanup failed: %s", error)
         return facts, interrupted or close_interrupt
 
-    def _execute(self, *, request=None, handles=(), on_submitted=None, submit_only=False):
-        """Coordinate launch, observation and finalization on the caller."""
+    def _execute(self, *, request=None, on_submitted=None, submit_only=False):
+        """Perform native operations and return (accepted, error) to their owner."""
         starting = request is not None
         accepted = None
         error = self._exception = None
@@ -709,7 +718,7 @@ class Run:
                 raise interrupted
         except BaseException as exc:
             error = exc
-        return self._finish(handles=handles, error=error, complete=(not starting or accepted is not None) and not submit_only)
+        return accepted is not None, error
 
     def _apply_observation(self, status, before, *, collect=False):
         """An independent observation may settle files only when no owner is active."""
