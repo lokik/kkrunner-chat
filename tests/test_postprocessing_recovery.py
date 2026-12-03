@@ -30,6 +30,7 @@ from kkrunner.runs.manager import RunManager
     ("input", "retry", "before"), ("input", "attached", "during"), ("input", "retry", "during"),
     ("file", "live", "during"), ("file", "retry", "before"),
     ("directory", "retry", "before"), ("directory", "retry", "during"),
+    ("file", "attached", "native"), ("file", "retry", "native"),
 ])
 def test_processing_respects_captured_input_and_output_identity(tmp_path, role, route, when):
     from kkrunner.files import FileState
@@ -39,7 +40,9 @@ def test_processing_respects_captured_input_and_output_identity(tmp_path, role, 
     source, output = tmp_path / "original.inp", tmp_path / "result.out"
     input_change = role == "input"
     path = source if input_change else output
-    seen = []
+    seen, delivered = [], []
+    native = when == "native"
+    late_state = RunState.FAILED if route == "retry" else RunState.CANCELLED
 
     def change():
         if role == "directory":
@@ -53,6 +56,12 @@ def test_processing_respects_captured_input_and_output_identity(tmp_path, role, 
 
     def parse(outcome):
         seen.append(outcome)
+        if native:
+            claimed = manager.store.get(run_id)
+            assert claimed.file_state == RunFileState.POSTPROCESSING
+            assert (outcome.state, outcome.return_code) == (RunState.FINISHED, None)
+            claimed.update_native(ExecutionStatus(late_state, return_code=7, message="late native diagnostic"))
+            return outcome
         if input_change:
             assert outcome.input_file == (str(source) if when == "during" else None)
             assert outcome.output_file == str(output)
@@ -80,30 +89,41 @@ def test_processing_respects_captured_input_and_output_identity(tmp_path, role, 
                  input_members=(FileEntry(source, version=FileVersion.capture(source)),)) if input_change else {})))
         assert files.outputs.state is FileState.CURRENT
         record = manager.store.save(RunRecord.new(directory=tmp_path, files=files, processing_required=True))
-        record = save_snapshot(record, state=RunState.FINISHED, return_code=0, file_state=RunFileState.READY,
+        record = save_snapshot(record, state=RunState.FINISHED, return_code=None if native else 0, file_state=RunFileState.READY,
                                **(dict(execution=record.execution.submitted("existing-backend")) if input_change else {}))
         run_id = record.id
         if route == "retry":
             if input_change:
                 record = record.update_files(file_state=RunFileState.FAILED,
                     file_failure_phase=FailurePhase.POSTPROCESSING, file_message="earlier failure")
-            attempt = lambda: manager.retry_postprocessing(record.id, parse)[1]
+            def attempt():
+                completed, result = manager.retry_postprocessing(record.id, parse)
+                assert completed == manager.store.get(run_id)
+                return result
         else:
-            attempt = Run(manager=manager, record=record, process_result=parse).wait
+            run = Run(manager=manager, record=record, process_result=parse, callback=lambda *args: delivered.append(args))
+            attempt = run.wait
 
     if when == "before":
         change()
-    successful = input_change and when == "before"
-    if successful:
+    successful = native or input_change and when == "before"
+    if native:
+        result = attempt()
+        assert seen == [result] and (result.state, result.return_code) == (RunState.FINISHED, None)
+        if route == "attached":
+            assert delivered == [(manager.store.get(run_id), result)] and delivered[0][1] is result and run.exception is None
+    elif successful:
         assert attempt() == b"captured result"
     else:
         with pytest.raises(RuntimeError if when == "during" else ValueError,
             match=("Original input changed during postprocessing" if input_change else
                    "changed during postprocessing" if when == "during" else "unchanged captured files")):
             attempt()
-    assert len(seen) == int(input_change or when == "during")
+    assert len(seen) == int(input_change or when in ("during", "native"))
     saved = manager.store.get(run_id)
-    assert saved.state == RunState.FINISHED and saved.return_code == 0
+    assert (saved.state, saved.return_code) == ((late_state, 7) if native else (RunState.FINISHED, 0))
+    if native:
+        assert saved.message == "late native diagnostic"
     assert saved.file_state == (RunFileState.POSTPROCESSED if successful else RunFileState.FAILED)
     assert saved.files.outputs.captured_at is not None
     if not successful:
