@@ -104,7 +104,7 @@ def test_repository_validates_parent_and_persists_declared_schema(tmp_path, monk
     for project, parent_id, diagnostic in ((saved, grandchild.id, "cycle"), (overwritten, CHILD, "missing parent")):
         with pytest.raises(ProjectRepositoryError, match=diagnostic):
             repository.save(project.modify(parent_id=parent_id))
-    with pytest.raises(ProjectDeleteError, match=saved.name):
+    with pytest.raises(ProjectDeleteError, match="Root"):
         repository.delete(saved.id, expected_generation=saved.generation)
     _write_project(repository.directory, ROOT_A, parent_id=ROOT_B)
     with pytest.raises(ProjectRepositoryError, match="missing parent"):

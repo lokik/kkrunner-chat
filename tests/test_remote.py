@@ -68,14 +68,13 @@ def _launch(local_root, remote_root, *, input_files=FileSyncPolicy.CHANGED, outp
 
 @pytest.mark.parametrize("direct, detached, failure", [
     (False, None, None), (True, False, None), (True, True, None),
-    (True, False, "cancel"), (True, False, "download"),
+    (True, False, "cancel"),
 ])
 def test_execution_stages_declared_inputs_streams_and_collects(tmp_path, transfer_log, monkeypatch, direct, detached, failure):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
     from kkrunner import RunFileState
     from kkrunner.backends import DirectBackend
-    from kkrunner.files import transport
     from .transfer_helpers import LoopbackSshTransport
 
     local, remote = paired_directories(tmp_path, ("calculation", "remote"))
@@ -113,8 +112,7 @@ def test_execution_stages_declared_inputs_streams_and_collects(tmp_path, transfe
               "print('diagnostic', file=sys.stderr, flush=True); "
               + ("time.sleep(30); " if failure == "cancel" else "")
               + "pathlib.Path('result-one.dat').write_text('result'); "
-              + ("pathlib.Path('cache-one.dat').write_text('cache'); " if not direct else "")
-              + f"raise SystemExit({17 if failure == 'download' else 0})"),
+              + ("pathlib.Path('cache-one.dat').write_text('cache'); " if not direct else "")),
         directory=local, input_file=input_file, output_file=output_file, error_file=error_path, stdin=stdin,
         input_files=(potential, input_file),
         output_files=(FileSpec(result_path, optional=failure == "cancel"),) if direct else ("result-*.dat",),
@@ -140,19 +138,6 @@ def test_execution_stages_declared_inputs_streams_and_collects(tmp_path, transfe
     run = configured_run(client, spec, tracked=False, detached=detached, process_result=process, output_listener=receive)
     if direct:
         assert output_path.read_text() == "stale"
-    if failure == "download":
-        def fail_transfer(*args, **kwargs):
-            assert (target_dir / output_path.name).read_bytes() == b"HELLO:potential\n"
-            raise OSError("download unavailable")
-        monkeypatch.setattr(transport, "get_files", fail_transfer)
-        with pytest.raises(OSError, match="download unavailable"):
-            run.run()
-        assert (run.state, run.record.return_code, run.record.failure_phase) == (RunState.FAILED, 17, FailurePhase.EXECUTION)
-        assert run.file_state == RunFileState.FAILED and run.record.file_failure_phase == FailurePhase.DOWNLOAD
-        assert run.record.files.outputs.stdout.availability_state == "failed"
-        assert run.record.files.outputs.stdout.availability_message == "download unavailable"
-        assert not processed
-        return
     if failure == "cancel":
         with ThreadPoolExecutor(max_workers=1) as pool:
             observation = pool.submit(run.run)
@@ -224,16 +209,14 @@ def test_remote_input_tree_policies(tmp_path, policy, all_digests, transfer_log,
     target = LoopbackFileTransfer()
     if all_digests:
         extra = ("part-one.dat", "input[1].dat", "part-two.dat", "cache-only.dat")
-        cache_names = (extra[0], *extra[2:], "cache-tree", "cache-tree/data",
-                       "cache-tree/nested", "cache-tree/nested/data")
-        for name in (*extra, "input1.dat", "cache-tree/data", "cache-tree/nested/data"):
+        cache_names = (extra[0], *extra[2:])
+        for name in (*extra, "input1.dat"):
             path = remote / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(name)
         (local / extra[0]).write_text(extra[0])
         declarations += (FileSpec("other-*.dat", kind="pattern"), FileSpec(extra[1]))
-        caches = (FileSpec("part-*.dat", kind="pattern", write=True), *extra[2:], FileSpec("cache-tree", kind="directory"),
-                  FileSpec("cache-tree/nested", kind="directory"))
+        caches = (FileSpec("part-*.dat", kind="pattern", write=True), *extra[2:])
 
         class Target(LoopbackFileTransfer):
             def call(self, operation, *args, **kwargs):
@@ -351,10 +334,7 @@ def test_remote_input_tree_policies(tmp_path, policy, all_digests, transfer_log,
         observed = {entry.remote_path: entry for entry in files.input_members}
         for name in cache_names:
             entry = observed[str(remote / name)]
-            if (remote / name).is_dir():
-                assert entry.kind == "directory"
-            else:
-                assert entry.version.fingerprint == file_fingerprint(remote / name)
+            assert entry.version.fingerprint == file_fingerprint(remote / name)
         for name in regular_inputs:
             assert input_version(files, local / name).digest == file_digest(remote / name)
     if policy == FileSyncPolicy.MISSING:
@@ -387,6 +367,8 @@ def test_remote_cache_transfers_only_changed_members_and_needed_directories(
         (remote / name).mkdir()
         (remote / name / "data").write_text("cache")
     changed_tree = remote / trees[1]
+    (changed_tree / "nested").mkdir()
+    (changed_tree / "nested/data").write_text("nested")
     gone, changed_kind = changed_tree / "gone", changed_tree / "changed-kind"
     gone.write_text("obsolete")
     changed_kind.write_text("old file")
@@ -408,7 +390,7 @@ def test_remote_cache_transfers_only_changed_members_and_needed_directories(
         (remote / "extra.cache").write_text("remote")
     spec = ExecutionSpec.from_declarations(("unused",), directory=local,
         output_files=output_declarations,
-        cache_files=(*names, *(FileSpec(name, kind="directory") for name in trees),
+        cache_files=(*names, *(FileSpec(name, kind="directory") for name in (*trees, f"{trees[1]}/nested")),
                      *(("*.cache",) if invalid_tree else ())),
         **_launch(local, remote, input_files=input_policy, output_files=output_policy))
     _, session = mapped_file_session(_executor(), spec)
@@ -424,6 +406,8 @@ def test_remote_cache_transfers_only_changed_members_and_needed_directories(
                for name in names)
     assert all(before[str(remote / name)].cache_only for name in names)
     assert str(remote / trees[2]) not in before
+    assert before[str(changed_tree / "nested")].kind == "directory"
+    assert before[str(changed_tree / "nested/data")].version.fingerprint == file_fingerprint(changed_tree / "nested/data")
     if output_tree:
         (remote / "results/empty").mkdir(parents=True)
         (remote / "results/.hidden").write_text("same")

@@ -396,20 +396,38 @@ def test_archive_members_mixed_root_path_types():
                             source, target)
 
 
-@pytest.mark.parametrize("names, failure", [
-    (("first", "second"), "remote"), (("first", "second"), "interrupt"), (("first",), "remote_cleanup"), (("first",), "cleanup"),
-    (("first",), "rewrite"), (("first",), "collision"),
-    (("first",), "dangling_link"),
-    (("first", "second", "third"), "archive"), (("first", "second", "third"), "publication"),
+@pytest.mark.parametrize("failure, compression, best_effort", [
+    *((failure, None, False) for failure in ("remote", "interrupt", "remote_cleanup", "cleanup", "rewrite",
+      "collision", "dangling_link", "archive", "publication", "digest")),
+    ("digest", "gz", True), ("mkdir", "in_process", False), ("mkdir", "in_process", True),
+    ("write", "gz", True), ("metadata", "in_process", False), ("metadata", "in_process", True),
 ])
-def test_download_publication_requires_successful_verified_transfer(tmp_path, monkeypatch, names, failure):
+def test_download_publication_requires_successful_verified_transfer(tmp_path, monkeypatch, failure, compression, best_effort):
     source, destination = paired_directories(tmp_path, ("source", "destination"))
+    batch = failure in ("digest", "mkdir", "write", "metadata")
+    staging_failure = batch and failure != "digest"
     overwrite = failure in ("remote", "interrupt", "rewrite", "archive", "publication")
+    cleanup_fails = failure in ("remote_cleanup", "cleanup")
+    names = ("first", "second", "third") if failure in ("archive", "publication") else (
+        ("first", "second") if batch or failure in ("remote", "interrupt") else ("first",))
+    expected = hashlib.sha256(b"payload").hexdigest()
     for name in names:
-        (source / name).write_bytes(b"new")
+        (source / name).write_bytes(b"payload")
         if overwrite:
             (destination / name).write_bytes(b"old")
-    cleanup_fails = failure in ("remote_cleanup", "cleanup")
+    valid, verified = destination / "nested/good", destination / ("blocked/verified" if staging_failure else "verified")
+    members = [(name, name, expected) for name in names]
+    if batch:
+        (destination / "collision").write_bytes(b"keep")
+        if staging_failure:
+            (source / "first").write_bytes(b"x" * (2 * 1024 * 1024))
+        members = [("first", verified, "0" * 64 if failure == "digest" else True), ("second", valid, False)]
+        if best_effort:
+            members.reverse()
+            (source / "copy").write_bytes(b"payload")
+            (source / "collision").write_bytes(b"payload")
+            members.extend((("copy", "copy", expected), ("missing", "missing", False),
+                            ("collision", "collision", expected)))
     if cleanup_fails:
         unlink = Path.unlink
 
@@ -421,7 +439,7 @@ def test_download_publication_requires_successful_verified_transfer(tmp_path, mo
         monkeypatch.setattr(Path, "unlink", refuse_temporary_cleanup)
     if failure == "archive":
         (source / "second").unlink()
-    if failure == "publication":
+    elif failure == "publication":
         replace = os.replace
 
         def fail_second(staged, final):
@@ -430,8 +448,28 @@ def test_download_publication_requires_successful_verified_transfer(tmp_path, mo
             return replace(staged, final)
 
         monkeypatch.setattr(os, "replace", fail_second)
-    expected = hashlib.sha256(b"new").hexdigest()
-    digests = dict.fromkeys(names, expected)
+    elif failure == "mkdir":
+        verified.parent.write_text("not a directory")
+    elif failure == "write":
+        from contextlib import contextmanager
+        from unittest.mock import Mock
+        open_file = Path.open
+
+        @contextmanager
+        def fail_write(path, mode="r", *args, **kwargs):
+            with open_file(path, mode, *args, **kwargs) as output:
+                yield Mock(write=Mock(side_effect=OSError("cannot write staged file"))) if mode == "xb" and path.name.startswith(".verified.") else output
+
+        monkeypatch.setattr(Path, "open", fail_write)
+    elif failure == "metadata":
+        chmod = os.chmod
+
+        def fail_chmod(path, mode):
+            if Path(path).name.startswith(".verified."):
+                raise PermissionError("cannot set staged mode")
+            return chmod(path, mode)
+
+        monkeypatch.setattr(os, "chmod", fail_chmod)
 
     class Target(_LoopbackSshTransport):
         def _stream_command(self, operation, **kwargs):
@@ -453,39 +491,62 @@ def test_download_publication_requires_successful_verified_transfer(tmp_path, mo
                 (destination / "first").symlink_to(destination / "missing")
             return result
 
-    message = {"remote": "exit status 7",
-               "rewrite": "Staged file identity changed before publication", "collision": "", "dangling_link": "",
-               "archive": "", "publication": "second publication failed"}
-    published = {}
+    message = {"remote": "exit status 7", "remote_cleanup": "exit status 7", "digest": "expected digest",
+               "rewrite": "Staged file identity changed before publication", "publication": "second publication failed",
+               "interrupt": "download interrupted"}
+    results = {}
+    target = LoopbackFileTransfer() if compression == "in_process" else Target(compression=compression)
+
     def transfer():
-        return file_transport.get_files(Target(compression=None), [(name, name, digests[name]) for name in names],
-            source, destination, overwrite=overwrite, results=published)
-    if failure == "cleanup":
-        assert transfer() is published
-    elif failure == "interrupt":
-        with pytest.raises(KeyboardInterrupt, match="download interrupted"):
-            transfer()
+        return file_transport.get_files(target, members, source, destination, overwrite=overwrite,
+                                        results=results, best_effort=best_effort)
+
+    if best_effort or failure == "cleanup":
+        assert transfer() is results
     else:
-        with pytest.raises(FileExistsError if failure in ("collision", "dangling_link") else OSError,
-                           match=message["remote" if failure == "remote_cleanup" else failure]):
+        with pytest.raises(KeyboardInterrupt if failure == "interrupt" else
+                           FileExistsError if failure in ("collision", "dangling_link") else OSError,
+                           match=message.get(failure)):
             transfer()
-    committed = ("third",) if failure == "publication" else ("first",) if failure == "cleanup" else ()
-    assert set(published) == {str(destination / name) for name in committed}
-    assert all(version.is_current(path) for path, version in published.items())
-    stages = list(destination.glob(".*.tmp"))
+    if batch:
+        committed = [] if staging_failure and not best_effort else [valid]
+        if best_effort:
+            copied, missing, collision = (destination / name for name in ("copy", "missing", "collision"))
+            assert list(results) == list(map(str, (valid, verified, copied, missing, collision)))
+            assert isinstance(results[str(verified)], str)
+            if failure == "digest":
+                assert "expected digest" in results[str(verified)]
+            assert results[str(copied)].digest == expected and copied.read_bytes() == b"payload"
+            assert "not retrieved" in results[str(missing)] and isinstance(results[str(collision)], str)
+            committed.append(copied)
+        else:
+            assert list(results) == list(map(str, committed))
+        if committed:
+            assert results[str(valid)].digest is None and valid.read_bytes() == b"payload"
+        else:
+            assert not valid.exists()
+        assert not verified.exists() and not (destination / "missing").exists()
+        assert (destination / "collision").read_bytes() == b"keep"
+    else:
+        committed = [destination / name for name in (("third",) if failure == "publication" else ("first",) if failure == "cleanup" else ())]
+        assert set(results) == set(map(str, committed))
+        if failure == "dangling_link":
+            assert (destination / "first").is_symlink() and not (destination / "missing").exists()
+            assert list(destination.iterdir()) == [destination / "first"]
+            (destination / "first").unlink()
+    assert all(results[str(path)].is_current(path) for path in committed)
+    stages = list(destination.rglob(".*.tmp"))
     assert len(stages) == int(cleanup_fails)
     if failure == "cleanup":
         assert stages[0].samefile(destination / "first")
     for stage in stages:
         unlink(stage)
-    if failure == "dangling_link":
-        assert (destination / "first").is_symlink() and not (destination / "missing").exists()
-        assert list(destination.iterdir()) == [destination / "first"]
-        (destination / "first").unlink()
-    assert {path.name: path.read_bytes() for path in destination.iterdir()} == (
-        {name: b"new" if name in committed else b"old" for name in names} if overwrite else
-        {"first": b"another producer"} if failure == "collision" else {"first": b"new"} if committed else {}
-    )
+    if not batch:
+        assert {path.name: path.read_bytes() for path in destination.iterdir()} == (
+            {name: b"payload" if destination / name in committed else b"old" for name in names} if overwrite else
+            {"first": b"another producer"} if failure == "collision" else {"first": b"payload"} if committed else {}
+        )
+
 
 
 def test_stream_rpc_is_not_an_archive_protocol():
@@ -514,75 +575,3 @@ def test_stream_rpc_is_not_an_archive_protocol():
                                     stream_from=produce) == prefix + "arbitrary data"
     assert target.call_stream(Operation.standalone(write_stream), prefix,
                                     stream_to=consume) == prefix.encode("utf-8")
-
-@pytest.mark.parametrize("failure, compression, best_effort", [
-    ("digest", None, False), ("digest", "gz", True),
-    ("mkdir", "in_process", False), ("mkdir", "in_process", True),
-    ("write", "gz", True), ("metadata", "in_process", False), ("metadata", "in_process", True),
-])
-def test_get_files_batches_independent_failures_and_required_digests(tmp_path, monkeypatch, failure, compression, best_effort):
-    source, destination = paired_directories(tmp_path, ("source", "destination"))
-    staging_failure = failure in ("mkdir", "write", "metadata")
-    for name in ("valid", "verified", "collision"):
-        (source / name).write_bytes(b"payload")
-    (destination / "collision").write_bytes(b"keep")
-    valid, verified = destination / "nested/good", destination / ("blocked/verified" if staging_failure else "verified")
-    if staging_failure:
-        (source / "verified").write_bytes(b"x" * (2 * 1024 * 1024))
-    if failure == "mkdir":
-        verified.parent.write_text("not a directory")
-    elif failure == "write":
-        from contextlib import contextmanager
-        from unittest.mock import Mock
-        open_file = Path.open
-
-        @contextmanager
-        def fail_write(path, mode="r", *args, **kwargs):
-            with open_file(path, mode, *args, **kwargs) as output:
-                yield Mock(write=Mock(side_effect=OSError("cannot write staged file"))) if mode == "xb" and path.name.startswith(".verified.") else output
-
-        monkeypatch.setattr(Path, "open", fail_write)
-    elif failure == "metadata":
-        chmod = os.chmod
-
-        def fail_chmod(path, mode):
-            if Path(path).name.startswith(".verified."):
-                raise PermissionError("cannot set staged mode")
-            return chmod(path, mode)
-
-        monkeypatch.setattr(os, "chmod", fail_chmod)
-
-    expected = hashlib.sha256(b"payload").hexdigest()
-    target = LoopbackFileTransfer() if compression == "in_process" else _LoopbackSshTransport(compression=compression)
-    results = {}
-    members = [("verified", verified, "0" * 64 if failure == "digest" else True),
-               ("valid", valid, False)]
-    if best_effort:
-        members.reverse()
-        (source / "verified-copy").write_bytes(b"payload")
-        members.extend((("verified-copy", "verified-copy", expected), ("missing", "missing", False),
-                        ("collision", "collision", expected)))
-    if not best_effort:
-        with pytest.raises(OSError, match="expected digest" if failure == "digest" else None):
-            file_transport.get_files(target, members, source, destination, overwrite=False, results=results)
-        assert list(results) == ([] if staging_failure else [str(valid)])
-    else:
-        assert file_transport.get_files(target, members, source, destination, overwrite=False,
-            results=results, best_effort=best_effort) is results
-    if str(valid) in results:
-        assert results[str(valid)].digest is None and results[str(valid)].is_current(valid)
-        assert valid.read_bytes() == b"payload"
-    else:
-        assert staging_failure and not best_effort and not valid.exists()
-    assert not verified.exists()
-    if best_effort:
-        copied, missing, collision = (destination / name for name in ("verified-copy", "missing", "collision"))
-        assert list(results) == list(map(str, (valid, verified, copied, missing, collision)))
-        assert isinstance(results[str(verified)], str)
-        if failure == "digest":
-            assert "expected digest" in results[str(verified)]
-        assert results[str(copied)].digest == expected and copied.read_bytes() == b"payload"
-        assert "not retrieved" in results[str(missing)] and isinstance(results[str(collision)], str)
-    assert not (destination / "missing").exists()
-    assert (destination / "collision").read_bytes() == b"keep"
-    assert not list(destination.rglob(".*.tmp"))
