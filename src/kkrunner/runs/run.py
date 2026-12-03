@@ -224,51 +224,67 @@ class Run:
             "stderr_offset": 0 if starting or stderr is not None else None,
         }
 
-    def _finish(self, *, handles=(), error=None):
-        """Finalize files and settle the result after native observation."""
-        result = pending = None
+    def _finish(self, *, handles=(), error=None, complete=True):
+        """Close acquired resources once; only an observer consumes the result."""
+        result = pending = file_error = None
         acknowledge = False
+        record = self._record
+        if not complete:
+            self._spec = self._preprocess = None
         try:
-            file_error = None
             try:
                 _close_distinct(handles)
-            except Exception as exc:
-                file_error = exc
-            record = self._record
-            if record.collection_phase():
-                collecting = record.file_state.is_finalizing
-                record, file_error = finish_files(
-                    record, commit=self._commit_record, close_error=file_error,
-                )
-                # Only a successfully published collection permits receipt cleanup.
-                acknowledge = collecting
-            if file_error is None and record.file_state == RunFileState.READY and self._process_result is not None:
-                record, result = complete_processing(
-                    self._commit_record(RunRecord.update_files, file_state=RunFileState.POSTPROCESSING),
-                    self._process_result, publish=partial(self._commit_record, RunRecord.update_files),
-                )
-            elif record.file_state == RunFileState.DONE or (
-                record.is_active and not record.state.is_terminal and error is None
-            ):
-                result = captured_outcome(record)
-            elif record.state.is_terminal or record.file_state == RunFileState.POSTPROCESSED:
-                pending = {
-                    RunFileState.POSTPROCESSED: "Another observer processed this Run",
-                    RunFileState.NEW: "Backend output is still being published",
-                    RunFileState.WAITING: "Backend output is still being published",
-                    RunFileState.PREPROCESSING: "Interrupted preprocessing requires refresh()",
-                    RunFileState.FINALIZING: "File collection requires an available target",
-                    RunFileState.POSTPROCESSING: "Interrupted processing requires explicit retry",
-                    RunFileState.READY: "Postprocessing requires a client callback",
-                }.get(record.file_state)
-            # Collection failure supersedes observation failure; stream closure alone does not.
-            if file_error is not None and (acknowledge or error is None):
-                error = file_error
-            if error is None and record.file_state == RunFileState.FAILED:
-                error = RuntimeError(record.file_message or "Run file processing failed")
+            except BaseException as exc:
+                if complete:
+                    if not isinstance(exc, Exception):
+                        raise
+                    file_error = exc
+                elif error is None:
+                    error = exc
+                else:
+                    _logger.warning("File cleanup after failed submission also failed: %s", exc)
+            if complete:
+                record = self._record
+                if record.collection_phase():
+                    collecting = record.file_state.is_finalizing
+                    record, file_error = finish_files(
+                        record, commit=self._commit_record, close_error=file_error,
+                    )
+                    # Only a successfully published collection permits receipt cleanup.
+                    acknowledge = collecting
+                if file_error is None and record.file_state == RunFileState.READY and self._process_result is not None:
+                    record, result = complete_processing(
+                        self._commit_record(RunRecord.update_files, file_state=RunFileState.POSTPROCESSING),
+                        self._process_result, publish=partial(self._commit_record, RunRecord.update_files),
+                    )
+                elif record.file_state == RunFileState.DONE or (
+                    record.is_active and not record.state.is_terminal and error is None
+                ):
+                    result = captured_outcome(record)
+                elif record.state.is_terminal or record.file_state == RunFileState.POSTPROCESSED:
+                    pending = {
+                        RunFileState.POSTPROCESSED: "Another observer processed this Run",
+                        RunFileState.NEW: "Backend output is still being published",
+                        RunFileState.WAITING: "Backend output is still being published",
+                        RunFileState.PREPROCESSING: "Interrupted preprocessing requires refresh()",
+                        RunFileState.FINALIZING: "File collection requires an available target",
+                        RunFileState.POSTPROCESSING: "Interrupted processing requires explicit retry",
+                        RunFileState.READY: "Postprocessing requires a client callback",
+                    }.get(record.file_state)
+                # Collection failure supersedes observation failure; stream closure alone does not.
+                if file_error is not None and (acknowledge or error is None):
+                    error = file_error
+                if error is None and record.file_state == RunFileState.FAILED:
+                    error = RuntimeError(record.file_message or "Run file processing failed")
+            elif error is not None:
+                absent = (isinstance(error, SubmissionNotStarted) or record.state == RunState.NEW
+                          or (record.state == RunState.CANCELLED and record.execution.backend_id is None))
+                if absent and record.is_active:
+                    self._commit_record(RunRecord.settle_collection, skip=True, collection_error=error)
+                if absent and record.state == RunState.CANCELLED:
+                    raise asyncio.CancelledError("Run was cancelled before submission") from error
         except BaseException as exc:
-            record = self._record
-            error = exc
+            record, error = self._record, exc
         finally:
             try:
                 self._release_observation()
@@ -278,14 +294,17 @@ class Run:
             except BaseException as exc:
                 if error is None:
                     error = exc
-            self.result = result
-            self._exception = ProcessingPending(pending) if error is None and pending is not None else error
-            self._settled = True
-            try:
-                if self.callback is not None:
-                    self.callback(record, result)
-            except Exception:
-                _logger.exception("Completion observer failed")
+        self._exception = ProcessingPending(pending) if error is None and pending is not None else error
+        if not complete:
+            if error is not None:
+                raise error
+            return
+        self.result, self._settled = result, True
+        try:
+            if self.callback is not None:
+                self.callback(record, result)
+        except Exception:
+            _logger.exception("Completion observer failed")
 
     def submit(self, *, validate_inputs=None, on_submitted=None):
         """Launch independently; do not start an observer."""
@@ -354,7 +373,7 @@ class Run:
                 validate_inputs(self._record.files)
 
         except BaseException as exc:
-            self._finish_submission(handles=handles, error=exc)
+            self._finish(handles=handles, error=exc, complete=False)
         self._execute_native(request=request, handles=handles, submit_only=submit_only,
                              on_submitted=on_submitted)
 
@@ -401,36 +420,6 @@ class Run:
                     self._record = reserved
                     if cancelled:
                         self._record_native(ExecutionStatus(RunState.CANCELLED))
-
-    def _finish_submission(self, *, handles=(), error=None):
-        """Release submission resources without consuming an observation."""
-        record = self._record
-        self._spec = self._preprocess = None
-        try:
-            try:
-                _close_distinct(handles)
-            except BaseException as exc:
-                if error is not None:
-                    _logger.warning("File cleanup after failed submission also failed: %s", exc)
-                error = error or exc
-            if error is not None:
-                absent = (isinstance(error, SubmissionNotStarted) or record.state == RunState.NEW
-                          or (record.state == RunState.CANCELLED and record.execution.backend_id is None))
-                self._exception = (asyncio.CancelledError("Run was cancelled before submission")
-                                   if absent and record.state == RunState.CANCELLED else error)
-                if absent and record.is_active:
-                    self._commit_record(RunRecord.settle_collection, skip=True, collection_error=error)
-        finally:
-            try:
-                self._release_observation()
-            except BaseException as exc:
-                if error is None:
-                    self._exception = exc
-                raise
-        if error is not None:
-            if self._exception is not error:
-                raise self._exception from error
-            raise error
 
     def _claim_observation(self):
         with self._lock:
@@ -782,8 +771,7 @@ class Run:
         except BaseException as exc:
             error = exc
         finally:
-            finish = self._finish if accepted and not submit_only else self._finish_submission
-            finish(handles=handles, error=error)
+            self._finish(handles=handles, error=error, complete=accepted and not submit_only)
 
     def _publish_observation(self, status, before, *, collect=False):
         """Publish facts; only an idle handle may settle files here."""
