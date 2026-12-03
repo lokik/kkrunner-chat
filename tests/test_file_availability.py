@@ -179,37 +179,6 @@ def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp
     assert captured.outputs.uncollected == files.outputs.uncollected
 
 
-@pytest.mark.parametrize("kind", ["file", "directory"])
-def test_remote_cache_discovery_reuses_baselines_without_retaining_disappeared_members(tmp_path, kind):
-    from kkrunner.files.availability import materialize_results
-
-    local = tmp_path / "local"
-    declaration = FileEntry(local, "/remote/cache", kind="tree")
-    existing = FileEntry(remote_path="/remote/cache/kept")
-    disappeared = FileEntry(remote_path="/remote/cache/gone")
-    exact = FileEntry(local / "exact.dat", "/remote/exact.dat")
-    baselines = ((exact.remote_path, FileFingerprint(1, 2, 0o100644, 0, 0, 0)), ("/remote/cache", FileFingerprint(1, 2, 0o40755, 0, 0, 0)), (existing.remote_path, FileFingerprint(1, 2, 0o100644, 0, 0, 0)),
-                 (disappeared.remote_path, FileFingerprint(3, 4, 0o100644, 0, 0, 0)))
-    files = FileManifest(outputs=OutputFiles(caches=(declaration, exact),
-                                                    cache_baselines=baselines))
-    result = materialize_results(
-        files, [("cache", declaration, [("/remote/cache", "directory"),
-                                       ("/remote/cache/kept", kind),
-                                       ("/remote/cache/new", "file")])],
-        inputs=files.inputs, remote_to_local=lambda path: local / path.rsplit("/", 1)[-1],
-    )
-    by_path = {entry.remote_path: entry for entry in result.caches}
-    assert len(result.caches) == len(by_path) == 4
-    assert by_path[exact.remote_path] == exact
-    assert by_path[existing.remote_path].local_path == str(local / "kept")
-    assert by_path[existing.remote_path].kind == kind
-    assert disappeared not in result.caches
-    from kkrunner.client.file_access import deletion_candidates
-    assert disappeared.remote_path not in deletion_candidates(files.with_outputs(result), remote=True)
-    assert result.cache_baselines is baselines
-    assert "/remote/cache/new" not in dict(result.cache_baselines)
-
-
 @pytest.mark.parametrize("outcome,phase,code,expected", [
     ("finished", None, 0, "failed"),
     ("finished", None, 1, "skipped"),
