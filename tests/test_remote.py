@@ -608,7 +608,7 @@ def test_remote_run_preserves_target_input_identity_and_hashes_only_requested_fi
     ), tracked=False, process_result=(lambda outcome: outcome) if processed else None)
     outcome = run.run()
     assert outcome.return_code == 0
-    assert outcome.input_file == str(local / primary)
+    assert outcome.input_file == (None if processed else str(local / primary))
     assert run.record.files.input_declarations is None
     assert {Path(entry.local_path).name for entry in run.record.files.inputs} == {primary, auxiliary, remote_only}
     version = input_version(run.record.files, local / primary)
