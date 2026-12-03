@@ -480,14 +480,8 @@ class Run:
 
     def refresh(self):
         """Observe native facts and settle confirmed local files without invoking the processor."""
-        with self._lock:
-            record = self._record
-            historical = record.store is not None and self._release_files is None
-            query = not historical and record.native_query == "status"
-            if not historical and not query and record.store is not None:
-                record = self._record = resolve_record(record, record.store)
-                query = record.native_query == "status"
-        if historical:
+        record = self._record
+        if record.store is not None:
             refreshed, = run_observation.refresh_records((record,))
             # A local observation may have committed newer facts during the query.
             with self._lock:
@@ -495,7 +489,7 @@ class Run:
                                 resolve_record(record, record.store))
         else:
             observed = None
-            if query:
+            if record.native_query == "status":
                 (_, observed), = backend_execution.status_executions(record.execution)
             self._publish_observation(observed, record, collect=True)
         return self.state
@@ -789,22 +783,17 @@ class Run:
         """Cancel synchronously, sharing the result of a concurrent request."""
         require_sync_caller()
         with self._control_lock:
-            future = self._cancel_future
-            if future is not None:
-                owner = False
-            else:
+            pending = self._cancel_future
+            if pending is None:
                 record = self._record
                 if record.state.is_terminal:
                     return None
                 if self._native_scope == "closing":
                     raise RuntimeError("Observation ended before cancellation was dispatched")
                 local = self._native_scope is None and record.state == RunState.NEW
-                future = Future()
-                future.set_running_or_notify_cancel()
-                self._cancel_future = future
-                owner = True
-        if not owner:
-            return future.result()
+                self._cancel_future = future = Future()
+        if pending is not None:
+            return pending.result()
 
         status = interrupted = failure = None
         try:
