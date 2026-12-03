@@ -16,7 +16,6 @@ from tests._helpers import execution_configuration, configured_run
 
 from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
-from kkrunner.files.availability import output_exclusion
 import asyncio
 import io
 import json
@@ -131,6 +130,9 @@ def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
     with (tmp_path / "input").open("w+") as handle:
         files = FileManifest.from_declarations(directory=tmp_path, input_file=handle, stdin=handle)
         assert files.input is files.stdin and files.input.write
+        request = local_execution_request(ExecutionSpec.from_declarations(
+            ("unused",), directory=tmp_path, input_files=(handle,)))
+        assert request["protected_declarations"] == [[str(tmp_path / "input"), "file"]]
 
 
 @pytest.mark.parametrize("form", ["string", "path", "iterator"])
@@ -361,44 +363,6 @@ def test_literal_and_pattern_cleanup_and_discovery_keep_distinct_roles(tmp_path,
             assert found.outputs.first_failed_file is output
             assert found.outputs.availability_state == "failed"
             assert found.outputs.availability_message == output.availability_message
-
-
-def test_cleanup_freezes_inputs_but_protects_current_cache(tmp_path):
-    from kkrunner.files.availability import prepare_target_outputs
-
-    initial = tmp_path / "input-first.dat"
-    initial.write_text("input")
-    spec = ExecutionSpec.from_declarations(
-        ("unused", initial.name), directory=tmp_path, input_files=("input-*.dat",),
-        cache_files=("cache-*.dat",), output_files=("*.dat",),
-    )
-    with initial.open("r") as handle:
-        request = local_execution_request(ExecutionSpec.from_declarations(
-            ("unused",), directory=tmp_path, input_files=(handle,)))
-        assert request["protected_declarations"] == [[str(initial), "file"]]
-    directory, session = mapped_file_session(execution_configuration(target=LocalTarget()), spec)
-    request, captured = file_session_module.prepare_submission(
-        session.record, spec=spec, sync=False, digest_inputs=False,
-    )
-    member, = captured.inputs
-    assert captured.input_declarations is None
-    assert member.local_path == str(initial) and not member.is_pattern()
-    assert member.availability_state == "available"
-    assert request["argv"] == list(spec.argv)
-    assert request["protected_declarations"] == [[str(initial), "file"], [str(tmp_path / "cache-*.dat"), "pattern"]]
-    late_input = tmp_path / "input-late.dat"
-    late_cache = tmp_path / "cache-late.dat"
-    late_input.touch()
-    late_cache.touch()
-
-    prepare_target_outputs(request)
-    assert initial.read_text() == "input"
-    assert late_cache.exists()
-    assert not late_input.exists()
-    excluded = output_exclusion(captured, captured.inputs)
-    assert excluded(str(initial))
-    assert excluded(str(late_cache))
-    assert not excluded(str(late_input))
 
 
 def test_file_path_uses_names_without_flushing(tmp_path, monkeypatch):

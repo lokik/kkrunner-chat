@@ -624,6 +624,8 @@ def test_output_globs_exclude_protected_and_uncollected_members(tmp_path, transf
          "from pathlib import Path; import sys; "
          "assert Path('file[1].pot').read_text() == 'file[1].pot'; "
          "assert not Path('scratch.dat').exists() and not Path('result-stale.dat').exists(); "
+         "assert not Path('file-late.pot').exists(); assert Path('restart-late.dat').read_text() == 'late cache'; "
+         "Path('file-late.pot').write_text('new result'); "
          "Path('restart-a.dat').write_text('new cache'); "
          "Path('scratch.dat').write_text('temporary'); "
          "Path('result.dat').write_text('result'); "
@@ -634,7 +636,15 @@ def test_output_globs_exclude_protected_and_uncollected_members(tmp_path, transf
     seen = []
     run = configured_run(_executor() if remote else execution_configuration(), spec, tracked=False,
         output_listener=lambda text, kind: seen.append((kind, text)))
-    outcome = run.run(validate_inputs=lambda _: None)
+    def validate(files):
+        member, = files.inputs
+        assert files.input_declarations is None
+        assert member.local_path == str(local / "file[1].pot") and member.kind == "file"
+        assert member.availability_state == "available"
+        (producer / "file-late.pot").write_text("late input")
+        (producer / "restart-late.dat").write_text("late cache")
+
+    outcome = run.run(validate_inputs=validate)
     assert outcome.return_code == 0
     assert outcome.output_file is outcome.error_file is None
     assert {kind: "".join(text for channel, text in seen if channel == kind)
@@ -642,7 +652,9 @@ def test_output_globs_exclude_protected_and_uncollected_members(tmp_path, transf
     files = run.record.files
     assert (files.mapping is not None) is remote
     assert input_version(files, local / "file[1].pot").is_current(local / "file[1].pot")
-    assert set(files.outputs.versions_by_path()) == {str(local / "result.dat")}
+    assert set(files.outputs.versions_by_path()) == {str(local / name) for name in ("result.dat", "file-late.pot")}
+    assert (local / "file-late.pot").read_text() == "new result"
+    assert (producer / "restart-late.dat").read_text() == "late cache"
     assert (local / "result.dat").read_text() == "result"
     assert (producer / "scratch.dat").read_text() == "temporary"
     assert (local / "scratch.dat").exists() is not remote
