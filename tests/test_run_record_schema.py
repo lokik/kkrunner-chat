@@ -13,19 +13,42 @@ from kkrunner.targets import LocalTarget
 from kkrunner.files import FileEntry, FileManifest
 from kkrunner.files.versions import FileVersion
 from kkrunner import RunFileState, RunState, RunStore
+from kkrunner.backends import DirectBackend, PsijBackend, SlurmBackend, SupervisedBackend, available_backend_names, configured_backend
 
 
-@pytest.mark.parametrize("backend_id, backend_name, empty", [
-    (None, "direct", False), ("backend-42", "psij", False), ("backend-42", "slurm", False), (None, "kkrunner", True),
+@pytest.mark.parametrize("backend_id, implementation, empty", [
+    (None, DirectBackend, False), ("backend-42", PsijBackend, False),
+    ("backend-42", SlurmBackend, False), (None, SupervisedBackend, True),
 ])
-def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backend_id, backend_name, empty):
+def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backend_id, implementation, empty):
     from kkrunner.backends.config import BackendConfig
     from kkrunner.files import FileMapping
     from kkrunner.targets import SshTarget
 
-    target = LocalTarget() if backend_name == "direct" else SshTarget("cluster",
+    backend_name = implementation.name
+    target = LocalTarget() if implementation is DirectBackend else SshTarget("cluster",
         options=("-p", "2222"), compression="zstd", python_command=("python3.12",))
-    backend = BackendConfig(backend_name, {"executor_name": "slurm", "url": "local://slurm"} if backend_name == "psij" else {})
+    options = {"executor_name": "slurm", "url": "local://slurm"} if implementation is PsijBackend else {}
+    backend = configured_backend(implementation, options=options)
+    assert backend.implementation is implementation
+    assert configured_backend(backend_name, options=options) == configured_backend(backend) == backend
+    assert implementation.status([]) == []
+    for invalid in ("one", [None], [""]):
+        with pytest.raises(ValueError, match="list of nonempty native identities"):
+            implementation.status(invalid)
+    if implementation is DirectBackend:
+        from kkrunner.backends.contracts import Backend
+
+        assert available_backend_names() == {"direct", "kkrunner", "psij", "slurm"}
+        for unsupported in (Backend, BackendConfig("unavailable")):
+            with pytest.raises(ValueError, match="Unsupported"):
+                configured_backend(unsupported)
+    elif implementation is PsijBackend:
+        default_url = BackendConfig("psij", {"executor_name": "pbs"})
+        assert configured_backend(default_url) == default_url
+        assert dict(default_url.options) == {"executor_name": "pbs", "url": None}
+        with pytest.raises(ValueError, match="existing backend configuration"):
+            configured_backend(backend, options={"executor_name": "slurm"})
     directory = WorkingDirectory(str(tmp_path), None if target.is_local else "/work")
     store = RunStore(tmp_path / "runs")
     created_at = "2026-10-17T12:34:56+00:00"
@@ -62,6 +85,7 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     assert data["files"]["input_declarations"] is None
     loaded = RunStore(store.directory).get(record.id)
     assert loaded == record
+    assert loaded.execution.backend.implementation is implementation
     for value in (record.metadata, loaded.metadata):
         assert json.loads(json.dumps(value)) == {"test": {"task": "DOS"},
             "items": [{"value": 42}, ["text", True, None, 1.5]]}
@@ -173,6 +197,12 @@ _MISSING = object()
     (("files", "outputs", "caches"), {}, "arrays"),
     (("files", "outputs", "cache_baselines"), [["/work/cache", "invalid"]], "array"),
     (("execution", "backend"), _MISSING, "backend"),
+    *((("execution", "backend"), {"name": kind, "options": options}, message) for kind, options, message in (
+        *((kind, {"unexpected": True}, "Unknown .* backend options") for kind in ("direct", "psij", "kkrunner", "slurm")),
+        ("psij", {"executor_name": []}, None), ("psij", {"url": {}}, None),
+        ("slurm", {"cluster": 42}, None), ("psij", {"url": float("nan")}, None),
+        ("psij", {"executor_name": ""}, "nonempty"), ("psij", {"url": ""}, "nonempty"),
+    )),
     (("execution", "backend", "name"), _MISSING, "backend"),
     (("execution", "backend", "options"), _MISSING, "backend"),
 ])
@@ -191,7 +221,8 @@ def test_record_decoder_rejects_malformed_external_data(tmp_path, keys, value, e
             target[keys[-1]] = value
     else:
         data = value
-    with pytest.raises((ValueError, TypeError, KeyError), match=error):
+    exception = ValueError if keys == ("execution", "backend") and value is not _MISSING else (ValueError, TypeError, KeyError)
+    with pytest.raises(exception, match=error):
         RunRecord.from_dict(data)
 
 
