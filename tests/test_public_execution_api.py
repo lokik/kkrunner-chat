@@ -110,7 +110,7 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, monkeyp
         threads['complete'] = get_ident()
         delivered.append((record, result))
         if manager is not None:
-            assert manager.conflicts(candidate) == ((record,) if kind == "pending" else ())
+            assert manager.conflicts(candidate) == ((record,) if kind == "pending" or interrupted else ())
         if kind == "parsed":
             with pytest.raises(RuntimeError, match="observation already completed"):
                 run.wait()

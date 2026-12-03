@@ -405,7 +405,8 @@ def test_failed_discovery_preserves_independent_members(tmp_path, monkeypatch, r
             literal = FileEntry(previous, remote / previous.name)
             for require_outputs, optionalities in ((True, (False, True)), (True, (True,)), (False, (False,))):
                 declarations = tuple(replace(literal, optional=flag) for flag in optionalities)
-                captured, _ = collect_files(transport, probe_files.with_outputs(OutputFiles(declarations=declarations)),
+                captured, _ = collect_files(transport, replace(probe_files, output_sync=FileSyncPolicy.ALWAYS,
+                    outputs=OutputFiles(declarations=declarations)),
                                             require_outputs=require_outputs, sync=False)
                 item, = captured.outputs.entries
                 required = require_outputs and not all(optionalities)
