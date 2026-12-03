@@ -13,7 +13,6 @@ from concurrent.futures import Future, wait
 from contextlib import suppress
 from dataclasses import replace
 from functools import partial
-from pathlib import Path
 from threading import Condition, RLock
 
 from kkrunner.backends.contracts import ObservationUnavailable, confirm_submission
@@ -63,10 +62,6 @@ class Run:
     ):
         if process_result is not None and not record.processing_required:
             raise ValueError("A result callback requires processing_required=True")
-        # Only a pending remote submission needs a frozen local mapping root.
-        self._submission_root = (str(Path(spec.mapping.local_root or Path.home()).expanduser().resolve())
-                                 if spec is not None and record.store is None and record.state == RunState.NEW
-                                 and not record.execution.target.is_local else None)
         self._spec = spec
         self.manager = manager
         self._record = record
@@ -356,7 +351,7 @@ class Run:
         record = self._record
         directory, files = map_submission(
             record.execution.target, record.files, record.execution.directory,
-            self._spec.mapping, self._submission_root,
+            self._spec.mapping,
         )
         with self._lock:
             record = self._record
