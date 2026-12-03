@@ -529,6 +529,8 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
         old.unlink()
         extras = {name: _recorded(local, remote, name, digest=name != "metadata-only")
                   for name in ("missing.dat", "denied.dos", "metadata-only", "existing.dat", "verified.dat")}
+        for name in ("missing.dat", "denied.dos"):
+            extras[name] = replace(extras[name], optional=True)
         existing = extras["existing.dat"]
         Path(existing.local_path).write_text("existing.dat")
         extras["existing.dat"] = replace(existing, availability_state="available",
@@ -657,6 +659,7 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
             failed = outputs[extras[name].local_path]
             assert failed.availability_state == "failed" and message in failed.availability_message
             assert not (local / name).exists()
+        assert outputs[verified_alias.local_path].availability_state == "failed"
         assert outputs[verified_alias.local_path].availability_message == outputs[extras["verified.dat"].local_path].availability_message
         existing = local / "verified.dat"
         existing.write_text("external")
