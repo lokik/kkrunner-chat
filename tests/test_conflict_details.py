@@ -89,6 +89,7 @@ def test_reference_overlaps_preserves_literal_and_expanded_path_semantics(
     (False, None, "/work", True), (True, "~/work", "/work", False),
     (False, "/work", "~/work", True), (True, "/work/../work", "/work", True),
     (False, "/work", "/scratch/../work", False),
+    (False, "/work", "/work//job", False), (True, "/work", "noncanonical-local", False),
 ])
 def test_remote_file_namespace_is_validated_at_history_and_reservation_boundaries(
     tmp_path, memory, directory, root, with_files,
@@ -105,7 +106,8 @@ def test_remote_file_namespace_is_validated_at_history_and_reservation_boundarie
         files=FileManifest(
             outputs=named_outputs(stdout=FileEntry(
                 tmp_path / "result", "/work/result" if root else None) if with_files else None),
-            mapping=FileMapping(tmp_path, root) if root else None),
+            mapping=(FileMapping(tmp_path / ".." / tmp_path.name, "/work") if root == "noncanonical-local"
+                     else FileMapping(tmp_path, root) if root else None)),
     )
     for operation in (manager.conflicts, manager.reserve, store.save):
         with pytest.raises(ValueError, match="committed file mapping and working directory"):

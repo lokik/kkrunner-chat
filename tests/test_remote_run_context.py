@@ -127,11 +127,6 @@ def test_mapping_protects_root_and_preserves_internal_aliases(tmp_path, monkeypa
         run.submit()
     assert run.spec is None
     assert RunRecord.from_dict(record.to_dict()).files.mapping == mapping
-    for field, value in (("local_root", str(root / ".." / root.name)), ("remote_root", "~/remote"),
-                         ("remote_root", "/remote//job"), ("remote_root", "/scratch/../remote")):
-        invalid = replace(record, files=replace(record.files, mapping=replace(mapping, **{field: value})))
-        with pytest.raises(ValueError, match="committed file mapping"):
-            RunRecord.from_dict(invalid.to_dict())
     with pytest.raises(ValueError, match="Recorded local root is no longer canonical"):
         validate_collection(SshTarget("cluster"), FileManifest(mapping=mapping))
     with pytest.raises(ValueError, match="outside mapped root"):
