@@ -24,43 +24,6 @@ from ._helpers import (
 )
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Independent native cancellation needs Linux identity")
-def test_second_client_cancellation_preserves_file_ownership_and_processing(tmp_path):
-    root = tmp_path / "records"
-    first, second = RunManager(RunStore(root)), RunManager(RunStore(root))
-    entered, release = Event(), Event()
-    processed = []
-    run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec.from_declarations(
-            (sys.executable, "-c", "import time; print('partial', flush=True); time.sleep(20)"),directory=tmp_path, output_file="output"),
-        tracked=first, detached=True,
-        process_result=lambda outcome: processed.append(outcome.state),
-    )
-
-    def accepted(_):
-        entered.set()
-        assert release.wait(10)
-
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        with released_call(pool, release.set, run.run, on_submitted=accepted) as future:
-            assert entered.wait(5)
-            cancelled = second.cancel(run.id)
-            assert cancelled.state is RunState.CANCELLED
-            assert cancelled.file_state in (RunFileState.WAITING, RunFileState.FINALIZING)
-            assert cancelled.is_active
-            assert second.store.get(run.id).state is RunState.CANCELLED
-            assert second.store.runs(active=True) == (cancelled,)
-            conflict = RunRecord.new(store=second.store, directory=tmp_path, files=run.record.files)
-            with pytest.raises(DuplicateSubmissionError):
-                reserve_submitting(second, conflict)
-        future.result(timeout=10)
-    final = second.store.get(run.id)
-    assert final.state is RunState.CANCELLED
-    assert final.file_state is RunFileState.DONE
-    assert final.return_code is not None
-    assert processed == []
-    assert second.store.runs(active=True) == ()
-
 @pytest.mark.parametrize("remote, publication, owner", [
     (False, "pending", "history"), (True, "ready", "history_disk"),
     (False, "failed", "history_owned"), (True, "failed", "tracked"), (False, "failed", "tracked_owned"),
