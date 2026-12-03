@@ -297,73 +297,84 @@ class Run:
         if not self.detached:
             from kkrunner.backends.contracts import UnsupportedCapability
             raise UnsupportedCapability("This execution requires run()")
-        self._submit_impl(validate_inputs, submit_only=True, on_submitted=on_submitted)
+        self._operate(start=True, observe=False, validate_inputs=validate_inputs, on_submitted=on_submitted)
 
     def run(self, *, validate_inputs=None, on_submitted=None):
-        if self._spec is None or self.backend_id is not None:
-            return self.wait()
-        return self._submit_impl(validate_inputs, on_submitted=on_submitted)
+        return self._operate(start=self._spec is not None and self.backend_id is None, observe=True,
+                             validate_inputs=validate_inputs, on_submitted=on_submitted)
 
     def wait(self):
-        if self._settled:
-            raise RuntimeError("Run observation already completed; use a fresh handle")
-        record = self._claim_observation()
-        observe = record.is_active and record.native_observation_pending
-        if observe and (record.execution.backend_id is None or not record.execution.available):
-            self._release_observation()
-            if record.execution.backend_id is None:
-                raise RuntimeError("Run has not been submitted")
-            raise ValueError("Unsupported backend or transport; only local history is available")
-        if observe or (record.file_state.is_finalizing and self._output_observers.enabled
-                       and record.execution.target.available):
-            return self._execute()
-        return self._finish()
+        return self._operate(start=False, observe=True)
 
-    def _submit_impl(self, validate_inputs=None, *, submit_only=False, on_submitted=None):
+    def _operate(self, *, start, observe, validate_inputs=None, on_submitted=None):
+        """One lifecycle entry and one settlement, whether launching or attaching.
+
+        Rejected entry does not consume a handle. Once admitted, the caller
+        owns all staging handles, the observation, and file settlement.
+        """
         from kkrunner.client.file_session import prepare_submission
 
-        if self._spec is None or self.record.store is not None:
-            raise SubmissionNotStarted("An observation-only Run cannot submit")
-        if not self.record.can_submit:
-            if self.backend_id is None and self.state == RunState.CANCELLED:
-                self._preprocess = None
-                self._check_cancelled("before submission")
-            raise RuntimeError(f"Run is already {self.state.value}")
-        handles = ()
-        try:
-            if self.manager is not None:
-                self._adopt_submission_namespace()
-            else:
-                with self._lock:
+        if start:
+            if self._spec is None or self.record.store is not None:
+                raise SubmissionNotStarted("An observation-only Run cannot submit")
+            if not self.record.can_submit:
+                if self.backend_id is None and self.state == RunState.CANCELLED:
+                    self._preprocess = None
                     self._check_cancelled("before submission")
-                    self._claim_observation()
-                    self._commit_record(RunRecord.update_files, file_state=RunFileState.PREPROCESSING)
-            self._check_cancelled("before preprocessing")
-            if self._preprocess is not None:
-                self._preprocess()
-                self._preprocess = None
-            self._check_cancelled("during preprocessing")
-            spec = self._spec
-            handles = tuple(x for x in (spec.stdout, spec.stderr) if x is not None and not isinstance(x, int))
-            if not self.record.execution.target.is_local and self.record.execution.directory.remote is None:
-                self._adopt_submission_namespace()
-            self._check_cancelled("before staging")
-            record = self.record
-            request, files = prepare_submission(
-                record, spec=spec, sync=record.durable,
-                digest_inputs=record.requires_file_digests or validate_inputs is not None,
-            )
-            self._commit_record(RunRecord.update_files, files=files)
-            if not record.execution.target.is_local:
-                remote_handles, handles = handles, ()
-                _close_distinct(remote_handles)
-            self._check_cancelled("before submission")
-            if validate_inputs is not None:
-                validate_inputs(self.record.files)
+                raise RuntimeError(f"Run is already {self.state.value}")
+        else:
+            if self._settled:
+                raise RuntimeError("Run observation already completed; use a fresh handle")
+            record = self._claim_observation()
+            follow = record.is_active and record.native_observation_pending
+            if follow and (record.execution.backend_id is None or not record.execution.available):
+                self._release_observation()
+                if record.execution.backend_id is None:
+                    raise RuntimeError("Run has not been submitted")
+                raise ValueError("Unsupported backend or transport; only local history is available")
+            observe = follow or (record.file_state.is_finalizing and self._output_observers.enabled
+                                 and record.execution.target.available)
+        handles = ()
+        request = error = None
+        complete = not start
+        try:
+            if start:
+                if self.manager is not None:
+                    self._adopt_submission_namespace()
+                else:
+                    with self._lock:
+                        self._check_cancelled("before submission")
+                        self._claim_observation()
+                        self._commit_record(RunRecord.update_files, file_state=RunFileState.PREPROCESSING)
+                self._check_cancelled("before preprocessing")
+                if self._preprocess is not None:
+                    self._preprocess()
+                    self._preprocess = None
+                self._check_cancelled("during preprocessing")
+                spec = self._spec
+                handles = tuple(x for x in (spec.stdout, spec.stderr) if x is not None and not isinstance(x, int))
+                if not self.record.execution.target.is_local and self.record.execution.directory.remote is None:
+                    self._adopt_submission_namespace()
+                self._check_cancelled("before staging")
+                record = self.record
+                request, files = prepare_submission(
+                    record, spec=spec, sync=record.durable,
+                    digest_inputs=record.requires_file_digests or validate_inputs is not None,
+                )
+                self._commit_record(RunRecord.update_files, files=files)
+                if not record.execution.target.is_local:
+                    remote_handles, handles = handles, ()
+                    _close_distinct(remote_handles)
+                self._check_cancelled("before submission")
+                if validate_inputs is not None:
+                    validate_inputs(self.record.files)
+                accepted, error = self._execute(request=request, submit_only=not observe, on_submitted=on_submitted)
+                complete = accepted and observe
+            elif observe:
+                _, error = self._execute()
         except BaseException as exc:
-            return self._finish(handles=handles, error=exc, complete=False)
-        return self._execute(request=request, handles=handles, submit_only=submit_only,
-                             on_submitted=on_submitted)
+            error = exc
+        return self._finish(handles=handles, error=error, complete=complete)
 
     # Transport: an invocation may survive submission, but never its observer.
 
@@ -500,60 +511,58 @@ class Run:
         if interrupted is not None:
             raise interrupted
 
-    def _execute(self, *, request=None, handles=(), on_submitted=None, submit_only=False):
-        """Own one native invocation, irrespective of how observation began."""
+    def _execute(self, *, request=None, on_submitted=None, submit_only=False):
+        """Native scope only. The lifecycle owner settles files afterwards."""
         starting = request is not None
         accepted = error = self._exception = None
         try:
             record = self.record
             options = output_options(*record.files.outputs.stream_paths(
                 remote=not record.execution.target.is_local), from_start=True, live=starting)
+            monitor = False
             with self._control_lock:
                 self._native_scope = "open"
             try:
-                # A failed launch still has a transport to retire, but must
-                # not start following an unconfirmed execution.
                 if starting:
-                    try:
-                        accepted, interrupted = self._launch(request, follow_options=options, submit_only=submit_only)
-                        _notify(on_submitted, self)
-                        if interrupted is not None:
-                            raise interrupted
-                    except BaseException as exc:
-                        error = exc
-                monitor = not submit_only and error is None
-                before, call = self.record, self._call
-                stoppable = self.detached or call is None
-                reply = failure = interrupted = None
-                if monitor:
-                    try:
-                        if call is None and not before.native_observation_pending:
-                            reply = before, {}
-                        elif not (stoppable and self._observation_stopped):
-                            reply, failure, interrupted = wait_on_client_loop(
-                                self._observe, backend_execution.follow_native, before.execution,
-                                self._output_observers.emit_bytes, subscription=self._output_observers,
-                                follow_options=options, call=call)
-                    except BaseException as exc:
-                        failure = exc
-                retired, close_interrupt = self._retire_observation()
-                self._reconcile_observation(
-                    before, reply, failure, retired, monitor=monitor, accepted=accepted,
-                    follow_options=options, interrupted=interrupted, close_interrupt=close_interrupt,
-                    stoppable=stoppable, live=call is not None)
+                    accepted, interrupted = self._launch(request, follow_options=options, submit_only=submit_only)
+                    _notify(on_submitted, self)
+                    if interrupted is not None:
+                        raise interrupted
+                monitor = not submit_only
             finally:
                 try:
-                    if not submit_only and not self._observation_stopped:
-                        self._output_observers.finish_bytes()
-                except BaseException as exc:
-                    _logger.warning("Output decoder cleanup failed: %s", exc)
+                    before, call = self.record, self._call
+                    stoppable = self.detached or call is None
+                    reply = failure = interrupted = None
+                    try:
+                        if monitor:
+                            if call is None and not before.native_observation_pending:
+                                reply = before, {}
+                            elif not (stoppable and self._observation_stopped):
+                                reply, failure, interrupted = wait_on_client_loop(
+                                    self._observe, backend_execution.follow_native, before.execution,
+                                    self._output_observers.emit_bytes, subscription=self._output_observers,
+                                    follow_options=options, call=call)
+                    except BaseException as exc:
+                        failure = exc
+                    finally:
+                        retired, close_interrupt = self._retire_observation()
+                    self._reconcile_observation(
+                        before, reply, failure, retired, monitor=monitor, accepted=accepted,
+                        follow_options=options, interrupted=interrupted, close_interrupt=close_interrupt,
+                        stoppable=stoppable, live=call is not None)
                 finally:
-                    with self._control_lock:
-                        self._native_scope = None
+                    try:
+                        if not submit_only and not self._observation_stopped:
+                            self._output_observers.finish_bytes()
+                    except BaseException as exc:
+                        _logger.warning("Output decoder cleanup failed: %s", exc)
+                    finally:
+                        with self._control_lock:
+                            self._native_scope = None
         except BaseException as exc:
             error = exc
-        return self._finish(handles=handles, error=error,
-                            complete=(not starting or accepted is not None) and not submit_only)
+        return accepted is not None, error
 
     # File completion is performed exactly once by the lifecycle owner.
 
