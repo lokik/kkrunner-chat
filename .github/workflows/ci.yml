@@ -2,7 +2,9 @@ name: CI
 
 on:
   push:
-    branches: ['**']
+    # Feature branches are validated by pull_request; standalone snapshots
+    # can still be tested explicitly without cancellation by master merges.
+    branches: [master, 'ci/verification-*', 'audit/unified-file-collection-integration']
   pull_request:
   workflow_dispatch:
 
