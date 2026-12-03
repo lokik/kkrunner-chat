@@ -6,7 +6,7 @@ import sys
 from kkrunner.backends.config import BackendConfig
 from kkrunner.files import FileMapping
 from kkrunner.targets import LocalTarget
-from kkrunner.files.manifest import FileEntry
+from kkrunner.files.manifest import FileEntry, FileManifest
 from tests._helpers import project_request
 from kkrunner.files.availability import materialize_inputs
 """A target request is complete, serializable and never mutates ExecutionSpec."""
@@ -23,7 +23,6 @@ from pathlib import Path
 
 import pytest
 
-from kkrunner.files import FileEntry
 from tests._helpers import local_execution_request
 from kkrunner.runs.base import ExecutionSpec
 from kkrunner.runs.model import WorkingDirectory
