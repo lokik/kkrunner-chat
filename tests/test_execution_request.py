@@ -102,8 +102,9 @@ def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
         input_files=("input", FileSpec("other", optional=True), FileSpec("other", optional=True),
                      FileSpec("stdin", optional=True, write=True),
                      FileSpec("data", kind="directory", optional=True), None),
-        output_files=("stdout", "stderr", "log", FileSpec("tree", kind="directory", collect=False), None),
-        cache_files=(FileSpec("cache", optional=True), "required-cache", None),
+        output_files=("stdout", "stderr", "log", FileSpec("tree", kind="directory", collect=False),
+                      FileSpec("cache[1]", collect=False), None),
+        cache_files=(FileSpec("cache", optional=True), "required-cache", FileSpec("cache[1]", kind="pattern"), None),
         input_file="input",
         stdin=FileSpec("stdin", optional=True),
         output_file="stdout",
@@ -124,8 +125,10 @@ def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
     assert [Path(entry.local_path).name for entry in manifest.outputs.entries] == ["stdout", "stderr", "log"]
     result, = ordinary_outputs(manifest.outputs)
     assert result.kind == "file" and result.local_path == str(tmp_path / "log")
-    assert manifest.outputs.uncollected[0].kind == "tree"
-    assert [entry.optional for entry in manifest.outputs.caches] == [True, False]
+    tree, literal = manifest.outputs.uncollected
+    assert tree.kind == "tree" and literal.kind == "file"
+    assert literal.local_path == manifest.outputs.caches[-1].local_path and manifest.outputs.caches[-1].kind == "pattern"
+    assert [entry.optional for entry in manifest.outputs.caches] == [True, False, False]
     with (tmp_path / "input").open("w+") as handle:
         files = FileManifest.from_declarations(directory=tmp_path, input_file=handle, stdin=handle)
         assert files.input is files.stdin and files.input.write
@@ -392,6 +395,7 @@ def test_file_path_uses_names_without_flushing(tmp_path, monkeypatch):
                 {"output_files": ("same.dat",), "cache_files": ("same.dat",)},
                 {"input_files": ("same.dat",), "output_files": ("same.dat",)},
                 {"cache_files": ("standard.out",)},
+                {"output_files": (FileSpec("cache[1]", collect=False),), "cache_files": (FileSpec("cache[1]"),)},
                 *({"stdin": FileSpec("shared.dat", write=role == "output_file"), role: value}
                   for role, value in (
                     ("output_file", "shared.dat"), ("error_file", "shared.dat"),
@@ -406,6 +410,7 @@ def test_file_path_uses_names_without_flushing(tmp_path, monkeypatch):
             *(({role: (FileSpec("same"), FileSpec("same", kind="directory"))},
                "Duplicate file declaration|Conflicting file kinds") for role in ("input_files", "output_files", "cache_files")),
             ({"output_file": "same", "output_files": (FileSpec("same", kind="directory"),)}, "output stream collision"),
+            ({"output_files": (FileSpec("cache[1]", collect=False),), "stdin": "cache[1]"}, "input/output collision"),
       )),
     *((argv, {"mpi_argv": mpi}, error, None) for argv, mpi, error in (
         (None, None, ValueError), ((), None, ValueError), (("",), None, ValueError),
