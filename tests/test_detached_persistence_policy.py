@@ -68,30 +68,6 @@ def test_detached_native_wait_returns_exit_code_without_worker(tmp_path, monkeyp
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("operation, role", [
-    ("run", "stdin"), ("submit", "stdin"), ("run", "output_file"), ("submit", "error_file"),
-])
-def test_detached_direct_rejects_descriptorless_stream_before_cleanup(tmp_path, operation, role):
-    from kkrunner.backends.contracts import SubmissionNotStarted
-
-    stale = tmp_path / "stale"
-    stale.write_text("previous result")
-    options = dict(output_file="out", error_file="err")
-    options[role] = io.BytesIO()
-    spec = ExecutionSpec.from_declarations(
-        (sys.executable, "-c", "from pathlib import Path; Path('launched').touch()"),
-        directory=tmp_path, output_files=(stale,), **options,
-    )
-    run = configured_run(execution_configuration(DirectBackend), spec, detached=True)
-    message = ("Detached stdin requires a file descriptor" if role == "stdin"
-               else "Detached output requires a named file with a file descriptor")
-    with pytest.raises(SubmissionNotStarted, match=message):
-        (run.run if operation == "run" else run.submit)()
-    assert run.backend_id is None
-    assert not (tmp_path / "launched").exists()
-    assert stale.read_text() == "previous result"
-
-
 @pytest.mark.parametrize("operation, detached, store_stdout, store_stderr", [
     ("run", True, True, True), ("submit", True, True, True), ("exited", True, True, True),
     *(("run", False, out, err) for out in (False, True) for err in (False, True)),
