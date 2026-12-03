@@ -21,22 +21,6 @@ from tests._helpers import async_test
 from tests._helpers import submission_pair
 
 
-@pytest.fixture
-def _spec(tmp_path, monkeypatch):
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
-    def make(tmp_path, initial_fd, *, detached, argv=None):
-        return {
-            "argv": argv or [sys.executable, "-c", "import time; time.sleep(20)"],
-            "directory": str(tmp_path),
-            "channels": {"out": str(tmp_path / "stdout"), "err": str(tmp_path / "stderr")},
-            "receipt_id": "a" * 32,
-            "initial_follower_fd": initial_fd,
-            "initial_output": initial_fd is None,
-            "detached": detached,
-        }
-    return make
-
-
 def _remote_id(spec):
     return mailbox.read_receipt(spec["receipt_id"])["remote_id"]
 
@@ -76,7 +60,7 @@ def _initial_connection(spec, *, backpressure=False):
 ])
 @async_test
 async def test_initial_observer_subscription_and_process_ownership(
-    tmp_path, monkeypatch, detached, output, live_only, loss, named_stderr, _spec,
+    tmp_path, monkeypatch, detached, output, live_only, loss, named_stderr, supervisor_spec,
 ):
     if loss == "write":
         write = asyncio.StreamWriter.write
@@ -106,7 +90,7 @@ async def test_initial_observer_subscription_and_process_ownership(
             "while not Path('continue').exists(): time.sleep(.01)\n"
             "print('last', flush=True); Path('completed').touch()"
         )
-    spec = _spec(tmp_path, None, detached=detached, argv=[sys.executable, "-c", program])
+    spec = supervisor_spec(None, detached=detached, argv=[sys.executable, "-c", program])
     key = "released-run"
     spec["receipt_id"] = mailbox.receipt_id_for_submission(key)
     spec["initial_output"] = output
@@ -235,7 +219,7 @@ async def test_cancel_reads_complete_ack_and_reobserves_status(tmp_path, monkeyp
 @pytest.mark.parametrize("failure", ["sync", "publish_and_native_receipt", "publish_and_sync",
                                      "terminal_receipt", "progress_oserror", "native_runtimeerror"])
 @async_test
-async def test_supervisor_persists_file_diagnosis_separately_from_exit(tmp_path, monkeypatch, failure, _spec):
+async def test_supervisor_persists_file_diagnosis_separately_from_exit(tmp_path, monkeypatch, failure, supervisor_spec):
     from kkrunner.backends.implementations.supervised.mailbox import read_receipt
 
     original = remote_process_worker.publish_state
@@ -274,7 +258,7 @@ async def test_supervisor_persists_file_diagnosis_separately_from_exit(tmp_path,
     program = ("raise SystemExit(7)" if failure in ("progress_oserror", "native_runtimeerror") else
                "import time; print('payload', flush=True); time.sleep(20)" if failure.startswith("publish") else
                "print('payload', flush=True)")
-    spec = _spec(tmp_path, wr, detached=True, argv=[sys.executable, "-c", program])
+    spec = supervisor_spec(wr, detached=True, argv=[sys.executable, "-c", program])
     with socket.socket(fileno=rd) as pipe:
         result = await asyncio.wait_for(remote_process_worker._run(spec), 5)
         assert _read_submission(pipe)["remote_id"] == _remote_id(spec)
@@ -308,7 +292,7 @@ async def test_supervisor_persists_file_diagnosis_separately_from_exit(tmp_path,
 
 @pytest.mark.parametrize("action", ["run", "interrupt", "cancel", "cancel_corrupt"])
 @async_test
-async def test_supervisor_is_recoverable_and_cancellable_before_spawn(tmp_path, monkeypatch, _spec, action):
+async def test_supervisor_is_recoverable_and_cancellable_before_spawn(tmp_path, monkeypatch, supervisor_spec, action):
     from kkrunner.backends.implementations.supervised.mailbox import read_receipt
 
     entered, release = asyncio.Event(), asyncio.Event()
@@ -324,7 +308,7 @@ async def test_supervisor_is_recoverable_and_cancellable_before_spawn(tmp_path, 
     _mock_terminal_publication(monkeypatch, lambda *args: observed.append(args))
     rd, wr = submission_pair()
     program = "import time; time.sleep(20)" if action.startswith("cancel") else "pass"
-    spec = _spec(tmp_path, wr, detached=True, argv=[sys.executable, "-c", program])
+    spec = supervisor_spec(wr, detached=True, argv=[sys.executable, "-c", program])
     key = "launch-key"
     if action == "run":
         spec["receipt_id"] = mailbox.receipt_id_for_submission(key)
@@ -436,7 +420,7 @@ async def _wait_for_pending_exit(receipt_id):
 
 @pytest.mark.parametrize("scenario", ["cancel", "disconnect", "natural_exit", "acknowledged", "spool_failure", "eof", "detached_eof", "interrupt", "descendant_0", "descendant_7"])
 @async_test
-async def test_supervisor_completion_with_pending_output(tmp_path, monkeypatch, scenario, _spec):
+async def test_supervisor_completion_with_pending_output(tmp_path, monkeypatch, scenario, supervisor_spec):
     spool_failure = scenario == "spool_failure"
     cancelled = scenario in ("cancel", "disconnect")
     interrupted = scenario == "interrupt"
@@ -478,7 +462,7 @@ async def test_supervisor_completion_with_pending_output(tmp_path, monkeypatch, 
         monkeypatch.setattr(SupervisorStreams, "publish", hold_output)
         _mock_terminal_publication(monkeypatch, lambda *args: reported.append(args))
         command = "print('output', flush=True)"
-    spec = _spec(tmp_path, None, detached=detached, argv=[sys.executable, "-c", command])
+    spec = supervisor_spec(None, detached=detached, argv=[sys.executable, "-c", command])
     key = "backpressured-run"
     spec["receipt_id"] = mailbox.receipt_id_for_submission(key)
     if not detached:

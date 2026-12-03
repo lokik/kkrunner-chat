@@ -1,4 +1,4 @@
-from tests._helpers import async_wait_until as _until
+from tests._helpers import async_wait_until as _until, retire_task
 """SSH/Python session reuse without an actual SSH server."""
 
 from dataclasses import replace
@@ -228,9 +228,7 @@ def test_failed_session_retires_worker_without_retry(loopback, monkeypatch, fail
                 await task
         finally:
             release.set()
-            if not task.done():
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
+            await retire_task(task)
 
     try:
         with monkeypatch.context() as patch:
