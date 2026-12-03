@@ -1,28 +1,33 @@
-"""SSH target contains only KKRunner, PSI/J and Python, without ASE."""
+"""SSH reattachment with the wire protocol locally and a real isolated target."""
 
-from tests._helpers import execution_configuration, configured_run
-
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from pathlib import Path
 import os
 import subprocess
+import sys
 import time
 from threading import Event
 
 import pytest
 
-from kkrunner import ExecutionSpec, RunState, RunStore
-
+from kkrunner import Run, RunManager, RunStore, ExecutionSpec, RunState
+from kkrunner.backends import SupervisedBackend
+from kkrunner.client.backend_execution import status_executions
 from kkrunner.files import FileMapping
 from kkrunner.targets import SshTarget
-from kkrunner.backends import SupervisedBackend
-from kkrunner.runs.manager import RunManager
-
-pytestmark = pytest.mark.skipif(
-    os.environ.get("KKRUNNER_RUN_DOCKER_TESTS") != "1", reason="set KKRUNNER_RUN_DOCKER_TESTS=1 for SSH integration"
-)
+from tests._helpers import wait_until, execution_configuration, configured_run
 
 
-def test_ssh_execution_detach_and_reconnect_without_application(docker_execution_image, tmp_path):
-    image = docker_execution_image
+@pytest.fixture
+def ssh_environment(request, tmp_path, monkeypatch, mode):
+    if mode != "docker":
+        monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
+        from .transfer_helpers import loopback_command
+        monkeypatch.setattr(SshTarget, "_command", staticmethod(loopback_command))
+        yield SshTarget("loopback", python_command=(sys.executable,)), tmp_path / "remote"
+        return
+    image = request.getfixturevalue("docker_execution_image")
     key = tmp_path / "test-key"
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
     container = subprocess.check_output(
@@ -75,69 +80,124 @@ def test_ssh_execution_detach_and_reconnect_without_application(docker_execution
             ],
             check=True,
         )
-        local = tmp_path / "work"
-        local.mkdir()
-        manager = RunManager(RunStore(tmp_path / "runs"))
-        executor = execution_configuration(
-            SupervisedBackend,
-            target=SshTarget(
-                "tester@127.0.0.1", options=options,
-                python_command=("/opt/venv/bin/python",),
-            ),
-        )
-        spec = ExecutionSpec.from_declarations(
-            [
-                "/opt/venv/bin/python",
-                "-c",
-                # The job cannot finish before the second client attaches.
-                # Timing-only sleeps made the test race with a fast observer.
-                "from pathlib import Path\n"
-                "import time\n"
-                "print('started', flush=True)\n"
-                "deadline = time.monotonic() + 60\n"
-                "while not Path('release.txt').exists():\n"
-                "    if time.monotonic() >= deadline:\n"
-                "        raise RuntimeError('test never released the job')\n"
-                "    time.sleep(0.05)\n"
-                "Path('answer.txt').write_text('42')\n"
-                "print('done')\n",
-            ],
-            directory=local,
-            output_file=local / "stdout.txt",
-            output_files=(local / "answer.txt",),
-            mapping=FileMapping(local_root=local, remote_root="/home/tester/jobs"),
-        )
-        run = configured_run(executor, spec, tracked=manager)
-        first_output = Event()
-        run.add_output_listener(lambda text, kind: first_output.set() if "started" in text else None)
-        from concurrent.futures import ThreadPoolExecutor
-
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            observation = pool.submit(run.run)
-            try:
-                assert first_output.wait(10)
-            finally:
-                run.stop_observation()
-            observation.result(timeout=10)
-        backend_id = run.backend_id
-        # The job is deliberately blocked until attachment is established.
-        # A terminal RunRecord cannot be reattached, by design.
-        record = manager.store.get(run.id)
-        assert not record.state.is_terminal, record
-        other = RunManager(RunStore(manager.store.directory))
-        try:
-            attached = other.attach(run.id)
-        finally:
-            # Also release the waiting job if attachment raises unexpectedly.
-            subprocess.run(
-                ["ssh", *options, "tester@127.0.0.1", "touch /home/tester/jobs/release.txt"],
-                check=True,
-            )
-        outcome = attached.wait()
-        assert outcome.return_code == 0, (attached.state, attached.record.message, other.store.get(run.id))
-        assert attached.backend_id == backend_id
-        assert other.store.get(run.id).state == RunState.FINISHED
-        assert (local / "answer.txt").read_text() == "42"
-        assert (local / "stdout.txt").read_text().splitlines() == ["started", "done"]
+        yield SshTarget("tester@127.0.0.1", options=options,
+                        python_command=("/opt/venv/bin/python",)), Path("/home/tester/jobs")
     finally:
         subprocess.run([image.docker, "rm", "-f", container], check=True, stdout=subprocess.DEVNULL)
+
+
+@pytest.mark.parametrize("mode", ["live", "terminal", pytest.param("docker", marks=pytest.mark.skipif(
+    os.environ.get("KKRUNNER_RUN_DOCKER_TESTS") != "1", reason="Docker SSH integration is opt-in"))])
+def test_remote_attach_replays_output_and_restores_stage_out(tmp_path, monkeypatch, mode, ssh_environment):
+    target, remote_root = ssh_environment
+    attach_after_exit = mode == "terminal"
+    tracked = mode == "docker"
+    manager = RunManager(RunStore(tmp_path / "runs")) if tracked else False
+    local_root = tmp_path / "local"
+    workdir = local_root / "calculation"
+    workdir.mkdir(parents=True)
+    output_file, error_file = workdir / "run.out", workdir / "run.err"
+    output_file.write_bytes(b"old local output")
+    generated = workdir / "generated.dat"
+    release = remote_root / "calculation" / "release"
+    original_ready, attached_ready = Event(), Event()
+    command = (
+        "import pathlib,time\n"
+        "print('ready', flush=True)\n"
+        "deadline = time.monotonic() + 60\n"
+        "while not pathlib.Path('release').exists():\n"
+        "    if time.monotonic() >= deadline: raise TimeoutError('job not released')\n"
+        "    time.sleep(.01)\n"
+        "pathlib.Path('generated.dat').write_text('generated')\n"
+        "print('done')\n"
+    )
+    spec = ExecutionSpec.from_declarations((target.python_command[0], "-c", command),
+        output_file=output_file, error_file=error_file, directory=str(workdir),
+        output_files=(generated,), mapping=FileMapping(local_root, remote_root),
+    )
+    original = configured_run(execution_configuration(SupervisedBackend, target=target), spec,
+                              tracked=manager, detached=True,
+                              output_listener=lambda text, kind: original_ready.set() if "ready" in text else None)
+    seen = []
+    def receive(text, kind):
+        seen.append((text, kind))
+        if "ready" in text:
+            attached_ready.set()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        try:
+            if attach_after_exit:
+                original.submit()
+                run = original.record
+                target.run(("touch", str(release)))
+                def confirmed():
+                    (_, status), = status_executions(run.execution)
+                    return status if status.state.is_terminal and not status.output_pending else None
+                status = wait_until(confirmed, timeout=10, message="Remote execution did not publish completion")
+                assert status.state == RunState.FINISHED and status.return_code == 0
+            else:
+                original_result = pool.submit(original.run)
+                assert original_ready.wait(10)
+                wait_until(lambda: original.state == RunState.RUNNING, message="Remote run did not reach running")
+                run = original.record
+                (_, status), = status_executions(run.execution)
+
+            assert run.execution.backend_id is not None
+            if tracked:
+                original.stop_observation()
+                original_result.result(timeout=10)
+                run = manager.store.get(original.id)
+                assert not run.state.is_terminal
+                other = RunManager(RunStore(manager.store.directory))
+                attached = other.attach(run.id, output_listener=receive)
+            else:
+                confirmed = run.update_native(status)
+                attached = Run(record=confirmed, output_listener=receive)
+            if attach_after_exit:
+                from kkrunner.backends.config import BackendConfig
+                from kkrunner.runs.observation import follow_record, record_facts, status_record
+
+                monkeypatch.setattr("kkrunner.client.backend_execution.follow_native",
+                                    lambda *a, **k: pytest.fail("Confirmed exit must not re-enter native observation"))
+                retired = replace(confirmed, execution=replace(confirmed.execution,
+                    backend=BackendConfig("removed-backend"), backend_id=None))
+                observed = []
+                with monkeypatch.context() as patch:
+                    patch.setattr("kkrunner.client.backend_execution.status_executions",
+                                  lambda *_: pytest.fail("Saved status requires no backend"))
+                    assert status_record(retired) == record_facts(retired)
+                    receiver = lambda data, kind: observed.append((data, kind))
+                    assert follow_record(retired, receiver) == record_facts(retired)
+                    assert not observed
+                    assert follow_record(retired, receiver, from_start=True) == dict(record_facts(retired), output_drained=True)
+                assert b"".join(data for data, kind in observed if kind == "out") == b"ready\ndone\n"
+                assert output_file.read_bytes() == b"old local output"
+            attached_result = pool.submit(attached.wait)
+            if not attach_after_exit:
+                assert attached_ready.wait(10)
+                assert output_file.read_bytes() == b"old local output"
+                assert not error_file.exists()
+                assert target.run(("cat", str(release.parent / "run.out"))).stdout == b"ready\n"
+                if not tracked:
+                    original.stop_observation()
+                    original_result.result(timeout=5)
+                    assert original.state == RunState.UNKNOWN
+                assert output_file.read_bytes() == b"old local output"
+                assert not error_file.exists()
+        finally:
+            target.run(("mkdir", "-p", str(release.parent)))
+            target.run(("touch", str(release)))
+        result = attached_result.result(timeout=30 if tracked else 10)
+
+    assert attached.backend_id == run.execution.backend_id
+    assert attached.state == RunState.FINISHED and result.return_code == 0
+    assert "".join(text for text, kind in seen if kind == "out") == "ready\ndone\n"
+    assert result.output_file == str(output_file) and output_file.read_bytes() == b"ready\ndone\n"
+    assert result.error_file == str(error_file) and error_file.read_bytes() == b""
+    assert generated.read_text() == "generated"
+    if tracked:
+        assert other.store.get(run.id) == attached.record
+    (_, status), = status_executions(run.execution)
+    assert status.state == RunState.UNKNOWN
+
+
