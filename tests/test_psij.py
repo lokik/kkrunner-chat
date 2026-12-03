@@ -78,21 +78,6 @@ class NativeExecutor:
         job.update("ACTIVE")
 
 
-def request_at(tmp_path, *, spec=None):
-    if spec is None:
-        spec = ExecutionSpec.from_declarations(
-            ("program",),directory=str(tmp_path), output_file=str(tmp_path / "run.out"))
-    return local_execution_request(spec)
-
-
-def submit_native(monkeypatch, request):
-    executor = NativeExecutor()
-    monkeypatch.setattr(operations, "_create_executor", lambda options: (PSIJ, executor))
-    PsijBackend.submit(request)
-    job, = executor.submitted
-    return job
-
-
 def handle(native_id="123", executor_name="slurm", url=None):
     return encode_handle("psij", {
         "native_id": native_id,
@@ -228,8 +213,11 @@ def test_schedulers_agree_on_payload_resources_and_stdin(
     spec = ExecutionSpec.from_declarations(
         ("serial",), mpi_argv=(binary, "input.inp") if parallel else None,
         mpi=mpi_spec, mpi_uses_stdin=use_stdin, stdin="input", directory=tmp_path)
-    request = request_at(tmp_path, spec=spec)
-    native = submit_native(monkeypatch, request).spec
+    request = local_execution_request(spec)
+    executor = NativeExecutor()
+    monkeypatch.setattr(operations, "_create_executor", lambda options: (PSIJ, executor))
+    PsijBackend.submit(request)
+    native = executor.submitted[0].spec
     args, script = _submission(request, {"cluster": None}, "kkrunner:test")
     actual = [native.executable, *native.arguments]
     shell = shlex.split(script.splitlines()[1])
@@ -349,7 +337,7 @@ def test_submit_preserves_native_identity_and_initial_status(monkeypatch, tmp_pa
     error = OSError("scheduler reply lost" if initial == "submit_error" else "cannot prepare output")
     executor = Executor(error=error if initial == "submit_error" else None)
     monkeypatch.setattr(operations, "_create_executor", lambda options: (PSIJ, executor))
-    request = request_at(tmp_path, spec=spec)
+    request = local_execution_request(spec)
     if initial in ("prepare_error", "submit_error"):
         if initial == "prepare_error":
             def fail(request):

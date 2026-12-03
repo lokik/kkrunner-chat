@@ -38,11 +38,6 @@ def handle(native_id="123", cluster=None, *, job_name=None):
                           "name": job_name or name(native_id)})
 
 
-def request_at(tmp_path, **kwargs):
-    return local_execution_request(ExecutionSpec.from_declarations(
-        ("program", "argument with spaces", "'quoted'"),directory=str(tmp_path), **kwargs))
-
-
 @pytest.mark.parametrize("failure", [None, "missing", "invalid"])
 def test_native_submit_passes_script_on_stdin_without_auxiliary_files(monkeypatch, tmp_path, failure):
     request = local_execution_request(ExecutionSpec.from_declarations(
@@ -186,55 +181,6 @@ def test_cancel_acceptance_preserves_observed_native_identity_and_state(monkeypa
         assert (facts["state"], facts["return_code"]) == (state, 0 if state == "finished" else None)
     assert calls == ["scancel", "squeue"] + ([] if state == "running" else
                     ["scontrol"] if state == "finished" else ["scontrol", "sacct"])
-
-
-@pytest.mark.parametrize("invalid", ["cardinality", "state", "base_exception", "unknown", "transport"])
-def test_failed_slurm_batch_releases_all_waiters_without_stopping_shared_loop(monkeypatch, invalid):
-    bounded = invalid in ("unknown", "transport")
-    failed_polls = 2 if bounded else 1
-    monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0.05)
-    monkeypatch.setattr(waits, "_POLL_INTERVAL", 0.01)
-    calls = []
-
-    async def call(self, operation, ids):
-        calls.append(set(ids))
-        complete = status_reply(RunState.FINISHED, 0)
-        if len(calls) > failed_polls:
-            return [complete for _ in ids]
-        if invalid == "transport":
-            raise OSError("transport unavailable")
-        if invalid == "unknown":
-            return [status_reply(RunState.UNKNOWN) for _ in ids]
-        if invalid == "base_exception":
-            raise SystemExit(42)
-        return [complete] if invalid == "cardinality" else [complete, {"state": "not-a-state"}]
-
-    monkeypatch.setattr(LocalTarget, "call_async", call)
-
-    async def exercise():
-        target = LocalTarget()
-        async def observe(i):
-            try:
-                return await waits.follow_slurm(target, handle(str(i)), lambda *_: None)
-            except (ValueError, SystemExit) as exc:
-                return exc
-
-        errors = await asyncio.gather(observe(1), observe(2))
-        if bounded:
-            for status, delivery in errors:
-                assert status.state == RunState.UNKNOWN and not delivery
-                if invalid == "transport":
-                    assert "transport unavailable" in status.message
-        elif invalid == "base_exception":
-            assert all(isinstance(exc, SystemExit) and exc.code == 42 for exc in errors)
-        else:
-            diagnostic = {"cardinality": "cardinality mismatch", "state": "not-a-state"}[invalid]
-            assert all(isinstance(exc, ValueError) and diagnostic in str(exc) for exc in errors)
-        status, _ = await waits.follow_slurm(target, handle("1"), lambda *_: None)
-        assert status.state == RunState.FINISHED
-
-    run_on_client_loop_sync(asyncio.wait_for, exercise(), 5)
-    assert calls == [{handle("1"), handle("2")}] * failed_polls + [{handle("1")}]
 
 
 @pytest.mark.parametrize("queue_failure, controller_failure, accounting_failure", [
@@ -511,43 +457,79 @@ def test_slurm_recovery_checks_identity_and_remains_retryable(monkeypatch, tmp_p
         2 if scenario == "delayed" or source == "queue" and scenario != "ambiguous" else 1)
 
 
-@pytest.mark.parametrize("scenario", ["queued", "recent", "mixed"])
-def test_shared_batch_backoff_depends_on_remaining_waiters(monkeypatch, scenario):
-    calls, active = [], []
-    interval = 0.03
-    monkeypatch.setattr(waits, "_POLL_INTERVAL", interval)
-    monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0.05)
-    first, second = handle("1"), handle("2")
+@pytest.mark.parametrize("scenario", [
+    "queued", "recent", "mixed", "cardinality", "state", "base_exception", "unknown", "transport",
+])
+def test_shared_batch_backoff_and_failure_retirement(monkeypatch, scenario):
+    interval = .03
+    bounded = scenario in ("unknown", "transport")
+    failed_polls = 2 if bounded else int(scenario not in ("queued", "recent", "mixed"))
     queued = scenario == "queued"
     states = [RunState.QUEUED] * 4 + [RunState.RUNNING, RunState.FINISHED] if queued else [
         RunState.RUNNING, RunState.FINISHED]
+    monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", .05)
+    monkeypatch.setattr(waits, "_POLL_INTERVAL", .01 if failed_polls else interval)
+    target, first, second = LocalTarget(), handle("1"), handle("2")
+    calls, active = [], []
 
     def recent():
         active.append(True)
         return True
 
     async def call(self, operation, ids):
-        state = states[len(calls)]
         calls.append((set(ids), time.monotonic()))
+        if failed_polls:
+            complete = status_reply(RunState.FINISHED, 0)
+            if len(calls) > failed_polls:
+                return [complete for _ in ids]
+            if scenario == "transport":
+                raise OSError("transport unavailable")
+            if scenario == "unknown":
+                return [status_reply(RunState.UNKNOWN) for _ in ids]
+            if scenario == "base_exception":
+                raise SystemExit(42)
+            return [complete] if scenario == "cardinality" else [complete, {"state": "not-a-state"}]
+        state = states[len(calls) - 1]
         return [status_reply(RunState.FINISHED, 0) if queued and identity == second
                 else status_reply(state) for identity in ids]
 
     monkeypatch.setattr(LocalTarget, "call_async", call)
 
-    async def run():
-        target = LocalTarget()
-        with waits._observe_slurm(target, [first], 0, None if queued else recent) as (native,):
-            if scenario != "recent":
-                status, (followed, _) = await asyncio.gather(native, waits.follow_slurm(target, second, lambda *_: None))
-                return status, followed
-            return (await native,)
+    async def exercise():
+        async def follow(identity):
+            try:
+                return await waits.follow_slurm(target, identity, lambda *_: None)
+            except (ValueError, SystemExit) as exc:
+                return exc
 
-    statuses = run_on_client_loop_sync(asyncio.wait_for, run(), 3)
+        if failed_polls:
+            replies = await asyncio.gather(follow(first), follow(second))
+            if bounded:
+                for status, delivery in replies:
+                    assert status.state == RunState.UNKNOWN and not delivery
+                    if scenario == "transport":
+                        assert "transport unavailable" in status.message
+            elif scenario == "base_exception":
+                assert all(isinstance(exc, SystemExit) and exc.code == 42 for exc in replies)
+            else:
+                diagnostic = {"cardinality": "cardinality mismatch", "state": "not-a-state"}[scenario]
+                assert all(isinstance(exc, ValueError) and diagnostic in str(exc) for exc in replies)
+            status, _ = await follow(first)
+            return (status,)
+        with waits._observe_slurm(target, [first], 0, None if queued else recent) as (native,):
+            if scenario == "recent":
+                return (await native,)
+            status, (followed, _) = await asyncio.gather(native, follow(second))
+            return status, followed
+
+    statuses = run_on_client_loop_sync(asyncio.wait_for, exercise(), 5)
     assert all(status.state == RunState.FINISHED for status in statuses)
-    expected = [{first, second}] + [{first}] * 5 if queued else [
-        {first, second} if scenario == "mixed" else {first}] * 2
+    expected = ([{first, second}] * failed_polls + [{first}] if failed_polls else
+                [{first, second}] + [{first}] * 5 if queued else
+                [{first, second} if scenario == "mixed" else {first}] * 2)
     assert [ids for ids, _ in calls] == expected
-    assert bool(active) is not queued
-    multiples = [1, 2, 4, 5, 1] if queued else [1 if scenario == "mixed" else 5]
-    for (_, earlier), (_, later), multiple in zip(calls, calls[1:], multiples):
-        assert later - earlier >= multiple * interval
+    if not failed_polls:
+        assert bool(active) is not queued
+        multiples = [1, 2, 4, 5, 1] if queued else [1 if scenario == "mixed" else 5]
+        for (_, earlier), (_, later), multiple in zip(calls, calls[1:], multiples):
+            assert later - earlier >= multiple * interval

@@ -106,24 +106,6 @@ def test_lifecycle_moves_single_record_and_preserves_history_order(tmp_path, mon
     assert store.runs(active=True) == (resumed,) and store.runs(active=False) == (newer,)
 
 
-def _named_record(manager, tmp_path, run_id):
-    record = RunRecord.new(store=manager.store,
-        directory=tmp_path / run_id,
-        run_id=dated_id(run_id),
-        metadata={"ase2sprkkr": {"task": "DOS"}},
-    )
-    manager.store.save(record)
-    return record
-
-
-def _corrupt_state(store, record):
-    path = store._path(record)
-    data = json.loads(path.read_text())
-    data["state"] = "invalid-state"
-    path.write_text(json.dumps(data))
-    return path
-
-
 @pytest.mark.parametrize("damage, newest, active", [
     ("invalid", False, None), ("duplicate", False, None), ("different", True, False),
 ])
@@ -148,10 +130,13 @@ def test_corrupt_history_requires_explicit_recovery(tmp_path, damage, newest, ac
         assert _records(store) == {path}
         path.unlink()
         path.parent.rmdir()
-    good = _named_record(manager, tmp_path, "good")
-    bad = _named_record(manager, tmp_path, "bad")
+    good, bad = (store.save(RunRecord.new(store=store, directory=tmp_path / name, run_id=dated_id(name),
+                        metadata={"ase2sprkkr": {"task": "DOS"}})) for name in ("good", "bad"))
     if damage == "invalid":
-        path = _corrupt_state(store, bad)
+        path = store._path(bad)
+        data = json.loads(path.read_text())
+        data["state"] = "invalid-state"
+        path.write_text(json.dumps(data))
         damaged_paths = (path,)
         match = None
     else:

@@ -176,7 +176,6 @@ def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path
     assert not list(remote.rglob(".*.tmp"))
     if compression is None:
         assert query_target_files(target, [remote / "literal[1].dat"], digest=True)[str(remote / "literal[1].dat")]["digest"] == sent[str(remote / "literal[1].dat")]
-    if compression is None:
         from kkrunner.files.queries import discover_members
         alias = tmp_path / "remote alias"
         alias.symlink_to(remote, target_is_directory=True)
@@ -209,8 +208,6 @@ def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path
     if compression is None:
         # Exact requests may follow a cross-root alias; mapped batches cannot.
         source_alias = remote / "alias"
-        source_alias.write_bytes(b"selected")
-        source_alias.unlink()
         source_alias.symlink_to(original)
         exact, confined = returned / "exact", returned / "confined"
         assert _download_one(target, source_alias, exact).is_current(exact)
@@ -251,16 +248,14 @@ def test_transport_run_preserves_completion(factory, check, send_input, returnco
     if check and returncode:
         with pytest.raises(subprocess.CalledProcessError) as error:
             execute()
-        assert error.value.returncode == returncode
-        assert error.value.cmd == argv
-        assert error.value.output == (b"x" * 524288 if send_input else b"")
-        assert error.value.stderr == b"e" * 262144
+        result = error.value
+        assert result.cmd == argv
     else:
         result = execute()
-        assert result.returncode == returncode
         assert result.args == argv
-        assert result.stdout == (b"x" * 524288 if send_input else b"")
-        assert result.stderr == b"e" * 262144
+    assert result.returncode == returncode
+    assert result.stdout == (b"x" * 524288 if send_input else b"")
+    assert result.stderr == b"e" * 262144
 
 
 @pytest.mark.parametrize("codec, local, remote, expected", [
