@@ -267,7 +267,7 @@ def test_remote_input_tree_policies(tmp_path, policy, required, reverse, missing
             (run.run if missing_pattern else run.submit)()
         assert not transfer_log.uploads
         assert (run.state, run.file_state) == (RunState.NEW, RunFileState.FAILED)
-        assert run.record.file_failure_phase == FailurePhase.PREPROCESSING
+        assert run.record.file_failure_phase == FailurePhase.FILES
         assert run.backend_id is None and run.exception is caught.value
         assert run.record.execution.directory.remote == str(remote)
         assert run.record.files.mapping == FileMapping(local, remote)
