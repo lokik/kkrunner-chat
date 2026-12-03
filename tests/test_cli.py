@@ -176,9 +176,16 @@ def test_store_archive_failure_preserves_source_and_existing_zip(tmp_path, monke
     source = tmp_path / "runs"
     source.mkdir()
     (source / "record").write_text("data")
+    (source / ".active-layout").touch()
+    with pytest.raises(SystemExit) as exc:
+        main(["--store", str(source), "store", "check"])
+    assert exc.value.code == 1
     existing = tmp_path / "existing.zip"
     existing.write_bytes(b"existing")
     args = ["--store", str(source), "store", "archive"]
+    with pytest.raises(SystemExit):
+        main(args + [str(tmp_path / "unused.zip"), "--yes"])
+    assert not (tmp_path / "unused.zip").exists()
     for destination in (existing, source / "inside.zip"):
         with pytest.raises(SystemExit):
             main(args + [str(destination), "--delete", "--yes"])
@@ -209,8 +216,8 @@ def test_store_check_and_forget(tmp_path, monkeypatch, capsys):
     assert "broken.json" in capsys.readouterr().out
     main(["store", "forget", broken.name, "--force"])
     assert not broken.exists()
-    assert main(["store", "check"])["active"] == 1
+    assert main(["store", "check"])["active"] == [{"id": record.id, "state": record.state.value}]
     with pytest.raises(SystemExit):
         main(["store", "forget", record.id])
     main(["store", "forget", record.id, "--force"])
-    assert main(["store", "check"])["active"] == 0
+    assert main(["store", "check"])["active"] == []
