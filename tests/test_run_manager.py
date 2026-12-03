@@ -19,10 +19,6 @@ from kkrunner.backends import SupervisedBackend
 
 from kkrunner.runs.manager import RunManager
 
-def _manager(tmp_path):
-    return RunManager(RunStore(tmp_path / "runs"))
-
-
 @pytest.mark.parametrize("mode, newer", [
     ("invalid", None), ("invalid_identity", None), ("missing_state", None), ("terminal", None), ("interrupted", None),
     ("unsupported", None), ("connection", RunState.RUNNING), ("connection", RunState.FINISHED),
@@ -34,7 +30,7 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
     from kkrunner.targets import LocalTarget, SshTarget
     from kkrunner.runs.run import Run
 
-    manager = _manager(tmp_path)
+    manager = RunManager(RunStore(tmp_path / "runs"))
     single = mode in ("unsupported", "connection")
     ack_failure = mode.startswith("ack_")
     ack_attempts = []
@@ -250,7 +246,7 @@ def test_refresh_needs_native_publication_not_return_code(tmp_path, monkeypatch,
     from kkrunner.runs.run import Run
 
     client = execution_configuration(backend)
-    manager = _manager(tmp_path) if backend != "psij" else None
+    manager = RunManager(RunStore(tmp_path / "runs")) if backend != "psij" else None
     if backend == "psij":
         import sys
         from kkrunner.backends import PsijBackend

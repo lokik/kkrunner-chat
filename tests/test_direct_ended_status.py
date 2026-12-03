@@ -116,7 +116,7 @@ def test_direct_process_group_liveness_follow_and_cancellation(tmp_path, ssh_loo
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         ref = direct_identity(process.pid)
-        record = save_snapshot(record, state=RunState.RUNNING, execution=record.execution.submitted(ref))
+        record = save_snapshot(record, state=RunState.RUNNING, backend_id=ref)
         execution = record.execution
         assert manager.refresh((record,))[0].state == RunState.RUNNING
         if cancellation:
@@ -170,8 +170,7 @@ def test_direct_process_group_liveness_follow_and_cancellation(tmp_path, ssh_loo
                 assert seen == b"first\n"
                 assert not stopped.done()
             finally:
-                stopped.cancel()
-                await asyncio.gather(stopped, return_exceptions=True)
+                await retire_task(stopped)
             assert stopped.cancelled()
             if not descendant:
                 assert process.poll() is None

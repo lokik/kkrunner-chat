@@ -257,8 +257,6 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory, m
                 queries.checked_files(results)
             assert error.value.errno == error_number
             assert results[str(paths[-1])]["digest"] == selected[a]["digest"]
-
-    if factory is LocalTarget:
         from kkrunner.files.manifest import FileEntry
         from kkrunner.files.paths import discovered_paths
 

@@ -25,7 +25,7 @@ from kkrunner.backends import SupervisedBackend
 from kkrunner.files import FileMapping
 from kkrunner.runs.base import ExecutionSpec, FailurePhase, RunState
 
-from .transfer_helpers import LoopbackFileTransfer, LoopbackFileTransfer as _OperationLoopbackTransport
+from .transfer_helpers import LoopbackFileTransfer
 
 
 @pytest.fixture
@@ -59,7 +59,7 @@ def observed_pairs(files, source_directory, destination_directory):
 
 def _executor(target=None, **kwargs):
     backend = kwargs.pop("backend", SupervisedBackend)
-    return execution_configuration(backend, target=target or _OperationLoopbackTransport(), **kwargs)
+    return execution_configuration(backend, target=target or LoopbackFileTransfer(), **kwargs)
 
 
 def _launch(local_root, remote_root, *, input_files=FileSyncPolicy.CHANGED, output_files=FileSyncPolicy.CHANGED):
@@ -67,13 +67,11 @@ def _launch(local_root, remote_root, *, input_files=FileSyncPolicy.CHANGED, outp
                 input_sync=input_files, output_sync=output_files)
 
 
-@pytest.mark.parametrize("direct, root_mode, detached, failure", [
-    *((False, root, None, None) for root in ("default", "remote-only", "both")),
-    (True, "remote-only", False, None), (True, "remote-only", True, None),
-    (True, "local", False, None), (True, "remote-only", False, "cancel"),
-    (True, "remote-only", False, "download"),
+@pytest.mark.parametrize("direct, separate, detached, failure", [
+    (False, True, None, None), (True, True, False, None), (True, True, True, None),
+    (True, False, False, None), (True, True, False, "cancel"), (True, True, False, "download"),
 ])
-def test_execution_stages_declared_inputs_streams_and_collects(tmp_path, transfer_log, monkeypatch, direct, root_mode, detached, failure):
+def test_execution_stages_declared_inputs_streams_and_collects(tmp_path, transfer_log, monkeypatch, direct, separate, detached, failure):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
     from kkrunner import RunFileState
@@ -85,11 +83,10 @@ def test_execution_stages_declared_inputs_streams_and_collects(tmp_path, transfe
     local, remote = paired_directories(tmp_path, ("calculation", "remote"))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
-    separate = root_mode != "local"
-    target_dir = (remote if root_mode == "both" else remote / local.name) if separate else local
+    target_dir = remote / local.name if separate else local
     home_queries = []
 
-    class Target(_OperationLoopbackTransport):
+    class Target(LoopbackFileTransfer):
         def home_directory(self):
             assert not home_queries, "The run already has a resolved mapping"
             home_queries.append(True)
@@ -124,9 +121,7 @@ def test_execution_stages_declared_inputs_streams_and_collects(tmp_path, transfe
         input_files=(potential, input_file),
         output_files=(FileSpec(result_path, optional=failure == "cancel"),) if direct else ("result-*.dat",),
         cache_files=() if direct else ("cache-*.dat",),
-        mapping=(FileMapping(tmp_path, remote) if direct and separate else FileMapping()
-                 if not separate else FileMapping(local if root_mode == "both" else None,
-                                                  remote if root_mode != "default" else None)),
+        mapping=FileMapping(tmp_path, remote) if direct and separate else FileMapping(),
         output_sync="changed" if direct else "always",
     )
     seen, submitted, processed = [], [], []
@@ -200,7 +195,7 @@ def test_execution_stages_declared_inputs_streams_and_collects(tmp_path, transfe
         assert Path(run.record.execution.directory.remote) == target_dir
         assert (target_dir / "start.pot").read_text() == "potential"
         assert transfer_log.uploads.count((input_path, target_dir / input_path.name)) == 1
-    assert len(home_queries) == int(root_mode == "default")
+    assert len(home_queries) == int(not direct)
 
 
 @pytest.mark.parametrize("policy, required, reverse, missing_pattern", [
@@ -232,7 +227,7 @@ def test_remote_input_tree_policies(tmp_path, policy, required, reverse, missing
         (local / "alias").symlink_to(local, target_is_directory=True)
         declarations += ("new-*", FileSpec("missing-*.dat", kind="pattern", optional=True), "alias/missing-*.dat")
     caches, calls = (), []
-    target = _OperationLoopbackTransport()
+    target = LoopbackFileTransfer()
     if policy == FileSyncPolicy.NEVER:
         extra = ("part-one.dat", "input[1].dat", "part-two.dat", "cache-only.dat")
         cache_names = (extra[0], *extra[2:], "cache-tree", "cache-tree/data",
@@ -249,7 +244,7 @@ def test_remote_input_tree_policies(tmp_path, policy, required, reverse, missing
         hashes = Mock(wraps=file_digest)
         monkeypatch.setattr(queries, "file_digest", hashes)
 
-        class Target(_OperationLoopbackTransport):
+        class Target(LoopbackFileTransfer):
             def call(self, operation, *args, **kwargs):
                 if operation.function is queries.discover_members and "digest" in kwargs:
                     calls.append(args[0])
@@ -444,7 +439,7 @@ def test_missing_policy_never_overwrites_a_late_destination(tmp_path, role, init
         destination.write_text(initial)
     observed = []
 
-    class Target(_OperationLoopbackTransport):
+    class Target(LoopbackFileTransfer):
         def call(self, operation, *args, **kwargs):
             result = super().call(operation, *args, **kwargs)
             if operation.function is _query_files and str(remote_file) in args[0]:
@@ -542,7 +537,7 @@ def test_mapped_result_download_respects_source_root(tmp_path, inside, tree):
     from kkrunner.runs.records import RunRecord
     from kkrunner.runs.processing import finish_files
 
-    record = RunRecord.new(directory=local, remote_directory=remote, target=_OperationLoopbackTransport(),
+    record = RunRecord.new(directory=local, remote_directory=remote, target=LoopbackFileTransfer(),
                            files=files).update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
     completed, error = finish_files(record)
     outputs = completed.files.outputs

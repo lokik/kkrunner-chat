@@ -1,6 +1,6 @@
 """Direct local streams, cancellation and immutable declarations."""
 
-from tests._helpers import async_test, retire_task
+from tests._helpers import async_test, retire_task, async_wait_until
 from tests._helpers import capture_stream
 
 import asyncio
@@ -233,18 +233,18 @@ async def test_direct_retires_only_owned_launch_descriptors(tmp_path, monkeypatc
             started=accepted, output=detached,
         ))
 
-        async def await_output(expected, delivered):
-            while not output_path.exists() or output_path.read_bytes() != expected or stdout.getvalue() != delivered:
-                await asyncio.sleep(.01)
+        def await_output(expected, delivered):
+            return async_wait_until(lambda: output_path.exists() and output_path.read_bytes() == expected
+                                    and stdout.getvalue() == delivered)
 
         try:
             if not detached:
                 await asyncio.wait_for(reads.get(), 5)
-                await asyncio.wait_for(await_output(b"payload", b""), 5)
+                await await_output(b"payload", b"")
                 commands.put_nowait(b"follow\n")
                 await asyncio.wait_for(reads.get(), 5)
                 (tmp_path / "second").touch()
-                await asyncio.wait_for(await_output(b"payloadsecond\n", b"second\n"), 5)
+                await await_output(b"payloadsecond\n", b"second\n")
                 commands.put_nowait(b"unfollow\n")
                 await asyncio.wait_for(reads.get(), 5)
                 (tmp_path / "third").touch()

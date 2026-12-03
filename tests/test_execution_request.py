@@ -48,7 +48,42 @@ def test_remote_request_maps_only_selected_inputs_and_protects_declarations(tmp_
     source = tmp_path / "output.dat"
     with source.open("wb") as stream:
         stream.write(b"before submission")
-        _check_remote_request(tmp_path, selection, stream)
+        spec = ExecutionSpec.from_declarations(
+            ("program", "input.dat", "restart.dat", "unmapped.dat"),
+            mpi_argv=("parallel", str(tmp_path / "input.dat")),
+            mpi=16, mpi_uses_stdin=False,
+            directory=tmp_path, input_file="input.dat",
+            input_files=("*.dat", FileSpec("absent.dat", optional=True),
+                         FileSpec("absent[1]", kind="directory", optional=True)), output_file=stream,
+            cache_files=("restart*", FileSpec("cache[1]", kind="directory")),
+        )
+        selected = (FileEntry(tmp_path / name, "/remote/job/" + name) for name in selection)
+        config = BackendConfig("psij", {"executor_name": "pbs", "url": "local://pbs"})
+        request = mapped_request(spec, selected_entries=selected, backend=config,
+                                 detached=True, submission_key="test-run")
+        assert request["backend_options"] == dict(config.options)
+        assert request["submission_key"] == "test-run" and request["detached"] is True
+        assert request["mpi_uses_stdin"] is False
+        assert json.loads(json.dumps(request)) == request
+        assert not {"staging", "local_root", "client_sync"} & request.keys()
+        assert request["directory"] == "/remote/job"
+        assert request["output_file"] == "/remote/job/output.dat"
+        assert spec.stdout is stream
+        assert request["argv"] == ["program", *(
+            "/remote/job/" + name if name in selection else name
+            for name in ("input.dat", "restart.dat", "unmapped.dat"))]
+        assert request["mpi_argv"] == ["parallel",
+            "/remote/job/input.dat" if selection else str(tmp_path / "input.dat")]
+        assert request["protected_declarations"] == [
+            *([ "/remote/job/" + name, "file"] for name in selection),
+            *([] if selection else [["/remote/job/input.dat", "file"]]),
+            ["/remote/job/absent.dat", "file"], ["/remote/job/absent[1]", "tree"],
+            ["/remote/job/restart*", "pattern"],
+            ["/remote/job/cache[1]", "tree"],
+        ]
+        assert "input_file" not in request
+        assert spec.argv == ("program", "input.dat", "restart.dat", "unmapped.dat")
+        assert spec.files.input.local_path == str(tmp_path / "input.dat")
         assert source.read_bytes() == b""
         stream.flush()
         assert source.read_bytes() == b"before submission"
@@ -67,45 +102,6 @@ def test_remote_request_maps_only_selected_inputs_and_protects_declarations(tmp_
         assert file_path(object(), tmp_path) is None
         with pytest.raises(ValueError, match="named file"):
             file_path(object(), tmp_path, required=True)
-
-
-def _check_remote_request(tmp_path, selection, stream):
-    spec = ExecutionSpec.from_declarations(
-        ("program", "input.dat", "restart.dat", "unmapped.dat"),
-        mpi_argv=("parallel", str(tmp_path / "input.dat")),
-        mpi=16, mpi_uses_stdin=False,
-        directory=tmp_path, input_file="input.dat",
-        input_files=("*.dat", FileSpec("absent.dat", optional=True),
-                     FileSpec("absent[1]", kind="directory", optional=True)), output_file=stream,
-        cache_files=("restart*", FileSpec("cache[1]", kind="directory")),
-    )
-    selected = (FileEntry(tmp_path / name, "/remote/job/" + name) for name in selection)
-    config = BackendConfig("psij", {"executor_name": "pbs", "url": "local://pbs"})
-    request = mapped_request(spec, selected_entries=selected, backend=config,
-                             detached=True, submission_key="test-run")
-    assert request["backend_options"] == dict(config.options)
-    assert request["submission_key"] == "test-run" and request["detached"] is True
-    assert request["mpi_uses_stdin"] is False
-    assert json.loads(json.dumps(request)) == request
-    assert not {"staging", "local_root", "client_sync"} & request.keys()
-    assert request["directory"] == "/remote/job"
-    assert request["output_file"] == "/remote/job/output.dat"
-    assert spec.stdout is stream
-    assert request["argv"] == ["program", *(
-        "/remote/job/" + name if name in selection else name
-        for name in ("input.dat", "restart.dat", "unmapped.dat"))]
-    assert request["mpi_argv"] == ["parallel",
-        "/remote/job/input.dat" if selection else str(tmp_path / "input.dat")]
-    assert request["protected_declarations"] == [
-        *([ "/remote/job/" + name, "file"] for name in selection),
-        *([] if selection else [["/remote/job/input.dat", "file"]]),
-        ["/remote/job/absent.dat", "file"], ["/remote/job/absent[1]", "tree"],
-        ["/remote/job/restart*", "pattern"],
-        ["/remote/job/cache[1]", "tree"],
-    ]
-    assert "input_file" not in request
-    assert spec.argv == ("program", "input.dat", "restart.dat", "unmapped.dat")
-    assert spec.files.input.local_path == str(tmp_path / "input.dat")
 
 
 def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
