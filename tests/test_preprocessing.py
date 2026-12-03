@@ -19,7 +19,7 @@ from kkrunner.runs.base import FailurePhase
 from kkrunner.files import FileManifest
 
 
-@pytest.mark.parametrize("stage", ["callback", "staging", "flush", "cancelled", "before_save", "after_save", "cancel_save"])
+@pytest.mark.parametrize("stage", ["callback", "staging", "flush", "cancelled", "before_save", "after_save", "error_save", "cancel_save", "cancel_error_save"])
 def test_failed_preparation_never_submits_and_releases_confirmed_reservation(tmp_path, monkeypatch, stage):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
@@ -34,7 +34,7 @@ def test_failed_preparation_never_submits_and_releases_confirmed_reservation(tmp
     spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path, output_file=output,
         error_file=output if stage == "flush" else None, input_files=(FileSpec("generated.inp", write=True),))
     error = {"callback": ValueError, "after_save": KeyboardInterrupt,
-             "cancel_save": asyncio.CancelledError}.get(stage, OSError)("preparation interrupted")
+             "error_save": RuntimeError, "cancel_save": asyncio.CancelledError}.get(stage, OSError)("preparation interrupted")
     entered, release = Event(), Event()
 
     def fail(*args, **kwargs):
@@ -47,14 +47,16 @@ def test_failed_preparation_never_submits_and_releases_confirmed_reservation(tmp
         if stage == "before_save":
             raise error
         saved = save(record, **kwargs)
-        if stage == "after_save":
+        if stage in ("after_save", "error_save"):
             raise error
         entered.set()
         assert release.wait(5)
+        if stage == "cancel_error_save":
+            raise error
         return saved
 
     saving = stage.endswith("save")
-    cancelled = stage in ("cancelled", "cancel_save")
+    cancelled = stage == "cancelled" or stage.startswith("cancel_")
     run = configured_run(execution_configuration("direct" if stage == "flush" else "kkrunner"), spec, tracked=manager,
         preprocess=unexpected if saving else fail if stage == "callback" else None)
     monkeypatch.setattr(file_session_module, "_flush_declared_handles" if stage == "flush" else "prepare_submission",
@@ -64,14 +66,16 @@ def test_failed_preparation_never_submits_and_releases_confirmed_reservation(tmp
         monkeypatch.setattr(store, "save", interrupted)
     if stage == "cancelled":
         monkeypatch.setattr("kkrunner.runs.run._close_distinct", lambda _: manager.attach(run.id).cancel())
-    if stage == "cancel_save":
+    if stage.startswith("cancel_"):
         with ThreadPoolExecutor(max_workers=1) as pool:
             with released_call(pool, release.set, run.run) as pending:
                 assert entered.wait(5)
                 run.cancel()
                 assert not pending.done()
-            with pytest.raises(asyncio.CancelledError):
+            with pytest.raises(asyncio.CancelledError) as caught:
                 pending.result(timeout=5)
+            if stage == "cancel_error_save":
+                assert caught.value.__cause__ is error
     else:
         with pytest.raises(type(error)) as caught:
             run.run()

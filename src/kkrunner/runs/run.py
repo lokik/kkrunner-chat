@@ -10,6 +10,7 @@ import asyncio
 import logging
 import os
 from concurrent.futures import Future, wait
+from contextlib import suppress
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -195,10 +196,8 @@ class Run:
                 self._record = operation(self._record, *args, **kwargs)
             except BaseException:
                 if self._record.store is not None:
-                    try:
+                    with suppress(BaseException):
                         self._record = resolve_record(self._record, self._record.store)
-                    except BaseException:
-                        pass  # Keep the original publication failure.
                 raise
             return self._record
 
@@ -324,24 +323,24 @@ class Run:
                 value for value in (self._spec.stdout, self._spec.stderr)
                 if value is not None and not isinstance(value, int)
             )
-            if self.manager is None and not record.execution.target.is_local and record.execution.directory.remote is None:
-                self._adopt_submission_namespace()
-                if self.state == RunState.CANCELLED:
-                    raise asyncio.CancelledError("Run was cancelled before staging")
-            # Stage exclusively from the adopted namespace, not the proposal.
             record = self._record
+            if not record.execution.target.is_local and record.execution.directory.remote is None:
+                self._adopt_submission_namespace()
+                record = self._record
+            if record.state == RunState.CANCELLED:
+                raise asyncio.CancelledError("Run was cancelled before staging")
             request, files = prepare_submission(
                 record, spec=self._spec, sync=record.durable,
                 digest_inputs=record.requires_file_digests or validate_inputs is not None,
             )
             self._commit_record(RunRecord.update_files, files=files)
 
-            if self.state == RunState.CANCELLED:
-                raise asyncio.CancelledError("Run was cancelled before submission")
-            if not self._record.execution.target.is_local:
+            if not record.execution.target.is_local:
                 # Remote producers never borrow client output handles.
                 closing, handles = handles, ()
                 _close_distinct(closing)
+            if self.state == RunState.CANCELLED:
+                raise asyncio.CancelledError("Run was cancelled before submission")
             if validate_inputs is not None:
                 validate_inputs(self._record.files)
 
@@ -355,34 +354,29 @@ class Run:
         from kkrunner.client.file_session import map_submission
 
         record = self._record
-        remote = not record.execution.target.is_local
-        if remote:
-            directory, files = map_submission(
-                record.execution.target, record.files, record.execution.directory,
-                self._spec.mapping, self._submission_root,
-            )
+        directory, files = map_submission(
+            record.execution.target, record.files, record.execution.directory,
+            self._spec.mapping, self._submission_root,
+        )
         with self._lock:
             record = self._record
-            if self.manager is not None and record.state == RunState.CANCELLED:
-                raise asyncio.CancelledError("Run was cancelled before reservation")
-            proposed = replace(record, files=files, execution=replace(record.execution, directory=directory)) if remote else record
+            if record.state == RunState.CANCELLED:
+                raise asyncio.CancelledError("Run was cancelled before adopting its namespace")
+            proposed = (record if files is record.files else
+                        replace(record, files=files, execution=replace(record.execution, directory=directory)))
             if self.manager is None:
                 self._record = proposed
                 return
-            # Claim before releasing the cancellation gate; publish only after reserve.
             self._claim_observation()
         reserved = None
         try:
             reserved = self.manager.reserve(proposed)
-        except (OSError, KeyboardInterrupt, asyncio.CancelledError):
-            # A write may have succeeded before its acknowledgement failed.
-            # Reconcile under the existing file ownership; never retry reserve.
-            try:
+        except BaseException:
+            # Publication may have succeeded even if the transaction failed.
+            with suppress(BaseException):
                 current = resolve_record(proposed, self.manager.store)
                 if current.execution.submission_key == proposed.execution.submission_key:
                     reserved = current
-            except BaseException:
-                pass  # Preserve the original reservation failure.
             raise
         finally:
             if reserved is not None:
@@ -534,10 +528,7 @@ class Run:
     def _launch(self, request, *, follow_options, submit_only):
         """Own submission from its durable checkpoint through confirmed acceptance."""
         try:
-            with self._lock:
-                if self.state == RunState.CANCELLED:
-                    raise SubmissionNotStarted("Run was cancelled before submission")
-                self._commit_record(RunRecord.begin_submission)
+            self._commit_record(RunRecord.begin_submission)
         except (KeyboardInterrupt, asyncio.CancelledError):
             # No producer has been called, even if the store write succeeded
             # before the caller was interrupted.

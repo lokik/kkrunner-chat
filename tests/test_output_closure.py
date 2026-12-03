@@ -17,7 +17,7 @@ from kkrunner.runs.base import FailurePhase
 
 @pytest.mark.parametrize("mode, other", [
     ("close_error", "handle"), ("close_error", "path"),
-    ("submit_error", "absent"), ("remote_submit_error", "absent"),
+    ("submit_error", "absent"), ("remote_submit_error", "absent"), ("remote_cancelled", "absent"),
 ])
 def test_run_releases_acquired_output_handles_once_even_on_failure(tmp_path, mode, other, monkeypatch):
     from pathlib import Path
@@ -27,10 +27,13 @@ def test_run_releases_acquired_output_handles_once_even_on_failure(tmp_path, mod
     from kkrunner.targets import SshTarget
     from kkrunner.files import FileMapping
 
-    submit_only = mode.endswith("submit_error")
-    remote = mode == "remote_submit_error"
+    import asyncio
+
+    cancelled = mode == "remote_cancelled"
+    submit_only = mode.endswith("submit_error") or cancelled
+    remote = mode.startswith("remote_")
     stdout = SimpleNamespace(name=str(tmp_path / "stdout.out"), flush=Mock(),
-                             close=Mock(side_effect=OSError("cannot close output")))
+                             close=Mock(side_effect=None if cancelled else OSError("cannot close output")))
     separate = SimpleNamespace(name=str(tmp_path / "stderr.err"), flush=Mock(), close=Mock())
     stderr = {"handle": separate, "path": separate.name, "absent": None}[other]
     spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path, output_file=stdout, error_file=stderr,
@@ -56,10 +59,16 @@ def test_run_releases_acquired_output_handles_once_even_on_failure(tmp_path, mod
         if remote:
             monkeypatch.setattr(file_session_module, "prepare_submission",
                 lambda record, **kwargs: ({"directory": record.execution.directory.target}, record.files))
-        with pytest.raises(OSError, match="cannot close output"):
-            run.submit()
+        validate = Mock()
+        if cancelled:
+            stdout.close.side_effect = run.cancel
+        with pytest.raises(asyncio.CancelledError if cancelled else OSError):
+            run.submit(validate_inputs=validate if cancelled else None)
+        validate.assert_not_called()
         assert run.backend_id == (None if remote else "job-1")
-        assert run.file_state == (RunFileState.FAILED if remote else RunFileState.WAITING)
+        assert run.file_state == (RunFileState.DONE if cancelled else RunFileState.FAILED if remote else RunFileState.WAITING)
+        if cancelled:
+            assert run.state == RunState.CANCELLED and not Path(stdout.name).exists()
         assert manager.store.get(run.id) == run.record
     else:
         monkeypatch.setattr(file_session_module, "collect_results",
