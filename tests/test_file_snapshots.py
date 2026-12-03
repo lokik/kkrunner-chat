@@ -183,13 +183,16 @@ def test_snapshot_literal_names_patterns_and_roles(tmp_path):
         return FileEntry(local / name, source_root / name, **kwargs)
 
     member = FileEntry(local / "result[1].dat", source_root / "renamed.dat")
-    stream, tree, inputs = entry("stdout[1].log"), entry("tree[1]", kind="directory"), entry("TAUDIR", kind="directory")
+    stream, inputs = entry("stdout[1].log"), entry("TAUDIR", kind="directory")
+    tree = FileEntry(local / "tree[1]", source_root / "renamed-tree", kind="tree")
     source = Path(member.local_path)
     actual = local / "actual.bin"
     actual.write_bytes(b"local original")
     source.symlink_to(actual)
     nested = source_root / "nested/deep/one.dat"
     nested.parent.mkdir(parents=True)
+    (source_root / "renamed-tree").mkdir()
+    (source_root / "renamed-tree/child[2].dat").write_bytes(b"tree member")
     contents = {"renamed.dat": b"literal", "result[1].dat": b"derived decoy", "result1.dat": b"unrelated",
                 "cache.bin": b"cache", "stdout[1].log": b"stream",
                 "stdout1.log": b"unrelated", "nested/deep/one.dat": b"nested member"}
@@ -213,6 +216,11 @@ def test_snapshot_literal_names_patterns_and_roles(tmp_path):
         assert check_destination(run.files, source, allowed) == allowed
     assert actual.read_bytes() == b"local original"
     assert manager.store.get(run.id) == saved
+    assert snapshot_file(run, "tree[1]/child[2].dat") == b"tree member"
+    frozen = replace(run, files=run.files.with_outputs(OutputFiles(declarations=None,
+        members=(replace(tree, kind="directory"),))))
+    with pytest.raises(ValueError, match="not a wildcard|not a declared"):
+        snapshot_file(frozen, "tree[1]/child[2].dat")
     (source_root / "renamed.dat").unlink()
     with pytest.raises(OSError):
         snapshot_file(run, member)

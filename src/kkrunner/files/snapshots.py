@@ -18,24 +18,20 @@ def matching_file(manifest, path):
     """Find a declared concrete output, stream or cache without mutating the manifest."""
     path = os.fspath(path)
     root = manifest.mapping.local_root if manifest.mapping is not None else None
-    # A name containing glob syntax outside the literal root requires an exact member.
     literal_only = has_file_magic(path, literal_root=root)
-    patterns = {}
+    expanded = {}
     project = reference_projector(manifest, remote=False)
-    for kind, entries in manifest.outputs.result_groups():
+    for role, entries in manifest.outputs.result_groups():
         for entry in entries:
-            if not entry.is_pattern():
-                if entry.local_path == path:
-                    return entry
-            elif not literal_only and kind not in patterns and project(entry).matches(path):
-                patterns[kind] = entry
+            if not entry.is_pattern() and entry.local_path == path:
+                return entry
+            if (entry.kind == "tree" or entry.is_pattern() and not literal_only) and project(entry).matches(path):
+                if role not in expanded or entry.kind == "tree" and expanded[role].is_pattern():
+                    expanded[role] = entry
 
-    # Exact entries in either role win. Only then consult the protected
-    # namespace, once for all output patterns; cache patterns are exempt.
-    output = patterns.get("output")
-    if output is not None and not output_exclusion(manifest, manifest.inputs)(path):
-        return output
-    return patterns.get("cache")
+    # Exact entries win; explicit tree mapping precedes an inferred glob.
+    output = expanded.get("output")
+    return output if output is not None and not output_exclusion(manifest, manifest.inputs)(path) else expanded.get("cache")
 
 
 def snapshot_request(manifest, directory, file, destination):

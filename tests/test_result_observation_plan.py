@@ -215,19 +215,19 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
     monkeypatch.setattr(transport, "get_files", download)
     if rewrite:
         from kkrunner.files import availability
-        capture = availability.snapshot_result_files
+        capture = availability.capture_members
 
-        def changed(files, **kwargs):
+        def changed(entries, **kwargs):
             first.write_text("another producer")
-            return capture(files, **kwargs)
+            return capture(entries, **kwargs)
 
-        monkeypatch.setattr(availability, "snapshot_result_files", changed)
+        monkeypatch.setattr(availability, "capture_members", changed)
     collected, error = file_session_module.collect_results(
         LoopbackFileTransfer(), files, sync=False,
     )
     if rewrite:
-        assert isinstance(error, OSError) and "File identity changed before capture" in str(error)
-        assert collected.outputs.captured_at is None
+        assert error is None and collected.outputs.captured_at is not None
+        assert all(not entry.version.is_current(entry.local_path) for entry in collected.outputs.entries)
         return
     if case == "conflict" or mixed_roles:
         assert isinstance(error, ValueError)

@@ -129,7 +129,8 @@ def test_cleanup_rejects_conflicts_before_deleting_any_output(tmp_path, monkeypa
 
 
 def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp_path, monkeypatch):
-    from kkrunner.files.availability import snapshot_result_files
+    from ._helpers import collect_fixture, file_fixture
+    from kkrunner.targets import LocalTarget
 
     stream, output, literal, ignored, cache, skipped = (tmp_path / name for name in
         ("stdout[1].log", "out[1].dat", "result[1].dat", "ignored", "cache", "skipped.dat"))
@@ -159,21 +160,23 @@ def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp
         caches=(FileEntry(cache), FileEntry(tmp_path / "out-protected-cache-link*.dat", kind="pattern")),
         stdout=named, stderr=named))
     from kkrunner.files import versions
-    discovered, observed = discover_result_files(files)
-    assert {entry.local_path for entry in ordinary_outputs(discovered.outputs)
-            if entry.availability_state == "available"} == set(map(str, (output, literal, directory)))
-    assert discovered.outputs.uncollected[0].availability_state == "pending"
-    assert discovered.outputs.caches[0].availability_state == "available"
-    assert not discovered.outputs.failed_declarations
-    assert {entry.local_path for entry in discovered.outputs.caches if entry.kind == "file"} == {str(cache), str(cache_link)}
-    from kkrunner.files.snapshots import matching_file
-    assert matching_file(discovered, input_alias) is None
-    assert matching_file(discovered, cache_alias) is None
-    assert input_alias.read_text() == "input" and primary.read_text() == "primary" and scratch.read_text() == "scratch"
-    (tmp_path / "out1.dat").write_text("appeared after discovery")
+    def checkpoint(discovered):
+        assert {entry.local_path for entry in ordinary_outputs(discovered.outputs)
+                if entry.availability_state == "available"} == set(map(str, (output, literal, directory)))
+        assert discovered.outputs.uncollected[0].availability_state == "pending"
+        assert discovered.outputs.caches[0].availability_state == "available"
+        assert not discovered.outputs.failed_declarations
+        assert {entry.local_path for entry in discovered.outputs.caches if entry.kind == "file"} == {str(cache), str(cache_link)}
+        from kkrunner.files.snapshots import matching_file
+        assert matching_file(discovered, input_alias) is None
+        assert matching_file(discovered, cache_alias) is None
+        assert input_alias.read_text() == "input" and primary.read_text() == "primary" and scratch.read_text() == "scratch"
+        (tmp_path / "out1.dat").write_text("appeared after discovery")
+        return discovered
+
     with monkeypatch.context() as patch:
         patch.setattr(versions, "file_fingerprint", lambda path: pytest.fail(f"Repeated stat: {path}"))
-        captured = snapshot_result_files(discovered, sync=False, observed=observed)
+        captured = collect_fixture(file_fixture(LocalTarget(), files), sync=False, checkpoint=checkpoint)
     assert all(version.is_current(path) for path, version in captured.outputs.versions_by_path().items())
     assert set(map(Path, captured.outputs.versions_by_path())) == {stream, output, literal}
     assert captured.outputs.uncollected == files.outputs.uncollected

@@ -332,11 +332,13 @@ def test_remote_input_tree_policies(tmp_path, policy, required, reverse, missing
     ("never", "always", False), ("never", "missing", True),
 ])
 def test_remote_cache_transfers_only_changed_members_and_needed_directories(
-    tmp_path, transfer_log, input_policy, output_policy, invalid_tree,
+    tmp_path, transfer_log, input_policy, output_policy, invalid_tree, monkeypatch,
 ):
     import os
-    from ._helpers import discover_fixture, collect_fixture
+    from ._helpers import collect_fixture
     from kkrunner.client.file_access import deletion_candidates
+    from kkrunner.files import transport
+    from unittest.mock import Mock
 
     local, remote = paired_directories(tmp_path)
     names = ("unchanged-cache.dat", "mtime-cache.dat", "replaced-cache.dat")
@@ -379,7 +381,7 @@ def test_remote_cache_transfers_only_changed_members_and_needed_directories(
     if output_tree:
         (remote / "results/empty").mkdir(parents=True)
         (remote / "results/.hidden").write_text("same")
-        (remote / "results/changed").write_text("new")
+        (remote / "results/changed").write_text("new content")
     gone.unlink()
     if input_policy == "never":
         changed_kind.unlink()
@@ -408,21 +410,29 @@ def test_remote_cache_transfers_only_changed_members_and_needed_directories(
         assert (local / trees[0] / "data").read_text() == (local / "extra.cache").read_text() == "local"
         assert (local / names[2]).read_text() == "old"
         return
-    frozen = discover_fixture(session, status).outputs
-    assert frozen.cache_baselines is staged.cache_baselines
-    by_path = {entry.remote_path: entry for entry in frozen.caches}
-    assert str(gone) not in by_path
-    assert str(gone) not in deletion_candidates(session.files, remote=True)
-    assert by_path[str(changed_kind)].kind == ("directory" if input_policy == "never" else "file")
-    assert str(changed_kind) in dict(staged.cache_baselines) or output_policy == "never"
-    assert all(by_path[entry.remote_path] == entry for entry in staged.caches if entry.kind == "file")
+    query = Mock(wraps=transport.query_target_files)
+    monkeypatch.setattr(transport, "query_target_files", query)
+
+    def checkpoint(frozen_files):
+        frozen = frozen_files.outputs
+        assert frozen.cache_baselines is staged.cache_baselines
+        by_path = {entry.remote_path: entry for entry in frozen.caches}
+        assert str(gone) not in by_path
+        assert str(gone) not in deletion_candidates(frozen_files, remote=True)
+        assert by_path[str(changed_kind)].kind == ("directory" if input_policy == "never" else "file")
+        assert str(changed_kind) in dict(staged.cache_baselines) or output_policy == "never"
+        assert all(by_path[entry.remote_path] == entry for entry in staged.caches if entry.kind == "file")
+        if output_tree:
+            assert {entry.local_path for entry in frozen.members} == {
+                str(local / "results" / name) for name in ("", "empty", ".hidden", "changed")}
+            assert len(frozen.members) == 4
+            (remote / "results/changed-later").write_text("not selected")
+        return frozen_files
+
+    result = collect_fixture(session, sync=False, checkpoint=checkpoint)
     if output_tree:
-        assert {entry.local_path for entry in frozen.members} == {
-            str(local / "results" / name) for name in ("", "empty", ".hidden", "changed")}
-        assert len(frozen.members) == 4
-        (remote / "results/changed-later").write_text("not selected")
-    result = collect_fixture(session, sync=False)
-    if output_tree:
+        assert [path for call in query.call_args_list for path in call.args[1]
+                if Path(path).is_relative_to(remote / "results")] == [str(remote / "results/.hidden")]
         assert set(map(Path, result.outputs.versions_by_path())) == {local / "results/.hidden", local / "results/changed"}
         assert (local / "results/empty").is_dir()
         assert (local / "results/extra").read_text() == "preserve"

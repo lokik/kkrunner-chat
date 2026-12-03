@@ -112,7 +112,7 @@ def test_discovery_rejects_invalid_target_reply(tmp_path, reply):
         def call(self, operation, requests, **kwargs):
             first = (str(remote / ("unrelated.dat" if reply == "outside" else "part-a.dat")),
                      "directory" if reply == "wrong-kind" else "file")
-            return [[first]] if reply == "incomplete" else [[first], []]
+            return ([[first]] if reply == "incomplete" else [[first], []]), {}
 
     with pytest.raises(ValueError):
         discover_result_files(files, remote_target=Target())

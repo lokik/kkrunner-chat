@@ -443,12 +443,14 @@ def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
         complete = run.wait
 
     if stage == "checkpoint":
-        monkeypatch.setattr(file_session_module, "collect_results",
-                            lambda *a, **k: pytest.fail("No collection before a confirmed checkpoint"))
+        monkeypatch.setattr("kkrunner.files.availability.capture_members",
+                            lambda *a, **k: pytest.fail("No capture before a confirmed checkpoint"))
     elif stage == "partial" or stage.startswith("interrupted_"):
         import asyncio
 
         def interrupted(target, files, **kwargs):
+            from kkrunner.files.availability import discover_result_files
+            files = kwargs["checkpoint"](discover_result_files(files)[0])
             if stage == "interrupted_unchanged":
                 monkeypatch.setattr(RunRecord, "update_files",
                                     lambda *a, **k: pytest.fail("No changed progress to publish"))
@@ -461,7 +463,7 @@ def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
     elif phase == RunFileState.FAILED:
         def fail(*args, **kwargs):
             raise collection_error
-        monkeypatch.setattr("kkrunner.files.availability.snapshot_result_files"
+        monkeypatch.setattr("kkrunner.files.availability.capture_members"
                             if stage == "collect_results" else "kkrunner.client.file_session.validate_collection", fail)
 
     write = records.durable_write_json

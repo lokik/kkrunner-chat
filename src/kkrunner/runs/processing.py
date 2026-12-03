@@ -117,7 +117,7 @@ def finish_files(record, *, commit=None, close_error=None, collect=True, retriev
     Return (confirmed record, error). Interrupted or unconfirmed writes raise,
     retaining their recoverable checkpoint.
     """
-    from kkrunner.client.file_session import validate_collection, discover_results, collect_results
+    from kkrunner.client.file_session import collect_results
     commit = commit or (lambda operation, **fields: operation(record, **fields))
 
     if not record.state.is_terminal:
@@ -129,7 +129,7 @@ def finish_files(record, *, commit=None, close_error=None, collect=True, retriev
             record = commit(RunRecord.update_files, file_state=RunFileState.DONE)
         return record, close_error if record.is_active else None
 
-    error, observed = close_error, None
+    error = close_error
     files, target = record.files, record.execution.target
     producer_error = record.file_message if record.file_failure_phase == FailurePhase.OUTPUT else None
     skip = error is None and producer_error is None and record.failure_phase in NO_EXECUTION_FAILURES
@@ -139,35 +139,25 @@ def finish_files(record, *, commit=None, close_error=None, collect=True, retriev
             not retrieve_ended and requires_file_transfer(target, shared_filesystem=files.shared_filesystem)
         ):
             return record, None
-        discovering = files.outputs.declarations is not None
-        try:
-            validate_collection(target, files)
-            if discovering:
-                stream_decision = None
-                if record.failure_phase in (FailurePhase.FILES, FailurePhase.OUTPUT):
-                    stream_decision = "failed", record.message or "Output publication failed"
-                elif record.state == RunState.FAILED and record.failure_phase != FailurePhase.EXECUTION:
-                    stream_decision = "skipped", None
-                files, error, observed = discover_results(
-                    target, files, require_outputs=record.state == RunState.FINISHED and record.return_code == 0,
-                    local_stream_decision=stream_decision,
-                )
-        except Exception as exc:
-            files, error = None, exc
-        if discovering and error is None:
+        def checkpoint(files):
+            nonlocal record
             record = commit(RunRecord.update_files, files=files)
-            files = record.files
+            return record.files
 
-        skip = error is None and record.failure_phase in NO_EXECUTION_FAILURES
-        if error is None and not skip:
-            files, error = collect_results(
-                target, files, sync=record.durable,
-                digest_regular_files=record.requires_file_digests, observed=observed if record.requires_file_digests else None,
-            )
-            if error is not None and not isinstance(error, Exception):
-                if files is not record.files:
-                    commit(RunRecord.update_files, files=files)
-                raise error
+        stream_decision = None
+        if record.failure_phase in (FailurePhase.FILES, FailurePhase.OUTPUT):
+            stream_decision = "failed", record.message or "Output publication failed"
+        elif record.state == RunState.FAILED and record.failure_phase != FailurePhase.EXECUTION:
+            stream_decision = "skipped", None
+        files, error = collect_results(
+            target, files, require_outputs=record.state == RunState.FINISHED and record.return_code == 0,
+            local_stream_decision=stream_decision, sync=record.durable,
+            digest_regular_files=record.requires_file_digests, checkpoint=checkpoint,
+        )
+        if error is not None and not isinstance(error, Exception):
+            if files is not record.files:
+                commit(RunRecord.update_files, files=files)
+            raise error
     record = commit(RunRecord.settle_collection, files=files, collection_error=error, skip=skip)
     if record.file_state == RunFileState.FAILED and (
             error is None or record.file_failure_phase == FailurePhase.OUTPUT):

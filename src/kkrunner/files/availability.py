@@ -16,7 +16,7 @@ from functools import cache, partial
 
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.support.durability import sync_directories
-from kkrunner.files.paths import discovered_paths, local_path_identities
+from kkrunner.files.paths import discovered_paths, local_path_identities, reference_projector
 from kkrunner.files.queries import checked_files, discover_members, expand_file_patterns
 from kkrunner.support.decorators import depends_on, portable
 
@@ -54,6 +54,13 @@ def prepare_target_outputs(request):
     import os
     import shutil
     import stat
+    from pathlib import Path
+
+    def mode_at(path):
+        try:
+            return os.lstat(path).st_mode
+        except (FileNotFoundError, NotADirectoryError):
+            return 0
 
     streams = {p for p in (request.get("output_file"), request.get("error_file")) if p}
     declarations = request.get("output_declarations", ())
@@ -63,10 +70,8 @@ def prepare_target_outputs(request):
     expanded = expand_file_patterns(path for path, kind in (*protection, *declarations) if kind == "pattern")
     candidates = {request["stdin"]: False} if request.get("stdin") else {}
     for path, kind in protection:
-        if kind == "pattern":
-            candidates.update((name, candidates.get(name, False)) for name in expanded[path])
-        else:
-            candidates[path] = candidates.get(path, False) or kind in ("directory", "tree")
+        for name in expanded[path] if kind == "pattern" else (path,):
+            candidates[name] = candidates.get(name, False) or kind in ("directory", "tree")
 
     protected, protected_inodes, protected_directories = set(), set(), set()
     for candidate, directory in candidates.items():
@@ -111,12 +116,10 @@ def prepare_target_outputs(request):
             root = os.path.commonpath((declaration,))
             if root == os.sep or os.path.commonpath((root, request["directory"])) == root:
                 raise ValueError("Refusing to clear a root or working directory: " + declaration)
-            cursor = declaration
-            while cursor != os.path.dirname(cursor):
-                if os.path.islink(cursor):
-                    raise ValueError("Directory output crosses a symbolic link: " + declaration)
-                cursor = os.path.dirname(cursor)
-            if os.path.lexists(declaration) and not os.path.isdir(declaration):
+            mode = mode_at(declaration)
+            if stat.S_ISLNK(mode) or any(stat.S_ISLNK(mode_at(parent)) for parent in Path(declaration).parents[:-1]):
+                raise ValueError("Directory output crosses a symbolic link: " + declaration)
+            if mode and not stat.S_ISDIR(mode):
                 raise ValueError("Declared directory output is not a directory: " + declaration)
             if any(os.path.commonpath((root, candidate)) == root for candidate in protected):
                 raise ValueError("Directory output contains input/cache: " + declaration)
@@ -128,16 +131,16 @@ def prepare_target_outputs(request):
                 if wildcard:
                     continue
                 raise ValueError("Explicit output conflicts with input/cache: " + path)
-            if not directory and os.path.exists(path) and not wildcard and not (
-                os.path.islink(path) or os.path.isfile(path)
-            ):
+            if not directory and not wildcard and (mode := mode_at(path)) and not (
+                    stat.S_ISLNK(mode) or stat.S_ISREG(mode)):
                 raise IsADirectoryError(path)
             removable[path] = directory
 
     for path, directory in removable.items():
-        if directory and os.path.isdir(path):
+        mode = mode_at(path)  # Fresh evidence after preflight.
+        if directory and stat.S_ISDIR(mode):
             shutil.rmtree(path)
-        elif os.path.islink(path) or os.path.isfile(path):
+        elif stat.S_ISLNK(mode) or stat.S_ISREG(mode):
             os.unlink(path)
 
 
@@ -306,7 +309,7 @@ def observe_members(requests, *, target=None, root=None, reject_file_aliases=Fal
     return checked_files(evidence) if evidence is not None else None
 
 
-def materialize_inputs(manifest, *, remote_target=None, separate=False, observations=None):
+def materialize_inputs(manifest, *, remote_target=None, separate=False, observations=None, digest_inputs=True):
     """Freeze input and cache members once, after preprocessing.
 
     The ordered mapping is keyed by execution pathname. Requiredness
@@ -338,14 +341,30 @@ def materialize_inputs(manifest, *, remote_target=None, separate=False, observat
                                  entry.kind == "tree" and policy != FileSyncPolicy.NEVER))
         evidence = observe_members(local, root=local_root, reject_file_aliases=not is_local,
                                    digest=None if separate else False)
-    # With no input transfer, cache-only trees can be selected at baseline capture.
-    remote = dict.fromkeys((entry.remote_path, entry.kind) for role, entries in declarations.items() for entry in entries
-                           if separate and entry.kind == "tree" and (
-                               role == "input" or policy != FileSyncPolicy.NEVER
-                               or manifest.output_sync == FileSyncPolicy.NEVER))
-    observe_members(remote, target=remote_target, root=remote_root)
-
     map_other = None if is_local else cache(partial(manifest.mapping.map_local, resolve=False))
+    remote = dict.fromkeys((entry.remote_path, entry.kind) for entries in declarations.values()
+                           for entry in entries if separate and entry.kind == "tree")
+    verify = separate and policy == FileSyncPolicy.NEVER
+    baselines = ()
+    if verify:
+        primary = reference_projector(manifest, remote=False)(entry) if (entry := manifest.input) else None
+        digest = []
+        for entry in manifest.inputs:
+            requests = (((os.fspath(map_other(path)), kind, path) for path, kind in local[local_request(entry)])
+                        if entry.kind == "pattern" else ((entry.remote_path, entry.kind, entry.local_path),))
+            for path, kind, source in requests:
+                remote[path, kind] = None
+                if digest_inputs or primary is not None and primary.matches(source):
+                    digest.append((path, kind))
+        cache_requests = tuple((entry.remote_path, entry.kind) for entry in declarations["cache"]
+                               if manifest.output_sync != FileSyncPolicy.NEVER)
+        remote.update(dict.fromkeys(cache_requests))
+        evidence = observe_members(remote, target=remote_target, root=remote_root,
+                                   digest=digest if manifest.inputs or cache_requests else None) or {}
+        baselines = tuple({path: evidence[path]["fingerprint"] for key in cache_requests
+                           for path, _ in remote[key]}.items())
+    else:
+        observe_members(remote, target=remote_target, root=remote_root)
 
     plan, input_targets = {}, ()
     for role, entries in declarations.items():
@@ -353,7 +372,7 @@ def materialize_inputs(manifest, *, remote_target=None, separate=False, observat
             syntax = entry.kind
             required = role == "input" and not entry.optional
             local_members = local.get(local_request(entry), ())
-            remote_members = remote.get((entry.remote_path, syntax), ())
+            remote_members = remote.get((entry.remote_path, syntax), ()) if syntax == "tree" else ()
             if syntax in ("file", "directory"):
                 if separate:
                     local_members = ((entry.local_path, syntax),)
@@ -379,7 +398,12 @@ def materialize_inputs(manifest, *, remote_target=None, separate=False, observat
                     pass
         if role == "input":
             input_targets = tuple(plan)
-    return plan, input_targets, evidence
+    if verify:
+        for target in input_targets:
+            if plan[target].kind == "file" and (target not in evidence or
+                    not stat.S_ISREG(evidence[target]["fingerprint"].mode)):
+                del plan[target]
+    return plan, input_targets, evidence, baselines
 
 
 def result_discovery_plan(outputs, *, remote=False):
@@ -415,8 +439,7 @@ def discover_result_files(files, *, remote_target=None, require_outputs=True):
     declarations, requests = result_discovery_plan(files.outputs, remote=remote_target is not None)
     mapping = files.mapping
     root = None if mapping is None else mapping.remote_root if remote_target is not None else mapping.local_root
-    evidence = observe_members(requests, target=remote_target, root=root,
-                               digest=False if remote_target is None else None)
+    evidence = observe_members(requests, target=remote_target, root=root, digest=False)
     remote_to_local = mapping.map_remote if remote_target is not None and mapping is not None else None
 
     return files.with_outputs(materialize_results(
@@ -425,9 +448,10 @@ def discover_result_files(files, *, remote_target=None, require_outputs=True):
     )), evidence
 
 
-def capture_members(entries, *, sync, digest_regular_files=True, root=None, supplied=None, excluded=(), observed=None):
-    """Capture a concrete batch and synchronize its verified filesystem objects."""
-    supplied, observed = supplied or {}, observed or {}
+def capture_members(entries, *, sync, digest_regular_files=True, root=None, supplied=None, excluded=(), observed=None,
+                    confirmed=None):
+    """Capture missing identities and synchronize the batch's directory entries."""
+    supplied, observed, confirmed = supplied or {}, observed or {}, confirmed or {}
     entries = tuple(entry for entry in entries if entry.local_path is not None
                     and entry.local_path not in excluded)
     versions = {entry.local_path: entry.version for entry in entries
@@ -442,11 +466,12 @@ def capture_members(entries, *, sync, digest_regular_files=True, root=None, supp
     for path, receipt in sorted(versions.items()):
         if receipt is not None and digest_regular_files and receipt.digest is None:
             raise FileVersionCaptureError(f"Published output has no content identity: {path}")
-        versions[path] = FileVersion.capture(
-            path, digest=digest_regular_files, strict=True,
-            expected=receipt if receipt is not None else supplied.get(path),
-            fingerprint=None if receipt is not None else observed.get(path, {}).get("fingerprint"), sync=sync,
-        )
+        if "version" not in confirmed.get(path, {}):
+            versions[path] = FileVersion.capture(
+                path, digest=digest_regular_files, strict=True,
+                expected=receipt if receipt is not None else supplied.get(path),
+                fingerprint=None if receipt is not None else observed.get(path, {}).get("fingerprint"), sync=sync,
+            )
         if sync:
             directories.add(os.path.dirname(path))
     if sync:
@@ -464,7 +489,7 @@ def _local_members(files, *, require_outputs, digest=None):
     observed = observe_members(requests, digest=digest)
     inputs = files.input_members
     if files.input_declarations is not None:
-        selected, _, _ = materialize_inputs(files, observations=requests)
+        selected, _, _, _ = materialize_inputs(files, observations=requests)
         inputs = tuple(selected.values())
     outputs = materialize_results(files,
         ((role, entry, requests[request]) for role, entry, request in declarations),
@@ -503,17 +528,3 @@ def capture_local_manifest(files, *, versions=None, excluded=(), require_outputs
     outputs = outputs.publish_results(updates, captured_at=datetime.now(timezone.utc).isoformat())
     return replace(files, input_declarations=None, input_members=inputs, outputs=outputs)
 
-
-def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True, observed=None):
-    """Capture resolved files without discovering declarations again."""
-    outputs = result_files.outputs
-    if outputs.captured_at is not None:
-        return result_files
-    if failure := outputs.first_failed_file:
-        raise OSError(failure.availability_message or "File collection failed")
-    if outputs.declarations is not None:
-        raise ValueError("File capture requires materialized output membership")
-    versions = capture_members(outputs.members, sync=sync, digest_regular_files=digest_regular_files, observed=observed,
-                               root=result_files.mapping.local_root if result_files.mapping is not None else None)
-    return result_files.with_outputs(outputs.publish_results({path: {"version": version} for path, version in versions.items()},
-                                                captured_at=datetime.now(timezone.utc).isoformat()))

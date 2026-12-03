@@ -210,7 +210,7 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
     ]
     target = factory()
     operation = Operation.standalone(queries.discover_members)
-    reply, evidence = target.call(operation, requests, root=str(root), digest={str(tree / "a.dat"): 4, str(tree / ".hidden.dat"): 4})
+    reply, evidence = target.call(operation, requests, root=str(root), digest=[("TAU[1]/a.dat", "file")])
     groups = [list(map(tuple, members)) for members in reply]
     assert groups == [
         [(str(root / "literal[1].dat"), "file")],
@@ -277,7 +277,7 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
     for kinds in (("directory", "file"), ("file", "directory")):
         typed = [(str(root / name), kind) for kind in kinds
                  for name in ("literal[1].dat", "TAU[1]", "file-link", "dir-link", "missing-link")]
-        observed, metadata = target.call(operation, typed, digest={})
+        observed, metadata = target.call(operation, typed, digest=False)
         for (path, kind), members in zip(typed, observed, strict=True):
             name = os.path.basename(path)
             present = (kind == "file" and name in ("literal[1].dat", "file-link")

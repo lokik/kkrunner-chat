@@ -43,7 +43,7 @@ def archive_compression(target):
 
 
 def _transfer_files(target, files, source_directory, destination_directory, *, upload,
-                          overwrite=True, results=None, best_effort=False):
+                          overwrite=True, results=None, best_effort=False, sync=False):
     if not target.supports_file_transfer:
         raise NotImplementedError("Target does not transfer files")
     local = Path(source_directory if upload else destination_directory).expanduser().resolve()
@@ -81,7 +81,7 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
         nonlocal receipts
         # Keep ownership even if the RPC fails after the callback returns.
         receipts = receive_archive(destination_root, compression, stream=stream,
-                                   files=members, best_effort=best_effort)
+                                   files=members, best_effort=best_effort, sync=sync)
 
     try:
         target.call_stream(
@@ -110,7 +110,7 @@ def put_files(target, files, source_directory, destination_directory, *, overwri
 
 
 def get_files(target, files, source_directory, destination_directory, *, results=None,
-                    overwrite=True, best_effort=False):
+                    overwrite=True, best_effort=False, sync=False):
     """Return one absolute-destination map of FileVersions or error messages.
 
     An optional results mapping is populated and returned, preserving
@@ -123,7 +123,7 @@ def get_files(target, files, source_directory, destination_directory, *, results
     """
     return _transfer_files(target, files, source_directory, destination_directory,
                                  upload=False, results=results,
-                                 overwrite=overwrite, best_effort=best_effort)
+                                 overwrite=overwrite, best_effort=best_effort, sync=sync)
 
 
 def query_target_files(target, sources, *, digest=False):

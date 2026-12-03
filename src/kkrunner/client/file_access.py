@@ -5,7 +5,7 @@ import posixpath
 from pathlib import Path
 from subprocess import SubprocessError
 
-from kkrunner.files.paths import directory_entry_path, relative_local_path
+from kkrunner.files.paths import directory_entry_path, discovered_paths, relative_local_path
 from kkrunner.targets.contracts import Operation
 from kkrunner.files.versions import FileVersion
 from kkrunner.files.queries import remote_file_cleanup
@@ -52,7 +52,7 @@ def plan_result_downloads(mapping, requests, version_at=None, *, overwrite=False
     return transfers, errors
 
 
-def download_result_files(target, mapping, transfers, *, overwrite, mark, digest=True, best_effort=False):
+def download_result_files(target, mapping, transfers, *, overwrite, mark, digest=True, best_effort=False, sync=False):
     """Download exact remote members and publish results to their aliases."""
     if not transfers:
         return
@@ -63,7 +63,7 @@ def download_result_files(target, mapping, transfers, *, overwrite, mark, digest
             target, ((remote, path, expected if expected is not None else digest)
                      for path, (remote, expected, _) in transfers.items()),
             source_directory=mapping.remote_root, destination_directory=mapping.local_root,
-            results=received, overwrite=overwrite, best_effort=best_effort,
+            results=received, overwrite=overwrite, best_effort=best_effort, sync=sync,
         )
     except (OSError, SubprocessError, RuntimeError) as exc:
         if not best_effort:
@@ -81,7 +81,7 @@ def snapshot_file(run, file, *, destination=None):
     """Read or copy a declared file using the recorded filesystem target."""
     execution, files = run.execution, run.files
     if execution is None or (execution.backend_id is None and files.outputs.captured_at is None):
-        raise RuntimeError("Run has not been submitted and has no captured artifacts")
+        raise RuntimeError("Run has not been submitted and has no captured files")
     target = execution.target
     local = target.is_local or files.shared_filesystem
     if not local and not target.available:
@@ -91,9 +91,11 @@ def snapshot_file(run, file, *, destination=None):
     source_root = None
     if mapping is not None:
         mapping.check_local_root()
-        if local or (entry.local_path == path and entry.remote_path is not None):
-            relative = relative_local_path(path, mapping.local_root)
-            path = Path(mapping.local_root) / relative if local else entry.remote_path
+        if local:
+            path = Path(mapping.local_root) / relative_local_path(path, mapping.local_root)
+        elif entry.remote_path is not None and (entry.local_path == path or entry.kind == "tree"):
+            relative_local_path(path, mapping.local_root)
+            path = discovered_paths(entry, path, map_other=mapping.map_local)[1] if entry.kind == "tree" else entry.remote_path
         else:
             path = mapping.map_local(path)
         source_root = None if local else mapping.remote_root
