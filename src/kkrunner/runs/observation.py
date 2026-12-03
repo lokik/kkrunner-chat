@@ -9,7 +9,7 @@ from kkrunner.client.output import output_options
 from kkrunner.execution import ExecutionStatus, RunFileState, RunState
 from kkrunner.runs import files as run_files
 from kkrunner.runs.processing import finish_files
-from kkrunner.runs.records import validate_record_identity
+from kkrunner.runs.records import RunRecord, validate_record_identity
 from kkrunner.runs.stores import file_ownership, resolve_record
 from kkrunner.backends.support.messages import status_reply
 from kkrunner.files.fingerprints import FileFingerprint
@@ -94,27 +94,43 @@ def follow_record(record, on_output, *, from_start=False):
 
 
 def apply_file_observation(record, *, status=None, before=None, collect=False,
-                            retrieve_ended=False):
-    """Merge facts and settle a stored record under its file reservation."""
-    # Only an unobserved terminal publication needs the ownership decision.
+                           retrieve_ended=False, busy=False, commit=None):
+    """Publish independent observations for both live and historical records.
+
+    A live file owner excludes collection by other operations. An untracked
+    record needs no store lease; the caller serializes its local operations.
+    """
+    def publish(recover=False):
+        nonlocal record, status
+        if status is not None:
+            fields = dict(before=before, recover_unobserved=recover)
+            record = (record.update_native(status, **fields) if commit is None else
+                      commit(RunRecord.update_native, status, **fields))
+            status = None
+
+    if busy:
+        publish()
+        return record
+
+    # Known producer facts never require file ownership to be committed.
     if status is not None and (status.output_pending is not None or not record.native_observation_pending):
-        record = record.update_native(status, before=before)
-        status = None
+        publish(recover=record.store is None)
     if status is None and not record.collection_pending():
         return record
     with ExitStack() as ownership:
-        owned = None
+        owned = record.store is None
         try:
-            store, owned = ownership.enter_context(file_ownership(record, required=False))
+            if not owned:
+                store, owner = ownership.enter_context(file_ownership(record, required=False))
+                owned = owner is not None
         finally:
-            # Native facts must be recorded even if claiming the files fails.
             if status is not None:
-                record = record.update_native(status, before=before, recover_unobserved=owned is not None)
-            elif owned is not None:
+                publish(recover=owned)
+            elif owned and record.store is not None:
                 record = resolve_record(record, store)
-        if owned is not None and record.collection_pending():
+        if owned and record.collection_pending():
             return finish_observed_files(
-                record, ownership, collect=collect, retrieve_ended=retrieve_ended,
+                record, ownership, collect=collect, retrieve_ended=retrieve_ended, commit=commit,
             )
         return record
 
