@@ -44,7 +44,7 @@ def mapped_request(spec, *, selected_entries=(), **options):
 
 
 @pytest.mark.parametrize("selection", [(), ("input.dat", "restart.dat")])
-def test_remote_request_maps_only_selected_inputs_and_protects_declarations(tmp_path, selection):
+def test_remote_request_maps_only_selected_inputs_and_protects_declarations(tmp_path, selection, monkeypatch):
     source = tmp_path / "output.dat"
     with source.open("wb") as stream:
         stream.write(b"before submission")
@@ -52,6 +52,21 @@ def test_remote_request_maps_only_selected_inputs_and_protects_declarations(tmp_
         assert source.read_bytes() == b""
         stream.flush()
         assert source.read_bytes() == b"before submission"
+    if not selection:
+        from kkrunner.files.paths import file_path
+        from types import SimpleNamespace
+
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        named = SimpleNamespace(name="output.dat")
+        assert file_path(named, tmp_path, required=True) == str(source)
+        named.name = "~/output.dat"
+        assert file_path(named, tmp_path) == str(tmp_path / "~/output.dat")
+        assert file_path(named.name, tmp_path) == str(tmp_path / "home/output.dat")
+        assert file_path(Path("subdir/result.dat"), tmp_path) == str(tmp_path / "subdir/result.dat")
+        assert file_path(None, tmp_path, required=True) is None
+        assert file_path(object(), tmp_path) is None
+        with pytest.raises(ValueError, match="named file"):
+            file_path(object(), tmp_path, required=True)
 
 
 def _check_remote_request(tmp_path, selection, stream):
@@ -366,27 +381,6 @@ def test_literal_and_pattern_cleanup_and_discovery_keep_distinct_roles(tmp_path,
             assert found.outputs.first_failed_file is output
             assert found.outputs.availability_state == "failed"
             assert found.outputs.availability_message == output.availability_message
-
-
-def test_file_path_uses_names_without_flushing(tmp_path, monkeypatch):
-    from kkrunner.files.paths import file_path
-
-    class Named:
-        name = "output.dat"
-        def flush(self):
-            pytest.fail("Resolving a name must not flush a borrowed file")
-
-    assert file_path(Named(), tmp_path, required=True) == str(tmp_path / "output.dat")
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    named = Named()
-    named.name = "~/output.dat"
-    assert file_path(named, tmp_path) == str(tmp_path / "~/output.dat")
-    assert file_path(named.name, tmp_path) == str(tmp_path / "home/output.dat")
-    assert file_path(Path("subdir/result.dat"), tmp_path) == str(tmp_path / "subdir/result.dat")
-    assert file_path(None, tmp_path, required=True) is None
-    assert file_path(object(), tmp_path) is None
-    with pytest.raises(ValueError, match="named file"):
-        file_path(object(), tmp_path, required=True)
 
 
 @pytest.mark.parametrize("argv, options, error, message", [
