@@ -26,23 +26,29 @@ def prepared_argv(monkeypatch, tmp_path, mpi, *available):
     return tuple(argv)
 
 
-@pytest.mark.parametrize(
-    "slurm, available, expected, count",
-    [
-        (True, ("srun", "mpirun"), "srun", True),
-        (True, ("mpirun", "mpiexec"), "mpirun", True),
-        (False, ("srun", "mpiexec"), "mpiexec", True),
-        (False, ("mpirun.opmpirun", "mpirun.mpich"), "mpirun.opmpirun", True),
-        (True, ("srun",), "srun", 4), (False, ("mpirun",), "mpirun", 4),
-    ],
-)
-def test_mpi_launcher_selection_and_probe_order(monkeypatch, tmp_path, slurm, available, expected, count):
+@pytest.mark.parametrize("slurm, available, expected, count, affinity", [
+    (True, ("srun", "mpirun"), "srun", True, None),
+    (True, ("mpirun", "mpiexec"), "mpirun", True, None),
+    (False, ("srun", "mpiexec"), "mpiexec", True, None),
+    (False, ("mpirun.opmpirun", "mpirun.mpich"), "mpirun.opmpirun", True, None),
+    (True, ("srun",), "srun", 4, None), (False, ("mpirun",), "mpirun", 4, None),
+    *((False, ("mpirun",), "serial" if affinity == {3} else "mpirun", "auto", affinity)
+      for affinity in (None, {2, 7}, {3})),
+])
+def test_mpi_launcher_selection_and_probe_order(monkeypatch, tmp_path, slurm, available, expected, count, affinity):
     if slurm:
         monkeypatch.setenv("SLURM_NODELIST", "node[01-02]")
     else:
         monkeypatch.delenv("SLURM_NODELIST", raising=False)
-    options = () if count is True else ("-n" if slurm else "-np", str(count))
-    assert prepared_argv(monkeypatch, tmp_path, MpiSpec.from_value(count), *available) == (expected, *options, "parallel")
+    if count == "auto":
+        if affinity is None:
+            monkeypatch.delattr(os, "sched_getaffinity", raising=False)
+        else:
+            monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: affinity, raising=False)
+    options = () if count in (True, "auto") else ("-n" if slurm else "-np", str(count))
+    assert prepared_argv(monkeypatch, tmp_path, MpiSpec.from_value(count), *available) == (
+        ("serial",) if expected == "serial" else (expected, *options, "parallel")
+    )
 
 
 def test_mpi_spec_distinguishes_required_auto_and_explicit_launchers(tmp_path):
@@ -70,19 +76,6 @@ def test_mpi_spec_distinguishes_required_auto_and_explicit_launchers(tmp_path):
     assert MpiSpec.from_value(args).launcher == (str(launcher), "--bind")
     with pytest.raises(ValueError, match="nonempty strings"):
         MpiSpec.from_value((launcher, ""))
-
-
-@pytest.mark.parametrize("affinity", [None, {2, 7}, {3}])
-def test_auto_mpi_launcher_selection_respects_cpu_affinity(monkeypatch, tmp_path, affinity):
-    if affinity is None:
-        monkeypatch.delattr(os, "sched_getaffinity", raising=False)
-    else:
-        monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: affinity, raising=False)
-    monkeypatch.delenv("SLURM_NODELIST", raising=False)
-
-    assert prepared_argv(monkeypatch, tmp_path, MpiSpec.from_value("auto"), "mpirun") == (
-        ("serial",) if affinity == {3} else ("mpirun", "parallel")
-    )
 
 
 @pytest.mark.parametrize("mode, named, warn, remote", [

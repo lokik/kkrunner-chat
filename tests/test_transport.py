@@ -199,6 +199,13 @@ def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path
     if compression == "in_process":
         with pytest.raises(FileNotFoundError):
             file_transport.get_files(target, [("missing", "missing", False)], remote, returned)
+        def unexpected(*args, **kwargs):
+            pytest.fail("Invalid or empty member selection must not start a transfer")
+        monkeypatch.setattr(LoopbackFileTransfer, "call_stream", unexpected)
+        for transfer in (file_transport.put_files, file_transport.get_files):
+            with pytest.raises(TypeError):
+                transfer(target, [("literal[1].dat", "first", None)], source, remote)
+            assert transfer(target, (), source, remote) == {}
     if compression is None:
         # Exact requests may follow a cross-root alias; mapped batches cannot.
         source_alias = remote / "alias"
@@ -217,6 +224,13 @@ def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path
         source_alias.symlink_to(remote / "literal[1].dat")
         assert _download_one(target, source_alias, confined, source_directory=remote, overwrite=False).is_current(confined)
         assert confined.read_bytes() == b"content"
+        for policy, receipt in ((True, {}), (True, {"first": "bad digest"}),
+                (True, {"first": ["0" * 64, []]}), ("1" * 64, {"first": "0" * 64}),
+                (False, {"first": "0" * 64})):
+            with monkeypatch.context() as patch:
+                patch.setattr(_LoopbackSshTransport, "_exchange_stream", lambda *a, **k: receipt)
+                with pytest.raises(OSError, match="file transfer"):
+                    file_transport.put_files(target, [("literal[1].dat", "first", policy)], source, remote)
 
 
 @pytest.mark.parametrize("factory", (LocalTarget, _LoopbackSshTransport))
@@ -495,21 +509,6 @@ def test_download_publication_requires_successful_verified_transfer(tmp_path, mo
     )
 
 
-@pytest.mark.parametrize("policy, reply", [(True, {}), (True, {"file": "bad digest"}),
-    (True, {"file": ["0" * 64, []]}), ("1" * 64, {"file": "0" * 64}), (False, {"file": "0" * 64})])
-def test_ssh_upload_rejects_invalid_digest_receipt(tmp_path, policy, reply):
-    source, destination = tmp_path / "source", tmp_path / "destination"
-    source.mkdir()
-    (source / "file").write_bytes(b"payload")
-
-    class Target(_LoopbackSshTransport):
-        def _exchange_stream(self, *args, **kwargs):
-            return reply
-
-    with pytest.raises(OSError, match="file transfer"):
-        file_transport.put_files(Target(compression=None), [("file", "file", policy)], source, destination)
-
-
 def test_stream_rpc_is_not_an_archive_protocol():
     from kkrunner.support.decorators import portable
 
@@ -608,17 +607,3 @@ def test_get_files_batches_independent_failures_and_required_digests(tmp_path, m
     assert not (destination / "missing").exists()
     assert (destination / "collision").read_bytes() == b"keep"
     assert not list(destination.rglob(".*.tmp"))
-
-
-@pytest.mark.parametrize("upload, policy, error", [(True, None, TypeError), (False, None, TypeError)])
-def test_invalid_or_empty_transfer_does_not_start_rpc(tmp_path, upload, policy, error):
-    class Target(LoopbackFileTransfer):
-        def call_stream(self, *args, **kwargs):
-            pytest.fail("Invalid or empty member selection must not start a transfer")
-
-    target = Target()
-    transfer = file_transport.put_files if upload else file_transport.get_files
-    with pytest.raises(error):
-        transfer(target, [("file", "file", policy)], tmp_path / "source", tmp_path / "destination")
-    assert transfer(target, (), tmp_path, tmp_path) == {}
-
