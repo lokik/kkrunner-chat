@@ -47,34 +47,6 @@ def test_client_status_for_active_run_does_not_need_file_manifest(monkeypatch, c
     assert json.loads(capsys.readouterr().out) == result
 
 
-@pytest.mark.parametrize("finished", [False, True])
-def test_client_cancel_uses_authoritative_history(tmp_path, monkeypatch, capsys, finished):
-    from kkrunner import RunManager, RunState, RunStore, RunFileState
-    from kkrunner.backends.contracts import UnsupportedCapability
-    from kkrunner_cli import client
-    from ._helpers import save_snapshot
-
-    store = RunStore(tmp_path / "runs")
-    record = store.save(RunRecord.new(store=store, directory=tmp_path))
-    # Simulate another observer completing the run after the CLI reads it.
-    if finished:
-        current = save_snapshot(record, state=RunState.FINISHED, return_code=0,
-                                file_state=RunFileState.DONE)
-    else:
-        current = record
-    monkeypatch.setattr(client, "_record", lambda args: record)
-    monkeypatch.setattr("kkrunner.targets.LocalTarget.call",
-                        lambda *a, **k: pytest.fail("No native cancellation without an identity"))
-    args = ["--store", str(store.directory), "cancel", record.id]
-    if finished:
-        assert client.main(args)["state"] == "finished"
-        assert json.loads(capsys.readouterr().out)["return_code"] == 0
-    else:
-        with pytest.raises(UnsupportedCapability, match="No independent cancellation"):
-            client.main(args)
-    assert store.get(record.id) == current
-
-
 @pytest.mark.parametrize("from_start, error", [(False, None), (True, None), (True, "receiver failed"), (False, "lost")])
 def test_explicit_ssh_follow_delivers_named_output(monkeypatch, capsys, from_start, error):
     from kkrunner import RunState

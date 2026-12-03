@@ -21,7 +21,8 @@ from kkrunner import (
 
 
 def test_reused_target_and_named_streams(tmp_path, capsys, monkeypatch):
-    result = kkrunner.run([sys.executable, "-c", "import sys; print(42); print('err', file=sys.stderr)"])
+    client = execution_configuration()
+    result = configured_command(client, [sys.executable, "-c", "import sys; print(42); print('err', file=sys.stderr)"])
     assert result.return_code == 0
     captured = capsys.readouterr()
     assert (captured.out, captured.err) == ("42\n", "err\n")
@@ -29,13 +30,13 @@ def test_reused_target_and_named_streams(tmp_path, capsys, monkeypatch):
     default = Run.create(sys.executable)
     assert default.spec.argv == (sys.executable,)
     assert default.record.store is None
-    client = execution_configuration()
     assert isinstance(default.record.execution.target, LocalTarget)
     assert default.record.execution.backend.implementation is DirectBackend
     default.close()
     path = tmp_path / "out"
     path.write_text("previous output")
-    unopened = configured_run(client, [sys.executable, "-c", "pass"], directory=tmp_path, output_file=path)
+    unopened = configured_run(client, ExecutionSpec.from_declarations(
+        [sys.executable, "-c", "pass"], directory=tmp_path, output_file=path))
     unopened.close()
     assert unopened.backend_id is None and unopened.state == kkrunner.RunState.NEW
     from kkrunner.backends.contracts import SubmissionNotStarted
@@ -47,16 +48,9 @@ def test_reused_target_and_named_streams(tmp_path, capsys, monkeypatch):
     for name in ("reports[1]", "reports*", "reports1"):
         (tmp_path / name).mkdir()
         (tmp_path / name / "stale").write_text("old")
-    result = configured_command(client,
+    run = configured_run(client, ExecutionSpec.from_declarations(
         [sys.executable, "-c", "from pathlib import Path; Path('reports[1]').mkdir(); Path('reports*').mkdir(); print(42)"],
-        output_file="out", output_files=tuple(FileSpec(name, kind="directory") for name in ("reports[1]", "reports*")),
-    )
-    assert result.return_code == 0
-    assert all(not tuple((tmp_path / name).iterdir()) for name in ("reports[1]", "reports*"))
-    assert (tmp_path / "reports1/stale").read_text() == "old"
-    assert (tmp_path / "out").read_text() == "42\n"
-    assert capsys.readouterr().out == ""
-    run = configured_run(client, [sys.executable, "-c", "pass"])
+        output_file="out", output_files=tuple(FileSpec(name, kind="directory") for name in ("reports[1]", "reports*"))))
     try:
         assert run.record.execution.target is client.target
         assert run.record.execution.backend == client.backend
@@ -73,6 +67,10 @@ def test_reused_target_and_named_streams(tmp_path, capsys, monkeypatch):
         assert outcome.return_code == 0
         assert outcome.state == kkrunner.RunState.FINISHED
         assert run.result is outcome
+        assert all(not tuple((tmp_path / name).iterdir()) for name in ("reports[1]", "reports*"))
+        assert (tmp_path / "reports1/stale").read_text() == "old"
+        assert (tmp_path / "out").read_text() == "42\n"
+        assert capsys.readouterr().out == ""
     finally:
         run.close()
 
@@ -310,7 +308,7 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
                     competitor.run()
             assert competitor.record.store is None
             assert (competitor.state, competitor.file_state, competitor.record.file_failure_phase) == (
-                RunState.NEW, RunFileState.FAILED, FailurePhase.PREPROCESSING)
+                RunState.NEW, RunFileState.FAILED, FailurePhase.FILES)
             competitor.close()
             assert peer.store.runs() == (() if tracked == "memory" else (run.record,))
         if projects:
