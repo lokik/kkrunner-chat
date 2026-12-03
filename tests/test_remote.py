@@ -322,6 +322,8 @@ def test_remote_cache_transfers_only_changed_members_and_needed_directories(
     tmp_path, transfer_log, input_policy, output_policy, invalid_tree,
 ):
     import os
+    from ._helpers import discover_fixture, collect_fixture
+    from kkrunner.client.file_access import deletion_candidates
 
     local, remote = paired_directories(tmp_path)
     names = ("unchanged-cache.dat", "mtime-cache.dat", "replaced-cache.dat")
@@ -333,17 +335,43 @@ def test_remote_cache_transfers_only_changed_members_and_needed_directories(
     for name in trees[:2]:
         (remote / name).mkdir()
         (remote / name / "data").write_text("cache")
+    changed_tree = remote / trees[1]
+    gone, changed_kind = changed_tree / "gone", changed_tree / "changed-kind"
+    gone.write_text("obsolete")
+    changed_kind.write_text("old file")
+    output_tree = output_policy == "changed"
+    output_declarations = ()
+    if output_tree:
+        (local / "results").mkdir()
+        for name, value in ((".hidden", "same"), ("changed", "old"), ("extra", "preserve")):
+            (local / "results" / name).write_text(value)
+        required = input_policy == "changed"
+        output_declarations = (FileSpec("results/changed", optional=True),
+            FileSpec("results/empty", kind="directory", optional=True),
+            FileSpec("results", kind="directory", optional=not required),
+            FileSpec("results/chang*", kind="pattern", optional=not required))
     if invalid_tree:
         (local / trees[0]).mkdir()
         (local / trees[0] / "data").write_text("local")
         (local / "extra.cache").write_text("local")
         (remote / "extra.cache").write_text("remote")
     spec = ExecutionSpec.from_declarations(("unused",), directory=local,
+        output_files=output_declarations,
         cache_files=(*names, *(FileSpec(name, kind="directory") for name in trees),
                      *(("*.cache",) if invalid_tree else ())),
         **_launch(local, remote, input_files=input_policy, output_files=output_policy))
     _, session = mapped_file_session(_executor(), spec)
     _, session.files = file_session_module.prepare_submission(session.record, spec=spec, sync=False)
+    staged = session.files.outputs
+    if output_tree:
+        (remote / "results/empty").mkdir(parents=True)
+        (remote / "results/.hidden").write_text("same")
+        (remote / "results/changed").write_text("new")
+    gone.unlink()
+    if input_policy == "never":
+        changed_kind.unlink()
+        changed_kind.mkdir()
+        (changed_kind / "new").write_text("directory member")
     touched, old = remote / names[1], remote / names[2]
     info = touched.stat()
     os.utime(touched, ns=(info.st_atime_ns, info.st_mtime_ns + 1000000000))
@@ -367,7 +395,27 @@ def test_remote_cache_transfers_only_changed_members_and_needed_directories(
         assert (local / trees[0] / "data").read_text() == (local / "extra.cache").read_text() == "local"
         assert (local / names[2]).read_text() == "old"
         return
-    discover_and_collect(session, status, sync=False)
+    frozen = discover_fixture(session, status).outputs
+    assert frozen.cache_baselines is staged.cache_baselines
+    by_path = {entry.remote_path: entry for entry in frozen.caches}
+    assert str(gone) not in by_path
+    assert str(gone) not in deletion_candidates(session.files, remote=True)
+    assert by_path[str(changed_kind)].kind == ("directory" if input_policy == "never" else "file")
+    assert str(changed_kind) in dict(staged.cache_baselines) or output_policy == "never"
+    assert all(by_path[entry.remote_path] == entry for entry in staged.caches if entry.kind == "file")
+    if output_tree:
+        assert {entry.local_path for entry in frozen.members} == {
+            str(local / "results" / name) for name in ("", "empty", ".hidden", "changed")}
+        assert len(frozen.members) == 4
+        (remote / "results/changed-later").write_text("not selected")
+    result = collect_fixture(session, sync=False)
+    if output_tree:
+        assert set(map(Path, result.outputs.versions_by_path())) == {local / "results/.hidden", local / "results/changed"}
+        assert (local / "results/empty").is_dir()
+        assert (local / "results/extra").read_text() == "preserve"
+        assert not (local / "results/changed-later").exists()
+        assert [pair for pair in transfer_log.downloads if pair[1].is_relative_to(local / "results")] == [
+            (remote / "results/changed", local / "results/changed")]
     download_changed = output_policy in ("changed", "always")
     assert [(local / name).read_text() for name in names] == ["same", "same", "new" if download_changed else "old"]
     for name in names:
@@ -576,37 +624,6 @@ def test_remote_run_preserves_target_input_identity_and_hashes_only_requested_fi
         FileSyncPolicy.MISSING: [primary],
         FileSyncPolicy.NEVER: [primary],
     }[policy])
-
-
-@pytest.mark.parametrize("required", [True, False])
-def test_output_directory_members_have_individual_versions(tmp_path, transfer_log, required):
-    from kkrunner.files import FileEntry, FileManifest
-    from ._helpers import discover_fixture, collect_fixture
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    (remote / "tree/empty").mkdir(parents=True)
-    (local / "tree").mkdir(parents=True)
-    for root, content in ((local, b"old"), (remote, b"new")):
-        (root / "tree/.hidden").write_bytes(b"same")
-        (root / "tree/changed").write_bytes(content)
-    (local / "tree/extra").write_bytes(b"preserve")
-    entries = tuple(FileEntry(local / name, remote / name, kind=kind, optional=optional)
-        for name, kind, optional in (("tree/changed", "file", True), ("tree/empty", "tree", True),
-                                     ("tree", "tree", not required), ("tree/chang*", "pattern", not required)))
-    files = FileManifest(outputs=OutputFiles(declarations=entries), mapping=FileMapping(local, remote))
-    session = file_fixture(_OperationLoopbackTransport(), files)
-    frozen = discover_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert {entry.local_path for entry in frozen.outputs.members} == {
-        str(local / "tree" / suffix) for suffix in ("", "empty", ".hidden", "changed")}
-    assert len(frozen.outputs.members) == 4
-    (remote / "tree/changed-later").write_text("not selected")
-    result = collect_fixture(session, sync=False)
-    assert {Path(path) for path in result.outputs.versions_by_path()} == {
-        local / "tree/.hidden", local / "tree/changed"}
-    assert (local / "tree/empty").is_dir()
-    assert (local / "tree/extra").read_bytes() == b"preserve"
-    assert not (local / "tree/changed-later").exists()
-    assert transfer_log.downloads == [(remote / "tree/changed", local / "tree/changed")]
 
 
 @pytest.mark.parametrize("remote, policy", [(False, "always"), (True, "always"), (True, "changed")])
