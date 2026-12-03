@@ -152,15 +152,15 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
     )
     cursors = []
     if replay:
-        from kkrunner import Run
-        original = Run._configure_observation
+        from kkrunner.runs import run as run_module
+        original = run_module.output_options
 
-        def configure(self, **kwargs):
-            options = original(self, **kwargs)
+        def configure(*args, **kwargs):
+            options = original(*args, **kwargs)
             cursors.append((options["stdout_offset"], options["stderr_offset"]))
             return options
 
-        monkeypatch.setattr(Run, "_configure_observation", configure)
+        monkeypatch.setattr(run_module, "output_options", configure)
     if subscription in ("submitted", "replay"):
         run.submit()
         assert not observed
