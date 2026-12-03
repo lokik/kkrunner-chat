@@ -267,7 +267,7 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory, m
             assert results[denied]["errno"] == error_number
             error = queries.decode_files(results)[denied]
             assert isinstance(error, OSError) and error.errno == error_number
-            assert results[str(paths[-1])]["digest"] == selected[a].digest
+            assert results[str(paths[-1])].digest == selected[a].digest
         from kkrunner.files.manifest import FileEntry
         from kkrunner.files.paths import discovered_paths
 
