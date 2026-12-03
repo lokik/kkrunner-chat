@@ -38,6 +38,7 @@ def test_history_does_not_acknowledge_when_ownership_release_fails(tmp_path, mon
     store = manager.store
     record = store.save(RunRecord.new(store=store, directory=tmp_path, backend=execution_configuration(SupervisedBackend).backend))
     record = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="receipt")
+    record = record.update_files(file_state=RunFileState.WAITING)
     record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
     lock = store.observation_lock
     failure = OSError("ownership release failed")
