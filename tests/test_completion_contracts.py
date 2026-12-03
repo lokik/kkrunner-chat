@@ -1,7 +1,6 @@
 from kkrunner.runs.run import Run
 from kkrunner import ExecutionSpec
 from kkrunner.execution import FailurePhase
-from kkrunner.runs import run as run_module
 from kkrunner.targets import LocalTarget
 from types import SimpleNamespace
 from kkrunner import MemoryRunStore
@@ -231,7 +230,7 @@ def test_submission_failure_preserves_acceptance_uncertainty(
 
     submit = Mock(side_effect=reject)
     monkeypatch.setattr(run, "_submit_native", submit)
-    monkeypatch.setattr(run_module, "wait_on_client_loop", close_binding)
+    monkeypatch.setattr("kkrunner.runs.run.wait_on_client_loop", close_binding)
     if cleanup in ("publication", "published"):
         update_native = RunRecord.update_native
         attempts = []
