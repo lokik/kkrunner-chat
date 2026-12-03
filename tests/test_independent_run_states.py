@@ -454,6 +454,17 @@ def test_collection_keeps_native_outcome_and_existing_file_diagnostics(
                 assert error is close_error
             else:
                 assert stdout.availability_message == producer_error
+    if route == "remote_failure":
+        failed = save_snapshot(saved, state=RunState.FAILED, return_code=17,
+            failure_phase=FailurePhase.EXECUTION, file_failure_phase=FailurePhase.FILES)
+        competing = RunRecord.new(directory=tmp_path, target=failed.execution.target,
+            remote_directory="/remote", files=failed.files)
+        with manager.store.observation_lock(competing):
+            reserved = manager.reserve(competing)
+            with pytest.raises(ValueError, match="Only failed downloads"):
+                manager.collect_files(failed)
+            assert manager.store.get(failed.id) == failed
+            assert manager.store.get(reserved.id) == reserved
     if tracked or producer_error is not None:
         assert path.read_text() == "diagnostic"
 
@@ -477,6 +488,10 @@ def test_observation_loss_preserves_delivered_results_and_defers_collection(tmp_
     if tracked:
         record = manager.store.save(record)
     record = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
+    if not tracked:
+        from kkrunner.runs.processing import finish_files
+        with pytest.raises(ValueError, match="confirmed"):
+            finish_files(record)
     calls, seen, delivered, acknowledged = [], [], [], []
     terminal = ({"state": "failed", "return_code": 7, "failure_phase": "execution", "error": "program failed"}
                 if route == "refresh" else {"state": "finished", "return_code": 0})

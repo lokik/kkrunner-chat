@@ -13,7 +13,7 @@ from ._helpers import save_snapshot
 
 from tests._helpers import capture_output_fixture
 from kkrunner import RunFileState
-from kkrunner.execution import ExecutionStatus
+from kkrunner.execution import ExecutionStatus, FailurePhase
 from kkrunner import RunState, RunStore
 from kkrunner.backends import SupervisedBackend
 
@@ -267,6 +267,12 @@ def test_settles_cancelled_processing_only_after_owner_releases(
     assert store.get(record.id) == settled
     assert manager.refresh((settled if race else cancelled,)) == (settled,)
     assert manager.refresh() == ()
+    if operation == "collect":
+        failed = save_snapshot(settled, file_state=RunFileState.FAILED,
+            file_failure_phase=FailurePhase.POSTPROCESSING)
+        with pytest.raises(ValueError, match="Cancelled calculations"):
+            manager.retry_postprocessing(failed, unexpected)
+        assert store.get(failed.id) == failed
 
 
 @pytest.mark.parametrize("backend, pending", [("kkrunner", True), ("direct", False), ("psij", True)])
