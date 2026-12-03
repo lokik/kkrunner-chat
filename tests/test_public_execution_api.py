@@ -364,6 +364,15 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
         return outcome
     spec = ExecutionSpec.from_declarations((sys.executable, "-c", code),
         directory=tmp_path, input_file=FileSpec(source, write=True), output_file="out")
+    def forbid_store(patch):
+        def unexpected(*args, **kwargs):
+            pytest.fail("Untracked execution must not access any store")
+        for cls in (MemoryRunStore, RunStore):
+            patch.setattr(cls, "save", unexpected)
+        patch.setattr(RunManager, "get_default", unexpected)
+
+    if not tracked and not custom:
+        forbid_store(monkeypatch)
     run = Run.create(spec, target=target, run_id=dated_id("standalone") if custom else None,
         backend=backend, tracked=True if default else manager if manager else False,
         detached=backend is SupervisedBackend or bool(tracked),
@@ -384,12 +393,8 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
             with pytest.raises(TypeError, match="Persistent runs require"):
                 Run.create(spec, target=target, tracked=RunManager(candidate))
             assert not candidate.runs()
-    if not tracked:
-        def unexpected(*args, **kwargs):
-            pytest.fail("Untracked execution must not access any store")
-        for cls in (MemoryRunStore, RunStore):
-            monkeypatch.setattr(cls, "save", unexpected)
-        monkeypatch.setattr(RunManager, "get_default", unexpected)
+    if custom:
+        forbid_store(monkeypatch)
     assert run.state == RunState.NEW
     if default:
         assert store.directory == tmp_path / "state-home/kkrunner/runs"
