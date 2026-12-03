@@ -53,12 +53,19 @@ def test_backend_rejects_invalid_handle_before_native_io(tmp_path, kind, invalid
             backend.acknowledge(wrong_id)
 
 
-@pytest.mark.parametrize("failure", ["identity", "directory", "open", "stream_start", "chmod", "startup_cleanup"])
-def test_supervisor_rejects_submission_before_start(tmp_path, monkeypatch, failure):
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
+@pytest.mark.parametrize("startup, launch_failure, close_error", [
+    *((failure, False, None) for failure in ("identity", "directory", "open", "stream_start", "chmod", "startup_cleanup")),
+    (None, False, OSError), (None, "missing", OSError), (None, False, RuntimeError),
+    (None, False, None), (None, "missing", None), (None, "unexpected", None),
+])
+def test_supervisor_launch_releases_resources_and_preserves_receipt(tmp_path, monkeypatch, supervisor_spec, startup, launch_failure, close_error):
+    from builtins import open as builtin_open
+    from unittest.mock import Mock, AsyncMock
+
     rd, wr = submission_pair()
-    out, err = tmp_path / "out", tmp_path / "err"
-    opened, paths = [], []
+    spec = supervisor_spec(wr, receipt_id=remote_mailbox.receipt_id_for_submission("launch"))
+    out, err = (Path(spec["channels"][kind]) for kind in ("out", "err"))
+    opened, paths, children = [], [], []
     original_open, original_start = supervisor.open_new_output, supervisor.SupervisorStreams.start
 
     def track_open(*args, **kwargs):
@@ -72,116 +79,96 @@ def test_supervisor_rejects_submission_before_start(tmp_path, monkeypatch, failu
 
     monkeypatch.setattr(supervisor, "open_new_output", track_open)
     monkeypatch.setattr(supervisor.SupervisorStreams, "start", track_start)
-    monkeypatch.setenv(remote_process_worker._SPEC_ENV, json.dumps({
-        "initial_follower_fd": wr, "receipt_id": remote_mailbox.receipt_id_for_submission("never-started"),
-        "channels": {"out": str(out), "err": str(err)}, "initial_output": False, "detached": True,
-    }))
-    monkeypatch.setattr(remote_process_worker, "start_piped_process", lambda *_a, **_kw: pytest.fail("producer must not start"))
-    if failure == "identity":
-        monkeypatch.setattr(remote_process_worker.ProcessIdentity, "read", classmethod(lambda cls, pid: None))
-        message = "Unable to verify"
-    elif failure == "directory":
-        def fail_directory(**kwargs):
-            raise OSError("cannot allocate socket directory")
-        monkeypatch.setattr(remote_process_worker.tempfile, "mkdtemp", fail_directory)
-        message = "cannot allocate"
-    elif failure == "open":
-        err.mkdir()
-        message = str(err)
-    elif failure == "chmod":
-        original_chmod = os.chmod
-        def fail_chmod(path, mode):
-            if Path(path).name == "socket":
-                raise OSError("socket permissions unavailable")
-            return original_chmod(path, mode)
-        monkeypatch.setattr(os, "chmod", fail_chmod)
-        message = "socket permissions unavailable"
+    if startup:
+        monkeypatch.setenv(remote_process_worker._SPEC_ENV, json.dumps(spec))
+        monkeypatch.setattr(remote_process_worker, "start_piped_process", lambda *_a, **_kw: pytest.fail("producer must not start"))
+        if startup == "identity":
+            monkeypatch.setattr(remote_process_worker.ProcessIdentity, "read", classmethod(lambda cls, pid: None))
+            message = "Unable to verify"
+        elif startup == "directory":
+            monkeypatch.setattr(remote_process_worker.tempfile, "mkdtemp", Mock(side_effect=OSError("cannot allocate socket directory")))
+            message = "cannot allocate"
+        elif startup == "open":
+            err.mkdir()
+            message = str(err)
+        elif startup == "chmod":
+            original_chmod = os.chmod
+            def fail_chmod(path, mode):
+                if Path(path).name == "socket":
+                    raise OSError("socket permissions unavailable")
+                return original_chmod(path, mode)
+            monkeypatch.setattr(os, "chmod", fail_chmod)
+            message = "socket permissions unavailable"
+        else:
+            monkeypatch.setattr(asyncio, "start_unix_server", AsyncMock(side_effect=OSError("socket bind failed")))
+            message = "socket bind failed"
+            if startup == "startup_cleanup":
+                original_finish = supervisor.SupervisorStreams.finish
+                async def fail_cleanup(self, outcome=None):
+                    await original_finish(self, outcome)
+                    raise OSError("cleanup failed")
+                monkeypatch.setattr(supervisor.SupervisorStreams, "finish", fail_cleanup)
     else:
-        async def fail_socket(*args, **kwargs):
-            raise OSError("socket bind failed")
-        monkeypatch.setattr(asyncio, "start_unix_server", fail_socket)
-        message = "socket bind failed"
-        if failure == "startup_cleanup":
-            original_finish = remote_process_worker.SupervisorStreams.finish
-            async def fail_cleanup(self, outcome=None):
-                await original_finish(self, outcome)
-                raise OSError("cleanup failed")
-            monkeypatch.setattr(remote_process_worker.SupervisorStreams, "finish", fail_cleanup)
+        source = tmp_path / "input"
+        source.write_bytes(b"input")
+        out.write_bytes(b"previous")
+        spec["channels"]["err"] = None
+        spec["stdin"] = str(source)
+        spec["argv"] = ([str(tmp_path / "missing-command")] if launch_failure == "missing" else
+            [sys.executable, "-c", "import time; time.sleep(30)" if close_error is RuntimeError else
+             "from pathlib import Path; import sys, time\n"
+             "while not Path('input-closed').exists(): time.sleep(.01)\n"
+             "sys.stdout.buffer.write(sys.stdin.buffer.read())" if close_error is None else "pass"])
+
+        class Input:
+            def __init__(self):
+                self.stream = builtin_open(source, "rb")
+                opened.append(self.stream)
+
+            def fileno(self):
+                return self.stream.fileno()
+
+            def close(self):
+                self.stream.close()
+                if close_error is not None:
+                    raise close_error("stdin close failed")
+                (tmp_path / "input-closed").touch()
+
+        spawn = remote_process_worker.start_piped_process
+
+        async def start(*args, **kwargs):
+            if launch_failure == "unexpected":
+                raise RuntimeError("failed to prepare child subprocess")
+            process, exited = await spawn(*args, **kwargs)
+            children.append(process)
+            return process, exited
+
+        monkeypatch.setattr(remote_process_worker, "open", lambda *args: Input(), raising=False)
+        monkeypatch.setattr(remote_process_worker, "start_piped_process", start)
+
     with socket.socket(fileno=rd) as response:
-        if failure == "startup_cleanup":
+        if startup == "startup_cleanup":
             with pytest.raises(OSError, match="cleanup failed"):
                 remote_process_worker.main()
-        else:
+        elif startup:
             assert remote_process_worker.main() == 127
+        else:
+            code = asyncio.run(asyncio.wait_for(remote_process_worker._run(spec), 5))
         reply = process_operations._read_submission(response)
-        assert reply["state"] == "failed"
-        assert reply["failure_phase"] == "launch"
-        assert reply.get("remote_id") is None
-        assert message in reply["error"]
     with pytest.raises(OSError):
         os.fstat(wr)
-    assert len(opened) == (0 if failure in ("identity", "directory") else 1 if failure == "open" else 2)
     assert all(spool.closed for spool in opened)
     assert all(not path.parent.exists() for path in paths)
-    assert process_operations.SupervisedBackend.recover("never-started", {}) is None
+    if startup:
+        assert len(opened) == (0 if startup in ("identity", "directory") else 1 if startup == "open" else 2)
+        assert reply["state"] == "failed" and reply["failure_phase"] == "launch"
+        assert reply.get("remote_id") is None and message in reply["error"]
+        assert process_operations.SupervisedBackend.recover("launch", {}) is None
+        return
 
-
-@pytest.mark.parametrize("launch_failure, close_error", [
-    (False, OSError), ("missing", OSError), (False, RuntimeError), (False, None),
-    ("missing", None), ("unexpected", None),
-])
-def test_supervisor_stdin_ownership_and_close_failure_preserve_terminal_receipt(tmp_path, monkeypatch, launch_failure, close_error):
-    from builtins import open as builtin_open
-
-    source = tmp_path / "input"
-    source.write_bytes(b"input")
-    opened, children = [], []
-
-    class Input:
-        def __init__(self):
-            self.stream = builtin_open(source, "rb")
-            opened.append(self.stream)
-
-        def fileno(self):
-            return self.stream.fileno()
-
-        def close(self):
-            self.stream.close()
-            if close_error is not None:
-                raise close_error("stdin close failed")
-            (tmp_path / "input-closed").touch()
-
-    spawn = remote_process_worker.start_piped_process
-
-    async def start(*args, **kwargs):
-        if launch_failure == "unexpected":
-            raise RuntimeError("failed to prepare child subprocess")
-        process, exited = await spawn(*args, **kwargs)
-        children.append(process)
-        return process, exited
-
-    monkeypatch.setattr(remote_process_worker, "open", lambda *args: Input(), raising=False)
-    monkeypatch.setattr(remote_process_worker, "start_piped_process", start)
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
-    stdout = tmp_path / "stdout"
-    stdout.write_bytes(b"previous")
-    reader, writer = submission_pair()
-    spec = dict(directory=str(tmp_path), stdin=str(source), channels={"out": str(stdout), "err": None},
-        receipt_id="d" * 32, initial_follower_fd=writer, initial_output=False, detached=True,
-        argv=[sys.executable, "-c", "import time; time.sleep(30)" if close_error is RuntimeError else
-              "from pathlib import Path; import sys, time\n"
-              "while not Path('input-closed').exists(): time.sleep(.01)\n"
-              "sys.stdout.buffer.write(sys.stdin.buffer.read())" if close_error is None else "pass"])
-    if launch_failure == "missing":
-        spec["argv"] = [str(tmp_path / "missing-command")]
-    try:
-        code = asyncio.run(asyncio.wait_for(remote_process_worker._run(spec), 5))
-    finally:
-        with socket.socket(fileno=reader) as pipe:
-            reply = process_operations._read_submission(pipe)
     saved = remote_mailbox.read_receipt(spec["receipt_id"])
     receipt = saved["status"]
-    assert reply["remote_id"] == saved["remote_id"] and len(opened) == 1 and opened[0].closed
+    assert reply["remote_id"] == saved["remote_id"] and len(opened) == 2
     assert receipt["return_code"] == code
     if launch_failure:
         assert receipt["state"] == "failed" and code == 127
@@ -191,8 +178,7 @@ def test_supervisor_stdin_ownership_and_close_failure_preserve_terminal_receipt(
         assert reply.pop("remote_id") == saved["remote_id"]
         assert reply.pop("output_drained") is False
         assert reply == receipt
-        assert stdout.read_bytes() == b""
-        assert "stdin close failed" not in receipt["error"]
+        assert out.read_bytes() == b"" and "stdin close failed" not in receipt["error"]
     elif close_error is RuntimeError:
         assert children[0].returncode == code and receipt["state"] == "failed"
         assert receipt["failure_phase"] == "execution" and receipt["error"] == "stdin close failed"
@@ -204,7 +190,7 @@ def test_supervisor_stdin_ownership_and_close_failure_preserve_terminal_receipt(
     elif close_error is None:
         assert "file_error" not in receipt
         if not launch_failure:
-            assert stdout.read_bytes() == b"input"
+            assert out.read_bytes() == b"input"
     assert not list(tmp_path.glob(".*kkrunner-*"))
     assert not Path(process_operations.decode_supervised_handle(saved["remote_id"])["socket_path"]).exists()
 

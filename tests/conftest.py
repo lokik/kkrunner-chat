@@ -27,3 +27,23 @@ def docker_execution_image():
     name = "kkrunner-execution-test"
     subprocess.run([docker, "build", "-f", str(root / "tests/docker/Dockerfile"), "-t", name, str(root)], check=True)
     return SimpleNamespace(docker=docker, repository=root, image=name)
+
+
+@pytest.fixture
+def supervisor_spec(tmp_path, monkeypatch):
+    import sys
+
+    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
+
+    def make(initial_fd=None, *, detached=True, argv=None, **options):
+        return {
+            "argv": argv or [sys.executable, "-c", "import time; time.sleep(20)"],
+            "directory": str(tmp_path),
+            "channels": {"out": str(tmp_path / "stdout"), "err": str(tmp_path / "stderr")},
+            "receipt_id": "a" * 32,
+            "initial_follower_fd": initial_fd,
+            "initial_output": initial_fd is None,
+            "detached": detached,
+            **options,
+        }
+    return make

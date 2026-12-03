@@ -188,12 +188,7 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
         output_sync=(FileSyncPolicy.MISSING if case == "rewrite-missing" else
                      FileSyncPolicy.CHANGED if case in ("retained", "conflict") else FileSyncPolicy.ALWAYS),
     )
-    original = transport.query_target_files
-    calls = []
-
-    def observe(target, paths, **kwargs):
-        calls.append(tuple(paths))
-        return original(target, paths, **kwargs)
+    observe = Mock(wraps=transport.query_target_files)
 
     downloads = []
     original_download = transport.get_files
@@ -203,12 +198,7 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
         downloads.extend(destination for _, destination, _ in pairs)
         return original_download(target, pairs, **kwargs)
 
-    compared = []
-    original_hash = file_session_module.observe_file_contents
-
-    def compare(path, *args, **kwargs):
-        compared.append(path)
-        return original_hash(path, *args, **kwargs)
+    compare = Mock(wraps=file_session_module.observe_file_contents)
 
     monkeypatch.setattr(file_session_module, "observe_file_contents", compare)
     monkeypatch.setattr(transport, "query_target_files", observe)
@@ -232,11 +222,11 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
     if case == "conflict" or mixed_roles:
         assert isinstance(error, ValueError)
         assert ("Conflicting result roles" if mixed_roles else "Different result sources") in str(error)
-        assert not calls and not downloads
+        assert not observe.called and not downloads
         assert first.stat().st_ino == inode
         return
     assert error is None
-    assert calls == ([] if case == "published" else [(str(source),)])
+    assert [tuple(c.args[1]) for c in observe.call_args_list] == ([] if case == "published" else [(str(source),)])
     for entry in ordinary_outputs(collected.outputs):
         assert entry.availability_state == "available"
         assert entry.version.is_current(entry.local_path)
@@ -244,6 +234,6 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
     if case in ("retained", "published"):
         assert not downloads
         assert first.stat().st_ino == inode
-        assert compared == ([str(first)] if case == "retained" else [])
+        assert [c.args[0] for c in compare.call_args_list] == ([str(first)] if case == "retained" else [])
     else:
         assert downloads == ([str(first), str(second)] if case == "separate" else [str(first)])

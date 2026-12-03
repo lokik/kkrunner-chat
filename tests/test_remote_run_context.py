@@ -68,11 +68,9 @@ def test_mapping_protects_root_and_preserves_internal_aliases(tmp_path, monkeypa
         with pytest.raises(error):
             replace(mapping, **{field: value})
     assert mapping.map_remote("/remote") == root
-    for path in ("/remote-other/file", "/remote/../file", "/remote/nested/../file"):
+    for path in ("/remote-other/file", "/remote/../file", "/remote/nested/../file", "relative"):
         with pytest.raises(ValueError, match="outside mapped root"):
             mapping.map_remote(path)
-    with pytest.raises(ValueError, match="outside mapped root"):
-        mapping.map_remote("relative")
     with pytest.raises(ValueError, match="outside mapped root"):
         FileMapping(root, "remote").map_remote("/remote/file")
     assert mapping.map_remote("/remote/inside/output.dat") == root / "inside/output.dat"
@@ -129,11 +127,10 @@ def test_mapping_protects_root_and_preserves_internal_aliases(tmp_path, monkeypa
     assert RunRecord.from_dict(record.to_dict()).files.mapping == mapping
     with pytest.raises(ValueError, match="Recorded local root is no longer canonical"):
         validate_collection(SshTarget("cluster"), FileManifest(mapping=mapping))
-    with pytest.raises(ValueError, match="outside mapped root"):
-        mapping.map_local(root / "file")
-    for remote in ("/remote/file", "/remote"):
+    for mapper, path in ((mapping.map_local, root / "file"),
+                         (mapping.map_remote, "/remote/file"), (mapping.map_remote, "/remote")):
         with pytest.raises(ValueError, match="outside mapped root"):
-            mapping.map_remote(remote)
+            mapper(path)
 
 
 def test_submission_preserves_remote_only_cache_and_rejects_remapping(tmp_path, monkeypatch):

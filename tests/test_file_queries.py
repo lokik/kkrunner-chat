@@ -143,18 +143,11 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory, m
     operation = Operation.standalone(queries.discover_members)
     reply, evidence = target.call(operation, requests, root=str(root), digest={str(tree / "a.dat"): 4, str(tree / ".hidden.dat"): 4})
     groups = [list(map(tuple, members)) for members in reply]
+    member, empty = [(str(tree / "a.dat"), "file")], [(str(tree / "empty"), "directory")]
+    whole_tree = [(str(tree), "directory"), (str(tree / ".hidden.dat"), "file"), *member, *empty]
     assert groups == [
-        [(str(root / "literal[1].dat"), "file")],
-        [(str(root / "literal1.dat"), "file")],
-        [(str(tree), "directory"), (str(tree / ".hidden.dat"), "file"),
-         (str(tree / "a.dat"), "file"), (str(tree / "empty"), "directory")],
-        [(str(tree / "a.dat"), "file")],
-        [(str(tree / "empty"), "directory")],
-        [],
-        [(str(tree), "directory"), (str(tree / ".hidden.dat"), "file"),
-         (str(tree / "a.dat"), "file"), (str(tree / "empty"), "directory")],
-        [(str(tree / "a.dat"), "file")], [(str(tree / "empty"), "directory")], [],
-        [(str(tree / "a.dat"), "file")],
+        [(str(root / "literal[1].dat"), "file")], [(str(root / "literal1.dat"), "file")],
+        whole_tree, member, empty, [], whole_tree, member, empty, [], member,
     ]
     assert set(evidence) == {path for group in groups for path, _ in group}
     assert tuple(evidence[str(tree / "a.dat")]["fingerprint"]) == queries.stat_identity((tree / "a.dat").stat())

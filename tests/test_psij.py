@@ -5,7 +5,7 @@ and file transfers are covered by their own suites; none of those mechanisms
 requires a legacy PSI/J executor wrapper.
 """
 
-from tests._helpers import async_test
+from tests._helpers import async_test, retire_task
 from tests._helpers import capture_stream
 
 import asyncio
@@ -180,9 +180,7 @@ async def test_psij_follow_keeps_native_outcome_independent_of_output(monkeypatc
         if subscribe:
             assert attempts == [True]
     finally:
-        if not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        await retire_task(task)
 
 
 @pytest.mark.parametrize("mpi, parallel, count, launcher, use_stdin, expected_parallel", [

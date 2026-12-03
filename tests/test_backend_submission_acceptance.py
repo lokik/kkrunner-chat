@@ -40,22 +40,21 @@ def test_submission_confirmation_preserves_identity_and_certainty(facts, certain
     if certainty == "accepted":
         identity, status = confirm_submission(facts)
         assert identity == "accepted" and status == decode_job_status(facts)
-    elif certainty == "rejected":
-        with warnings.catch_warnings(), pytest.raises(SubmissionNotStarted) as exc:
-            warnings.simplefilter("error", MpiNotFoundWarning)
-            confirm_submission(facts)
+        return
+    rejected = certainty == "rejected"
+    with warnings.catch_warnings(), pytest.raises(SubmissionNotStarted if rejected else ObservationUnavailable) as exc:
+        warnings.simplefilter("error", MpiNotFoundWarning)
+        confirm_submission(facts)
+    if rejected:
         assert exc.value.status == decode_job_status(facts)
         assert str(exc.value) == facts.get("error", "Backend rejected submission")
-    else:
-        with warnings.catch_warnings(), pytest.raises(ObservationUnavailable) as exc:
-            warnings.simplefilter("error", MpiNotFoundWarning)
-            confirm_submission(facts)
-        malformed = isinstance(certainty, tuple)
-        assert exc.value.backend_id == ("accepted" if malformed or certainty == "warning" else None)
-        if malformed:
-            error, message = certainty
-            assert isinstance(exc.value.__cause__, error)
-            if message:
-                assert message in str(exc.value.__cause__)
-        elif certainty == "warning":
-            assert isinstance(exc.value.__cause__, MpiNotFoundWarning)
+        return
+    malformed = isinstance(certainty, tuple)
+    assert exc.value.backend_id == ("accepted" if malformed or certainty == "warning" else None)
+    if malformed:
+        error, message = certainty
+        assert isinstance(exc.value.__cause__, error)
+        if message:
+            assert message in str(exc.value.__cause__)
+    elif certainty == "warning":
+        assert isinstance(exc.value.__cause__, MpiNotFoundWarning)
