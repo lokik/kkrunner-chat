@@ -614,17 +614,15 @@ class Run:
 
         async def observe(operation, *args, **kwargs):
             # A live attached invocation owns the process; replay never does.
-            if not self.detached and self._call is not None:
-                return await operation(*args, **kwargs)
-            with self._control_lock:
-                if self._observation_stopped:
-                    return
+            if self.detached or self._call is None:
                 self._observer = asyncio.current_task()
             try:
-                return await operation(*args, **kwargs)
+                # Register first: a concurrent stop either sees the task or
+                # is observed here before any native operation is started.
+                if self._observer is None or not self._observation_stopped:
+                    return await operation(*args, **kwargs)
             finally:
-                with self._control_lock:
-                    self._observer = None
+                self._observer = None
 
         known = monitor and call is None and not before.native_observation_pending
         reply = failure = interrupted = None
