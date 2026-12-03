@@ -24,44 +24,46 @@ def _handle(tmp_path, key):
     })
 
 
-@pytest.mark.parametrize("facts, invalid_identity", [
-    *((facts, False) for facts in (None, {"state": "unknown"}, {"state": "new"},
-       {"state": "finished", "output_pending": None}, {"state": "finished", "return_code": True}, "{", "{}")),
-    *((identity, True) for identity in ("", None, True, {"remote_id": "job"})),
-    *((identity, "handle") for identity in ("old-handle", "kkrunner:invalid", "psij:payload")),
-])
-def test_corrupt_receipt_does_not_block_other_observations(tmp_path, facts, invalid_identity):
+def test_corrupt_receipt_does_not_block_other_observations(tmp_path):
     import json
 
-    submission = uuid4().hex
-    key = remote_mailbox.receipt_id_for_submission(submission)
-    handle = _handle(tmp_path, key)
-    path = remote_mailbox._path(key)
-    path.parent.mkdir(parents=True)
-    if invalid_identity:
-        path.write_text(json.dumps({"remote_id": facts, "status": status_reply(RunState.QUEUED)}))
-        if invalid_identity == "handle":
-            with pytest.raises(ValueError, match="Invalid remote execution id"):
-                SupervisedBackend.recover(submission, {})
-            assert remote_mailbox.read_receipt(key)["remote_id"] == facts
-            return
-        with pytest.raises(ValueError, match="Invalid supervisor state"):
-            remote_mailbox.read_receipt(key)
-    else:
-        path.write_text(facts if isinstance(facts, str) else json.dumps(
-            {"remote_id": handle, **({"status": facts} if facts is not None else {})}))
-    if not invalid_identity and not isinstance(facts, str):
-        assert SupervisedBackend.recover(submission, {}) == {"remote_id": handle}
+    final = status_reply(RunState.FINISHED, 0)
     other_key = uuid4().hex
     other = _handle(tmp_path, other_key)
-    final = status_reply(RunState.FINISHED, 0)
     remote_mailbox.publish_state(other_key, final, other)
-    failed, valid = SupervisedBackend.status([handle, other])
-    assert failed["state"] == "unknown" and "Invalid supervisor state" in failed["error"]
-    assert valid == final
-    with pytest.raises(OSError, match="Invalid supervisor state"):
-        SupervisedBackend.acknowledge(handle)
-    assert path.exists()
+    handles, paths = [], []
+    for facts, invalid_identity in (
+        *((facts, False) for facts in (None, {"state": "unknown"}, {"state": "new"},
+           {"state": "finished", "output_pending": None}, {"state": "finished", "return_code": True}, "{", "{}")),
+        *((identity, True) for identity in ("", None, True, {"remote_id": "job"})),
+        *((identity, "handle") for identity in ("old-handle", "kkrunner:invalid", "psij:payload")),
+    ):
+        submission = uuid4().hex
+        key = remote_mailbox.receipt_id_for_submission(submission)
+        handle, path = _handle(tmp_path, key), remote_mailbox._path(key)
+        if invalid_identity:
+            path.write_text(json.dumps({"remote_id": facts, "status": status_reply(RunState.QUEUED)}))
+            if invalid_identity == "handle":
+                with pytest.raises(ValueError, match="Invalid remote execution id"):
+                    SupervisedBackend.recover(submission, {})
+                assert remote_mailbox.read_receipt(key)["remote_id"] == facts
+                continue
+            with pytest.raises(ValueError, match="Invalid supervisor state"):
+                remote_mailbox.read_receipt(key)
+        else:
+            path.write_text(facts if isinstance(facts, str) else json.dumps(
+                {"remote_id": handle, **({"status": facts} if facts is not None else {})}))
+            if not isinstance(facts, str):
+                assert SupervisedBackend.recover(submission, {}) == {"remote_id": handle}
+        handles.append(handle)
+        paths.append(path)
+    *failed, valid = SupervisedBackend.status([*handles, other])
+    assert len(failed) == len(handles) and valid == final
+    assert all(facts["state"] == "unknown" and "Invalid supervisor state" in facts["error"] for facts in failed)
+    for handle, path in zip(handles, paths):
+        with pytest.raises(OSError, match="Invalid supervisor state"):
+            SupervisedBackend.acknowledge(handle)
+        assert path.exists()
 
 
 @pytest.mark.parametrize("running, override, submission", [

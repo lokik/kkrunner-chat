@@ -478,7 +478,7 @@ def test_failed_discovery_never_starts_or_retries_transfer(tmp_path, monkeypatch
         assert not tuple(local.iterdir())
 
 
-@pytest.mark.parametrize("history", ["captured", "uncaptured", "failed_discovery", "input_only", "unresolved"])
+@pytest.mark.parametrize("history", ["captured", "uncaptured", "failed_discovery"])
 def test_history_restores_only_recorded_members_without_discovery(tmp_path, monkeypatch, history):
     import os
     from threading import get_ident
@@ -487,8 +487,8 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
     from kkrunner.support import durability
 
     local, remote = paired_directories(tmp_path)
-    captured = history in ("captured", "input_only")
-    include_outputs = history in ("captured", "uncaptured")
+    captured = history == "captured"
+    include_outputs = history != "failed_discovery"
     source = _recorded(local, remote, "file[1].dat", source="renamed.dat")
     cache, ignored, literal, stdout, stderr = (_recorded(local, remote, name) for name in
         ("cache", "ignored", "part-*.dat", "stdout[1].dat", "stderr[1].dat"))
@@ -548,21 +548,13 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
         frozen = discover_fixture(file_fixture(LoopbackFileTransfer(), selection), ExecutionStatus(RunState.CANCELLED))
         entries += frozen.outputs.members
         (remote / "actual/part-later.dat").write_text("later")
-    if history == "unresolved":
-        files = FileManifest(input_declarations=(input_pattern,),
-            outputs=OutputFiles(declarations=(output_pattern,)), mapping=FileMapping(local, remote))
-    elif history == "input_only":
-        files = FileManifest(input_declarations=None, input_members=(source,),
-            outputs=OutputFiles(declarations=None, captured_at="2026-12-01T00:00:00+00:00"),
-            mapping=FileMapping(local, remote))
-    else:
-        if not captured:
-            entries += (output_pattern,)
-        files = FileManifest(input_declarations=None, input_members=inputs,
-            outputs=named_outputs(entries, stdout=stdout, stderr=stderr,
-                uncollected=uncollected, caches=(FileEntry(cache.local_path, cache.remote_path),),
-                concrete=captured, captured_at="2026-12-01T00:00:00+00:00" if captured else None),
-            mapping=FileMapping(local, remote))
+    if not captured:
+        entries += (output_pattern,)
+    files = FileManifest(input_declarations=None, input_members=inputs,
+        outputs=named_outputs(entries, stdout=stdout, stderr=stderr,
+            uncollected=uncollected, caches=(FileEntry(cache.local_path, cache.remote_path),),
+            concrete=captured, captured_at="2026-12-01T00:00:00+00:00" if captured else None),
+        mapping=FileMapping(local, remote))
     manager, record = _history(tmp_path, files, return_code=0)
     if history == "failed_discovery":
         record = save_snapshot(record, file_state=RunFileState.FAILED,
@@ -573,7 +565,7 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
     original_open, original_read, original_stream = os.open, queries.open_regular_file, SshTarget.call_stream
 
     def call(target, operation, *args, **kwargs):
-        assert operation.function is not queries.discover_members and history != "unresolved"
+        assert operation.function is not queries.discover_members
         return original_call(target, operation, *args, **kwargs)
 
     def sync(path):
@@ -601,19 +593,26 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
         monkeypatch.setattr(os, "open", open_source)
         monkeypatch.setattr(queries, "open_regular_file", read)
         monkeypatch.setattr(SshTarget, "call_stream", download)
-    if history == "unresolved":
-        monkeypatch.setattr(SshTarget, "call_stream", forbidden("Unresolved patterns cannot transfer"))
+    if captured:
+        unresolved = FileManifest(input_declarations=(input_pattern,),
+            outputs=OutputFiles(declarations=(output_pattern,)), mapping=files.mapping)
+        _, unresolved_record = _history(tmp_path, unresolved, manager=manager, return_code=0)
+        with monkeypatch.context() as patch:
+            patch.setattr(SshTarget, "call", forbidden("Unresolved patterns cannot query"))
+            patch.setattr(SshTarget, "call_stream", forbidden("Unresolved patterns cannot transfer"))
+            assert manager.retrieve_result_files(unresolved_record) == unresolved_record
+        assert not (local / "file1.dat").exists()
+        input_only = FileManifest(input_declarations=None, input_members=(source,),
+            outputs=OutputFiles(declarations=None, captured_at=files.outputs.captured_at), mapping=files.mapping)
+        _, input_record = _history(tmp_path, input_only, manager=manager, return_code=0)
+        assert manager.retrieve_result_files(input_record) == input_record
+        assert source.version.is_current(source.local_path)
+        Path(source.local_path).unlink()
+        batches.clear()
     restored = manager.retrieve_result_files(record)
     assert restored.files.inputs == files.inputs
     assert restored.files.outputs.versions_by_path() == files.outputs.versions_by_path()
     assert manager.store.get(record.id) == restored
-    if history in ("input_only", "unresolved"):
-        assert restored == record
-        if history == "input_only":
-            assert source.version.is_current(source.local_path)
-        else:
-            assert not (local / "file1.dat").exists()
-        return
 
     expected = {"cache", "ignored", "present", "occupied"}
     if history != "failed_discovery":

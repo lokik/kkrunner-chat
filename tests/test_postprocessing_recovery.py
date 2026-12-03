@@ -169,17 +169,10 @@ def test_historical_retry_owns_only_selected_files_and_preserves_native_outcome(
     output = tmp_path / "result.out"
     output.write_text("saved result")
     manifest = FileManifest(outputs=OutputFiles(declarations=(FileEntry(str(output)),), stdout_index=0))
-    record = disk.save(RunRecord.new(store=disk, directory=tmp_path, files=manifest,
-        project_id=first.id, processing_required=True))
-    failed = save_snapshot(
-        record,
-        state=RunState.FINISHED,
-        return_code=0,
-        file_state=RunFileState.FAILED,
-        file_failure_phase=FailurePhase.POSTPROCESSING, file_message="original parser error",
-        backend_id="original",
-        files=capture_output_fixture(record.files),
-    )
+    failed = record = save_snapshot(RunRecord.new(directory=tmp_path, files=capture_output_fixture(manifest),
+        project_id=first.id, processing_required=True), store=disk, state=RunState.FINISHED,
+        return_code=0, file_state=RunFileState.FAILED, file_failure_phase=FailurePhase.POSTPROCESSING,
+        file_message="original parser error", backend_id="original")
     with pytest.raises(TypeError, match="callable result processor"):
         manager.retry_postprocessing(failed, 42)
     assert disk.get(record.id) == failed and not disk.runs(active=True)

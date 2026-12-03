@@ -1,24 +1,21 @@
-"""Backend execution status and recovery remain separate from client file transfer."""
+"""Historical replay uses only committed named stream identities."""
+from dataclasses import replace
 
-from tests._helpers import named_outputs, forbidden
 import pytest
 
-from kkrunner import RunFileState
-from kkrunner import RunState
+from tests._helpers import named_outputs, forbidden
+from kkrunner import RunFileState, RunState
 from kkrunner.targets import SshTarget
 from kkrunner.backends.config import BackendConfig
-from kkrunner.files import FileManifest
+from kkrunner.files import FileEntry, FileManifest, FileVersion
 from kkrunner.runs import RunRecord
 
 
-@pytest.mark.parametrize("streams", ["none", "shared", "uncaptured", "stderr-only", "replace-during-replay", "replace-before-open", "same-content", "metadata-only", "metadata-only-stale"])
-def test_historical_replay_only_uses_captured_named_streams(tmp_path, monkeypatch, streams):
-    from dataclasses import replace
-    from kkrunner.runs.observation import follow_record
+def test_historical_replay_only_uses_captured_named_streams(tmp_path, monkeypatch):
+    from kkrunner.runs import observation
     from kkrunner.support import client_loop
 
     unexpected = forbidden("Captured replay must not enter the client loop")
-
     monkeypatch.setattr(client_loop, "run_on_client_loop_sync", unexpected)
     monkeypatch.setattr(SshTarget, "call", unexpected)
     monkeypatch.setattr(SshTarget, "call_stream", unexpected)
@@ -27,64 +24,66 @@ def test_historical_replay_only_uses_captured_named_streams(tmp_path, monkeypatc
     out.write_bytes(b"stdout")
     err.write_bytes(b"stderr")
     other.write_bytes(b"not a stream")
-    from kkrunner.files import FileEntry, FileManifest, FileVersion
-
-    other_entry = FileEntry(other, version=FileVersion.capture(other))
-    out_entry = FileEntry(out, version=FileVersion.capture(out))
-    err_entry = FileEntry(err, version=None if streams == "uncaptured" else FileVersion.capture(
-        err, digest=not streams.startswith("metadata-only"),
-    ))
+    out_entry, err_entry, other_entry = (FileEntry(path, version=FileVersion.capture(path))
+                                          for path in (out, err, other))
     other.write_bytes(b"overwritten non-stream result")
-    if streams == "metadata-only-stale":
-        err.write_bytes(b"overwritten stderr")
-    if streams == "same-content":
-        replacement = tmp_path / "replacement"
-        replacement.write_bytes(b"stderr")
-        replacement.replace(err)
-    if streams == "replace-before-open":
-        from kkrunner.runs import observation
-
-        original = observation.open_regular_file
-
-        def open_replaced(path, **kwargs):
-            if path == str(err):
-                replacement = tmp_path / "replacement"
-                replacement.write_bytes(b"newerr")
-                replacement.replace(err)
-            return original(path, **kwargs)
-
-        monkeypatch.setattr(observation, "open_regular_file", open_replaced)
-    original = RunRecord.new(directory=tmp_path, target=SshTarget("cluster"), remote_directory="/work/case",
+    record = RunRecord.new(directory=tmp_path, target=SshTarget("cluster"), remote_directory="/work/case",
         backend=BackendConfig("psij"), processing_required=True)
-    record = replace(original, execution=original.execution.submitted("native"), state=RunState.FINISHED, return_code=0,
-        file_state=RunFileState.READY if streams == "shared" else RunFileState.DONE,
-        files=FileManifest(outputs=named_outputs(
-            (other_entry,), captured_at="captured", concrete=True,
-            stdout=None if streams in ("none", "stderr-only") else out_entry,
-            stderr=None if streams == "none" else out_entry if streams == "shared" else err_entry,
-        )))
-    seen = []
+    record = replace(record, execution=record.execution.submitted("native"),
+                     state=RunState.FINISHED, return_code=0, file_state=RunFileState.DONE)
+    stdout, stderr = (b"stdout", "out"), (b"stderr", "err")
 
-    def receive(data, kind):
-        seen.append((data, kind))
-        if streams == "replace-during-replay" and len(seen) == 1:
+    def replay(output, error, expected, *, state=RunFileState.DONE, changed=False, receive=None):
+        from contextlib import nullcontext
+
+        saved = replace(record, file_state=state, files=FileManifest(outputs=named_outputs(
+            (other_entry,), stdout=output, stderr=error, captured_at="captured", concrete=True)))
+        seen = []
+        def observe(data, kind):
+            seen.append((data, kind))
+            if receive:
+                receive(data, kind)
+        with pytest.raises(ValueError, match="Captured output has changed") if changed else nullcontext():
+            facts = observation.follow_record(saved, observe, from_start=True)
+            assert (facts["state"], facts["file_state"]) == ("finished", state.value)
+        assert seen == expected
+
+    metadata = replace(err_entry, version=FileVersion.capture(err, digest=False))
+    for output, error, expected, state in (
+        (None, None, [], RunFileState.DONE),
+        (out_entry, out_entry, [stdout], RunFileState.READY),
+        (out_entry, replace(err_entry, version=None), [stdout], RunFileState.DONE),
+        (None, err_entry, [stderr], RunFileState.DONE),
+        (out_entry, metadata, [stdout, stderr], RunFileState.DONE),
+    ):
+        replay(output, error, expected, state=state)
+
+    replacement = tmp_path / "replacement"
+    replacement.write_bytes(b"stderr")
+    replacement.replace(err)
+    replay(out_entry, err_entry, [stdout, stderr])
+    err.write_bytes(b"overwritten stderr")
+    replay(out_entry, metadata, [], changed=True)
+    err.write_bytes(b"stderr")
+
+    original_open = observation.open_regular_file
+
+    def open_replaced(path, **kwargs):
+        if path == str(err):
+            replacement.write_bytes(b"newerr")
+            replacement.replace(err)
+        return original_open(path, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(observation, "open_regular_file", open_replaced)
+        replay(out_entry, err_entry, [], changed=True)
+    err.write_bytes(b"stderr")
+
+    def replace_during_replay(data, kind):
+        if kind == "out":
             with out.open("ab") as stream:
                 stream.write(b"later output")
-            replacement = tmp_path / "replacement"
             replacement.write_bytes(b"other execution")
             replacement.replace(err)
 
-    def replay():
-        return follow_record(record, receive, from_start=True)
-    if streams in ("replace-before-open", "metadata-only-stale"):
-        with pytest.raises(ValueError, match="Captured output has changed"):
-            replay()
-        assert seen == []
-    else:
-        facts = replay()
-        assert facts["state"] == "finished"
-        assert facts["file_state"] == record.file_state.value
-        assert seen == (
-            ([] if streams in ("none", "stderr-only") else [(b"stdout", "out")])
-            + ([] if streams in ("none", "shared", "uncaptured") else [(b"stderr", "err")])
-        )
+    replay(out_entry, err_entry, [stdout, stderr], receive=replace_during_replay)

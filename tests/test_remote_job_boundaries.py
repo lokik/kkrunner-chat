@@ -186,9 +186,9 @@ def test_delayed_native_observation_cannot_replace_newer_evidence(tmp_path, monk
 
     entered, release = Event(), Event()
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(RunRecord.new(directory=tmp_path, detached=True))
-    record = record.update_native(ExecutionStatus(RunState.QUEUED), backend_id="existing")
-    record = record.update_files(file_state=RunFileState.WAITING)
+    record = manager.store.save(RunRecord.new(directory=tmp_path, detached=True)
+        .update_native(ExecutionStatus(RunState.QUEUED), backend_id="existing")
+        .update_files(file_state=RunFileState.WAITING))
     terminal = ExecutionStatus(RunState.FAILED, return_code=7)
 
     def status(backend_id):

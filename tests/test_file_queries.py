@@ -28,7 +28,7 @@ def _matching_paths(target, sources, root):
     return tuple(sorted({path for group in groups for path, _ in group}))
 
 
-@pytest.mark.parametrize("operation", ["resize", "replace", "disappear", "redirect", "query", "archive", "snapshot"])
+@pytest.mark.parametrize("operation", ["resize", "replace", "disappear", "redirect", "fifo"])
 def test_file_observation_rejects_changed_or_substituted_source(tmp_path, monkeypatch, operation):
     from dataclasses import replace
     from io import BytesIO
@@ -40,7 +40,7 @@ def test_file_observation_rejects_changed_or_substituted_source(tmp_path, monkey
     path.write_bytes(b"old")
     captured = FileVersion.capture(path, strict=True)
     mutation = operation in ("resize", "replace", "disappear")
-    fifo = operation in ("query", "archive", "snapshot")
+    fifo = operation == "fifo"
     calls = []
     if fifo and not hasattr(os, "mkfifo"):
         pytest.skip("requires POSIX FIFOs")
@@ -86,15 +86,6 @@ def test_file_observation_rejects_changed_or_substituted_source(tmp_path, monkey
         with pytest.raises(OSError) as exc:
             queries.file_digest(path)
         assert exc.value.errno == errno.EAGAIN
-    if operation == "archive":
-        with pytest.raises(ValueError, match="not a regular file"):
-            send_archive(tmp_path, stream=BytesIO(), files={"source": "source"})
-        return
-    if operation == "snapshot":
-        with pytest.raises(ValueError, match="not a regular file"):
-            stream_snapshot(path, stream=BytesIO())
-        return
-
     reply = queries.query_files([str(path)], digest=True)[str(path)]
     assert "digest" not in reply
     if operation == "disappear":
@@ -107,6 +98,12 @@ def test_file_observation_rejects_changed_or_substituted_source(tmp_path, monkey
     if fifo:
         item = queries.query_files([path], digest=True)[str(path)]
         assert stat.S_ISFIFO(item["fingerprint"][2]) and "digest" not in item
+        for observe in (lambda: send_archive(tmp_path, stream=BytesIO(), files={"source": "source"}),
+                        lambda: stream_snapshot(path, stream=BytesIO())):
+            path.unlink()
+            path.write_bytes(b"old")
+            with pytest.raises(ValueError, match="not a regular file"):
+                observe()
     if operation == "resize":
         path.write_bytes(b"old")
         calls.clear()

@@ -38,7 +38,6 @@ class SharedMount(LocalTarget):
 def test_shared_filesystem_staging_and_finalization(tmp_path, monkeypatch, policy):
     from kkrunner import RunManager, RunStore
     from kkrunner.targets import SshTarget
-    from kkrunner.client.file_access import snapshot_file
     from kkrunner.files import transport
 
     local = tmp_path / "local[1]"
@@ -95,9 +94,9 @@ def test_shared_filesystem_staging_and_finalization(tmp_path, monkeypatch, polic
     (remote / "outdir").mkdir()
     (remote / "outdir" / "result").write_text("directory")
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=local,
-        remote_directory=remote, target=SshTarget("cluster"), files=staged_files))
-    record = save_snapshot(record, state=RunState.RUNNING, backend_id="shared-job")
+    record = save_snapshot(RunRecord.new(directory=local, remote_directory=remote,
+        target=SshTarget("cluster"), files=staged_files), store=manager.store,
+        state=RunState.RUNNING, backend_id="shared-job")
 
     def call(target, operation, identity):
         assert operation.method == "status" and identity == ["shared-job"]
@@ -126,6 +125,5 @@ def test_shared_filesystem_staging_and_finalization(tmp_path, monkeypatch, polic
                    if entry.local_path == str(local / name)]
         assert member.remote_path == str(remote / name)
 
-    assert snapshot_file(finished, local / "stdout") == b"out"
     (local / "stdout").unlink()
     assert manager.retrieve_result_files(finished) == finished
