@@ -197,13 +197,15 @@ def test_uncertain_submission_preserves_confirmed_facts_and_application_files(tm
 @pytest.mark.parametrize("operation, definite, cleanup", [
     ("run", True, "binding"), ("run", False, "stream"),
     ("run", True, "publication"), ("submit", True, "published"), ("run", True, "published_error"),
+    ("run", True, "accepted_handle"), ("run", True, "accepted_path"), ("submit", True, "accepted_submit"),
 ])
 def test_submission_failure_preserves_acceptance_uncertainty(
     tmp_path, monkeypatch, caplog, operation, definite, cleanup,
 ):
     from kkrunner.runs.base import FailurePhase, SubmissionNotStarted
 
-    failure = (SubmissionNotStarted("submission rejected") if definite
+    accepted = cleanup.startswith("accepted_")
+    failure = (OSError("cannot close output") if accepted else SubmissionNotStarted("submission rejected") if definite
                else OSError("submission reply lost"))
     publication_error = OSError("rejection committed before write failed")
     expected = publication_error if cleanup == "published_error" else failure
@@ -211,16 +213,25 @@ def test_submission_failure_preserves_acceptance_uncertainty(
 
     def close_stream():
         closed.append("stream")
+        if accepted:
+            raise failure
         if cleanup == "stream":
             raise OSError("cleanup also failed")
 
     output = SimpleNamespace(name=str(tmp_path / "out"), flush=lambda: None, close=close_stream)
+    other = SimpleNamespace(name=str(tmp_path / "err"), flush=Mock(), close=Mock())
+    stderr = other if cleanup == "accepted_handle" else other.name if cleanup == "accepted_path" else None
     manager = RunManager(RunStore(tmp_path / "runs"))
-    run = Run.create(ExecutionSpec.from_declarations(("instant",), directory=tmp_path, output_file=output),
-                     tracked=manager, backend=SupervisedBackend)
+    run = Run.create(ExecutionSpec.from_declarations(("instant",), directory=tmp_path,
+        output_file=output, error_file=stderr), tracked=manager, backend=SupervisedBackend)
     call = SimpleNamespace(close=Mock(return_value=None))
 
     def reject(*args, **kwargs):
+        if accepted:
+            from pathlib import Path
+            for path in (output.name, other.name) if stderr is not None else (output.name,):
+                Path(path).write_text("output")
+            return "job-1", ExecutionStatus(RunState.RUNNING), None
         run._call = call
         raise failure
 
@@ -231,7 +242,13 @@ def test_submission_failure_preserves_acceptance_uncertainty(
 
     submit = Mock(side_effect=reject)
     monkeypatch.setattr(run, "_send_submission", submit)
-    monkeypatch.setattr("kkrunner.runs.run.wait_on_client_loop", close_binding)
+    if accepted:
+        async def observe(*args, **kwargs):
+            return ExecutionStatus(RunState.FINISHED, return_code=0), {}
+        monkeypatch.setattr("kkrunner.client.backend_execution.follow_native", observe)
+        monkeypatch.setattr(file_session_module, "collect_results", forbidden("Collection requires stream closure"))
+    else:
+        monkeypatch.setattr("kkrunner.runs.run.wait_on_client_loop", close_binding)
     if cleanup in ("publication", "published", "published_error"):
         update_native = RunRecord.update_native
         attempts = []
@@ -258,13 +275,25 @@ def test_submission_failure_preserves_acceptance_uncertainty(
     if cleanup in ("publication", "published", "published_error"):
         assert len(attempts) == (1 if cleanup == "published_error" else 2)
         assert all(status is attempts[0] for status in attempts)
-    assert closed.count("stream") == closed.count("binding") == 1
+    run.close()
+    run.close()
+    assert run._preprocess is None
+    assert closed == (["stream"] if accepted else ["binding", "stream"])
+    assert other.close.call_count == int(cleanup == "accepted_handle")
     if cleanup == "stream":
         assert "cleanup also failed" in caplog.text
     if operation == "run":
         assert run.exception is expected
     saved = manager.store.get(run.id)
     assert run.record == saved
+    if accepted:
+        assert saved.execution.backend_id == "job-1"
+        assert saved.failure_phase is None
+        assert (saved.state, saved.return_code, saved.file_state, saved.file_failure_phase) == (
+            (RunState.RUNNING, None, RunFileState.WAITING, None) if operation == "submit" else
+            (RunState.FINISHED, 0, RunFileState.FAILED, FailurePhase.DISCOVERY))
+        assert_observation_available(manager.store, saved)
+        return
     assert saved.execution.backend_id is None
     if definite:
         assert saved.state is RunState.FAILED
