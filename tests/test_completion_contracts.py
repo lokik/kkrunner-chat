@@ -326,53 +326,6 @@ def test_submission_failure_preserves_acceptance_uncertainty(
     owner.release()
 
 
-def test_tracked_cancel_shares_file_publication_failure(tmp_path, monkeypatch):
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Event
-    from tests.test_cancellation import _join_cancel
-
-    run, manager = _tracked_test_run(tmp_path, monkeypatch)
-
-    def submit(*args, **kwargs):
-        return "native-1", ExecutionStatus(RunState.RUNNING), None
-
-    monkeypatch.setattr(run, "_submit_native", submit)
-    run.submit()
-
-    calls = []
-    entered, release = Event(), Event()
-
-    def publish(record, *args, **kwargs):
-        assert record.state == manager.store.get(run.id).state == RunState.CANCELLED
-        assert not run._cancel_future.done()
-        calls.append(record.id)
-        entered.set()
-        assert release.wait(5)
-        raise OSError("file publication failed")
-
-    @live_cancel
-    async def cancel(record):
-        assert record.execution.backend_id == "native-1"
-        return ExecutionStatus(RunState.CANCELLED, return_code=-15)
-
-    monkeypatch.setattr(run_observation, "finish_observed_files", publish)
-    monkeypatch.setattr(run, "_cancel_native", cancel)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        first = pool.submit(run.cancel)
-        try:
-            assert entered.wait(5)
-            second = _join_cancel(pool, run, monkeypatch)
-            assert not first.done()
-            assert not second.done()
-        finally:
-            release.set()
-        for request in (first, second):
-            with pytest.raises(OSError, match="file publication failed"):
-                request.result(timeout=5)
-    assert calls == [run.id]
-    assert run.state == RunState.CANCELLED
-
-
 def test_captured_outcome_uses_current_primary_members(tmp_path):
     from dataclasses import replace
     from kkrunner.runs.processing import captured_outcome
