@@ -6,7 +6,6 @@ import pytest
 from tests._helpers import named_outputs, ordinary_outputs
 from kkrunner.files import OutputFiles
 
-from kkrunner.files.availability import materialize_results
 from kkrunner.files.manifest import FileEntry, FileManifest
 
 
@@ -56,23 +55,37 @@ def test_result_plan_classifies_missing_declarations(tmp_path, monkeypatch, remo
         assert result.first_failed_file is None
 
 
-@pytest.mark.parametrize("remote, conflict", [(False, "kind"), (True, "kind"), (True, "source")])
+@pytest.mark.parametrize("remote, conflict", [
+    (False, "kind"), (True, "kind"), (True, "source"),
+    (False, "cache-pattern"), (True, "cache-tree"),
+])
 def test_result_discovery_rejects_conflicting_member_identity(tmp_path, remote, conflict):
-    local, target = tmp_path / "local", tmp_path / "remote"
+    from kkrunner.files import FileMapping
+    from kkrunner.files.availability import discover_result_files
+    from .transfer_helpers import LoopbackFileTransfer
+
+    local, target = tmp_path / "local", tmp_path / "target"
     root = target if remote else local
+    (root / "tree").mkdir(parents=True)
+    (root / "tree/member.dat").write_text("result")
+    mapping = FileMapping(local, target) if remote else None
+
+    def entry(name, **kwargs):
+        return FileEntry(local / name, target / name if remote else None, **kwargs)
+
+    literal = entry("tree/member.dat", kind="directory" if conflict == "kind" else "file")
+    declaration = entry("tree/*.dat" if conflict in ("source", "cache-pattern") else "tree",
+                        kind="pattern" if conflict in ("source", "cache-pattern") else "tree")
     if conflict == "source":
-        declaration = FileEntry(local / "part*", target / "part*", kind="pattern")
-        literal = FileEntry(local / "part-one", target / "other", optional=True)
-        matches = [(str(target / "part-one"), "file")]
-    else:
-        declaration = FileEntry(local / "tree", target / "tree" if remote else None, kind="tree")
-        literal = FileEntry(local / "tree/member", target / "tree/member" if remote else None, kind="directory")
-        matches = [(str(root / "tree"), "directory"), (str(root / "tree/member"), "file")]
-    files = FileManifest(outputs=OutputFiles(declarations=(literal, declaration)))
-    mapping = (lambda path: local / Path(path).relative_to(target)) if remote else None
-    with pytest.raises(ValueError, match="Conflicting concrete member identity"):
-        materialize_results(files, [("output", declaration, matches)], inputs=files.inputs, remote_to_local=mapping)
-    assert ordinary_outputs(files.outputs) == (literal, declaration)
+        from dataclasses import replace
+        literal = replace(literal, remote_path=str(target / "other"), optional=True)
+    cache = conflict.startswith("cache-")
+    outputs = OutputFiles(declarations=(literal,) if cache else (literal, declaration),
+                          caches=(declaration,) if cache else ())
+    files = FileManifest(outputs=outputs, mapping=mapping)
+    with pytest.raises(ValueError, match="Conflicting result roles" if cache else "Conflicting concrete member identity"):
+        discover_result_files(files, remote_target=LoopbackFileTransfer() if remote else None)
+    assert files.outputs is outputs and not outputs.members
 
 
 @pytest.mark.parametrize("kind", ["empty", "uncollected", "remote_only", "output", "cache", "failed"])
@@ -225,29 +238,3 @@ def test_local_import_freezes_members_before_capturing_content(tmp_path, monkeyp
         partial = replace(FileManifest(input_declarations=None), **changes)
         with pytest.raises(FileVersionCaptureError, match="new manifest without recorded identities"):
             capture_local_manifest(partial)
-
-
-@pytest.mark.parametrize("remote, kind", [(False, "pattern"), (True, "tree")])
-def test_cache_expansion_cannot_reclassify_explicit_output(tmp_path, remote, kind):
-    from kkrunner.files.availability import discover_result_files
-    from kkrunner.files.manifest import FileMapping
-    from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
-
-    local, target = tmp_path / "local", tmp_path / "target"
-    root = target if remote else local
-    (root / "cache").mkdir(parents=True)
-    (root / "cache" / "result.dat").write_text("result")
-    declaration = "cache/*.dat" if kind == "pattern" else "cache"
-    mapping = FileMapping(local, target) if remote else None
-    def entry(name, **kwargs):
-        return FileEntry(local / name, target / name if remote else None, **kwargs)
-    files = FileManifest(mapping=mapping, outputs=OutputFiles(
-        declarations=(entry("cache/result.dat"),),
-        caches=(entry(declaration, kind=kind),),
-    ))
-    with pytest.raises(ValueError, match="Conflicting result roles"):
-        discover_result_files(files, remote_target=_OperationLoopbackTransport() if remote else None)
-    assert files.outputs.declarations is not None
-    assert files.outputs.members == ()
-
-
