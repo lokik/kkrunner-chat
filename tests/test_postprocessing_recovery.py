@@ -116,14 +116,19 @@ def test_processing_respects_captured_input_and_output_identity(tmp_path, role, 
 
 def test_historical_retry_owns_only_selected_files_and_preserves_native_outcome(tmp_path, monkeypatch):
     from kkrunner.runs import DuplicateSubmissionError
+    from kkrunner.projects import ProjectRepository
 
-    disk, memory = RunStore(tmp_path / "runs"), MemoryRunStore()
-    manager = RunManager(disk, conflict_stores=(memory,))
+    projects = ProjectRepository(tmp_path / "projects")
+    root = projects.create("Root")
+    first, second, third = (projects.create(name, parent_id=root.id) for name in ("First", "Second", "Third"))
+    disk, memory = projects.run_store, MemoryRunStore()
+    manager = RunManager(project_repository=projects, conflict_stores=(memory,))
     other = RunManager(memory, conflict_stores=(disk,))
     output = tmp_path / "result.out"
     output.write_text("saved result")
     manifest = FileManifest(outputs=OutputFiles(declarations=(FileEntry(str(output)),), stdout_index=0))
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=manifest, processing_required=True))
+    record = disk.save(RunRecord.new(store=disk, directory=tmp_path, files=manifest,
+        project_id=first.id, processing_required=True))
     failed = save_snapshot(
         record,
         state=RunState.FINISHED,
@@ -147,6 +152,15 @@ def test_historical_retry_owns_only_selected_files_and_preserves_native_outcome(
         assert error.value.conflicts == (active,)
         assert disk.get(failed.id) == failed and memory.get(active.id) == active
     other.forget(active, force=True)
+    claim = manager._claim_file_phase
+
+    def move_before_claim(record, phase):
+        if record.project_id == first.id:
+            projects.reassign_runs((record.id,), second.id)
+            projects.delete(first.id, expected_generation=first.generation)
+        return claim(record, phase)
+
+    monkeypatch.setattr(manager, "_claim_file_phase", move_before_claim)
 
     validating, release = Event(), Event()
     original_state = FileVersion.state
@@ -169,12 +183,15 @@ def test_historical_retry_owns_only_selected_files_and_preserves_native_outcome(
 
     def process(outcome):
         current = disk.get(record.id)
-        assert current.file_state == RunFileState.POSTPROCESSING
+        assert current.file_state == RunFileState.POSTPROCESSING and current.project_id == second.id
+        with pytest.raises(KeyError):
+            projects.project(first.id)
         with pytest.raises(RuntimeError, match="live client"):
             manager.forget(current, force=True)
         with pytest.raises(RuntimeError, match="Another client owns postprocessing"):
             manager.retry_postprocessing(failed.id, lambda _: pytest.fail("Competing processor"))
         assert current.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)) == current
+        projects.reassign_runs((current.id,), third.id)
         current.update_native(ExecutionStatus(RunState.FAILED, return_code=7))
         raise ValueError("parser error")
 
@@ -190,9 +207,15 @@ def test_historical_retry_owns_only_selected_files_and_preserves_native_outcome(
             future.result(timeout=5)
     latest = disk.get(record.id)
     assert (latest.state, latest.return_code, latest.message) == (RunState.FINISHED, 0, None)
-    assert latest.file_state == RunFileState.FAILED
+    assert latest.file_state == RunFileState.FAILED and latest.project_id == third.id
     assert latest.file_failure_phase == FailurePhase.POSTPROCESSING and latest.file_message == "parser error"
-    completed, result = manager.retry_postprocessing(latest, lambda outcome: output.read_text())
+
+    def recover(outcome):
+        projects.reassign_runs((latest.id,), second.id)
+        return output.read_text()
+
+    completed, result = manager.retry_postprocessing(latest, recover)
+    assert completed.project_id == second.id
     assert result == "saved result" and completed == disk.get(record.id)
     assert completed.file_state == RunFileState.POSTPROCESSED
     assert completed.file_failure_phase is None and completed.file_message is None
@@ -202,8 +225,11 @@ def test_historical_retry_owns_only_selected_files_and_preserves_native_outcome(
 def test_interrupted_claim_preserves_captured_result_on_live_run_and_retry(tmp_path, monkeypatch, reading):
     from kkrunner.backends import DirectBackend
     from kkrunner.runs import processing as processing_module
+    from kkrunner.projects import ProjectRepository
 
-    manager = RunManager(RunStore(tmp_path / "runs"))
+    projects = ProjectRepository(tmp_path / "projects")
+    first, second = projects.create("First"), projects.create("Second")
+    manager = RunManager(project_repository=projects)
     error = KeyboardInterrupt("processor interrupted after claim")
     attempts = []
 
@@ -216,7 +242,7 @@ def test_interrupted_claim_preserves_captured_result_on_live_run_and_retry(tmp_p
 
     run = configured_run(execution_configuration(DirectBackend),
         ExecutionSpec.from_declarations(("true",), directory=tmp_path),
-        tracked=manager, process_result=fail)
+        tracked=manager, project_id=first.id, process_result=fail)
     for operation in (run.run, lambda: manager.retry_postprocessing(run.id, fail)):
         with monkeypatch.context() as patch:
             if reading:
@@ -232,8 +258,13 @@ def test_interrupted_claim_preserves_captured_result_on_live_run_and_retry(tmp_p
         assert saved.is_active
         assert manager.collect_files(saved) == saved
     assert attempts[0] == attempts[1]
-    completed, result = manager.retry_postprocessing(saved, lambda outcome: outcome.return_code)
+    def recover(outcome):
+        projects.reassign_runs((saved.id,), second.id)
+        return outcome.return_code
+
+    completed, result = manager.retry_postprocessing(saved, recover)
     assert result == 0 and completed.file_state == RunFileState.POSTPROCESSED
+    assert completed.project_id == second.id
 
 
 @pytest.mark.parametrize("change", ["none", "before", "input", "restored_input", "imported"])
