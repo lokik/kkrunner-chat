@@ -11,7 +11,7 @@ from kkrunner.backends.support.messages import status_query_error, status_reply
 from kkrunner.targets.contracts import Operation
 from kkrunner.support.client_loop import run_on_client_loop_sync
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunState
-from kkrunner.client.output import output_receiver
+from kkrunner.client.output import output_receiver, output_options
 
 
 def status_executions(*executions):
@@ -120,15 +120,15 @@ async def follow_output(target, complete, receive, **options):
         return {"output_error": error or str(exc) or type(exc).__name__}
 
 
-def complete_output(target, delivery, on_output, *, state, failure_phase, output_pending,
+def complete_output(target, status, delivery, on_output, *, output_pending,
                     subscription=None, follow_options, lost=False, replay=True, wait=run_on_client_loop_sync):
     """Complete delivery in place using already known native facts."""
     if (delivery.get("output_error") is not None or delivery.get("output_drained") is True
-            or not state.is_terminal or output_pending is not False
+            or not status.state.is_terminal or output_pending is not False
             or subscription is not None and not subscription.enabled):
         return
     options = follow_options
-    if failure_phase == FailurePhase.LAUNCH:
+    if status.failure_phase == FailurePhase.LAUNCH:
         if lost and any(options[key] not in (0, None) for key in ("stdout_offset", "stderr_offset")):
             delivery["output_error"] = "Offset is beyond the spool of a calculation that never started"
         return
@@ -162,11 +162,7 @@ def recover_observation(execution, failure, *, observe_status=False):
 
 def follow_saved_execution(execution, on_output, *, from_start=False, stdout_path=None, stderr_path=None):
     """Read-only observation of a native identity; never publish history."""
-    follow_options = dict(
-        stdout_path=stdout_path, stderr_path=stderr_path,
-        stdout_offset=0 if from_start and stdout_path is not None else None,
-        stderr_offset=0 if from_start and stderr_path is not None else None,
-    )
+    follow_options = output_options(stdout_path, stderr_path, from_start=from_start)
     lost = False
     try:
         status, delivery = run_on_client_loop_sync(follow_native, execution, on_output,
@@ -177,8 +173,7 @@ def follow_saved_execution(execution, on_output, *, from_start=False, stdout_pat
             raise
         status, delivery = recovered
         lost = True
-    complete_output(execution.target, delivery, on_output, state=status.state,
-                    failure_phase=status.failure_phase, output_pending=status.output_pending,
+    complete_output(execution.target, status, delivery, on_output, output_pending=status.output_pending,
                     follow_options=follow_options, lost=lost)
     return dict(status_reply(status.state, status.return_code, failure_phase=status.failure_phase,
                              error=status.message, output_pending=status.output_pending, file_error=status.file_error),

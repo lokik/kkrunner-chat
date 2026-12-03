@@ -89,15 +89,15 @@ class Call:
                 return False
         return True
 
-    def _confirmed(self):
-        if not self._receipt.done():
-            return False
-        status, _ = self._receipt.result()
-        return status is None or status.state.is_terminal
+    def _confirmed_reply(self):
+        if self._receipt.done():
+            reply = self._receipt.result()
+            if reply[0] is None or reply[0].state.is_terminal:
+                return reply
 
     def _result(self, future):
         """Return the chosen receipt, or None while still waiting."""
-        if future.done() and (future is self._accepted or self._confirmed()):
+        if future.done() and (future is self._accepted or self._confirmed_reply() is not None):
             return future.result()
         if self._task.done():
             self._task.result()
@@ -135,12 +135,12 @@ class Call:
                 except asyncio.CancelledError as exc:
                     error = error or exc
             task_error = None if self._task.cancelled() else self._task.exception()
-        if self._confirmed():
+        if (reply := self._confirmed_reply()) is not None:
             if error is not None or task_error is not None:
                 logging.getLogger(__name__).warning(
                     "Transport failed after response: %s", error or task_error,
                 )
-            return self._receipt.result()
+            return reply
         if error is not None:
             raise error
 

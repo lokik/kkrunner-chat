@@ -5,6 +5,7 @@ from subprocess import SubprocessError
 
 from kkrunner.backends.contracts import UnsupportedCapability
 from kkrunner.client import backend_execution
+from kkrunner.client.output import output_options
 from kkrunner.execution import ExecutionStatus, RunFileState, RunState
 from kkrunner.runs import files as run_files
 from kkrunner.runs.processing import finish_files
@@ -79,9 +80,8 @@ def follow_record(record, on_output, *, from_start=False):
         delivery = {}
         if from_start and record.file_state.is_finalizing:
             backend_execution.complete_output(
-                execution.target, delivery, on_output, state=record.state, failure_phase=record.failure_phase,
-                output_pending=False, follow_options=dict(stdout_path=stdout, stderr_path=stderr,
-                    stdout_offset=0 if stdout is not None else None, stderr_offset=0 if stderr is not None else None),
+                execution.target, record, delivery, on_output, output_pending=False,
+                follow_options=output_options(stdout, stderr, from_start=True),
             )
         return dict(record_facts(record), **delivery)
     if execution.backend_id is None:
