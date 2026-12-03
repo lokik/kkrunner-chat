@@ -113,6 +113,13 @@ class OutputObservers:
                     logging.getLogger(__name__).warning("%s", message)
 
 
+def output_options(stdout_path, stderr_path, *, from_start, live=False):
+    """Use one byte cursor for live delivery and subsequent named replay."""
+    return dict(stdout_path=stdout_path, stderr_path=stderr_path,
+                stdout_offset=0 if live or from_start and stdout_path is not None else None,
+                stderr_offset=0 if live or from_start and stderr_path is not None else None)
+
+
 def output_receiver(on_output, follow_options):
     """Advance the shared byte cursor only after accepting the chunk."""
     def receive(data, kind, offset=None):
