@@ -208,7 +208,7 @@ def test_settles_cancelled_processing_only_after_owner_releases(
     def settle():
         if operation == "wait":
             run = manager.attach(cancelled, process_result=processed.append, callback=lambda _, result: notified.append(result))
-            monkeypatch.setattr(run, "_execute_native", unexpected)
+            monkeypatch.setattr("kkrunner.client.backend_execution.follow_native", unexpected)
             assert run.wait().state == RunState.CANCELLED
             assert not processed and notified == [run.result] and run.exception is None
             return run.record
