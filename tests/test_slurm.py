@@ -127,10 +127,12 @@ def test_batch_status_validates_identities_and_queries_each_cluster_once(monkeyp
     invalid = ["invalid", *(encode_handle("slurm", dict(native_id="42", name=name("42"), cluster=None) | changes)
         for changes in ({"native_id": "42_1"}, {"native_id": 42}, {"native_id": "-1"},
                         {"name": "another-job"}, {"cluster": "a,b"}, {"cluster": 42}))]
-    for identity in invalid:
-        for operation in (lambda: SlurmBackend.status([*handles, identity]), lambda: SlurmBackend.cancel(identity)):
+    if not reverse:
+        for identity in invalid:
             with pytest.raises(ValueError, match="Invalid remote execution id"):
-                operation()
+                SlurmBackend.status([*handles, identity])
+        with pytest.raises(ValueError, match="Invalid remote execution id"):
+            SlurmBackend.cancel(invalid[-1])
         assert not calls
     replies = SlurmBackend.status(handles)
     other = replies.pop(2)

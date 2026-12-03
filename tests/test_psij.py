@@ -238,65 +238,6 @@ def test_schedulers_agree_on_payload_resources_and_stdin(
             assert f"--ntasks={count}" in args
 
 
-@pytest.mark.parametrize("operation, executor_name, initial, code, expected", [
-    ("status", "pbs", "COMPLETED", 9, "failed"),
-    ("cancel", "pbs", "COMPLETED", 0, "cancelled"),
-    ("cancel", "pbs", "ACTIVE", None, "cancelled"),
-    ("cancel", "pbs", "ACTIVE", None, "running"),
-])
-def test_psij_operations_share_validated_native_attachment(monkeypatch, operation, executor_name, initial, code, expected):
-    executor = NativeExecutor()
-    calls = []
-
-    def create(options):
-        calls.append(options)
-        return PSIJ, executor
-
-    monkeypatch.setattr(operations, "_create_executor", create)
-    original_attach = executor.attach
-
-    def attach(job, native_id):
-        if native_id in ("missing", "scheduler"):
-            from subprocess import CalledProcessError
-            raise OSError("missing") if native_id == "missing" else CalledProcessError(1, ["scheduler"])
-        original_attach(job, native_id)
-        job.update(initial, code, "native message")
-        if operation == "cancel":
-            cancel = job.cancel
-
-            def request_cancel():
-                cancelled.append(True)
-                if expected == "cancelled":
-                    cancel()
-
-            job.cancel = request_cancel
-
-    cancelled = []
-    monkeypatch.setattr(executor, "attach", attach)
-
-    def invoke(identity):
-        if operation == "status":
-            facts = PsijBackend.status([identity, handle("missing", executor_name, "remote"),
-                handle("scheduler", executor_name, "remote"), identity])
-            assert facts[0] == facts[3]
-            assert facts[1] == status_reply(RunState.UNKNOWN, error="Cannot query execution status: missing")
-            assert facts[2]["state"] == "unknown" and "scheduler" in facts[2]["error"]
-            return facts[0]
-        return PsijBackend.cancel(identity)
-
-    facts = invoke(handle("native-123", executor_name, "remote"))
-    identities = ["native-123", "missing", "scheduler", "native-123"] if operation == "status" else ["native-123"]
-    assert calls == [{"kind": "psij", "native_id": identity, "executor_name": executor_name, "url": "remote"}
-                     for identity in identities]
-    assert [identity for _, identity in executor.attached] == ["native-123"] * (2 if operation == "status" else 1)
-    assert facts["state"] == expected
-    if operation == "cancel":
-        assert cancelled == [True]
-        assert facts["return_code"] == (1 if expected == "cancelled" else None)
-    else:
-        assert facts["return_code"] == code and facts["error"] == "native message"
-
-
 @pytest.mark.parametrize("initial, code, message, expected, diagnostic", [
     ("prepare_error", None, None, None, None), ("submit_error", None, None, None, None),
     ("NEW", None, "native message", RunState.UNKNOWN, None),
@@ -316,6 +257,8 @@ def test_psij_operations_share_validated_native_attachment(monkeypatch, operatio
 ])
 def test_submit_preserves_native_identity_and_initial_status(monkeypatch, tmp_path, initial, code, message, expected, diagnostic):
     from kkrunner.backends.contracts import confirm_submission
+    from subprocess import CalledProcessError
+    from unittest.mock import Mock
 
     stale, cache = tmp_path / "previous.dat", tmp_path / "cache.pot"
     stale.write_bytes(b"stale")
@@ -330,10 +273,25 @@ def test_submit_preserves_native_identity_and_initial_status(monkeypatch, tmp_pa
             super().submit(job)
             job.status = None if initial is None else NativeStatus(initial, code, message)
 
+        def attach(self, job, native_id):
+            if native_id in ("missing", "scheduler"):
+                raise OSError("missing") if native_id == "missing" else CalledProcessError(1, ["scheduler"])
+            assert native_id == "123"
+            super().attach(job, native_id)
+            job.status = self.submitted[0].status
+            job.cancel = Mock(side_effect=job.cancel if accept_cancel else None)
+
+    accept_cancel = True
     error = OSError("scheduler reply lost" if initial == "submit_error" else "cannot prepare output")
     executor = Executor(error=error if initial == "submit_error" else None)
-    monkeypatch.setattr(operations, "_create_executor", lambda options: (PSIJ, executor))
+    calls = []
+    def create(options):
+        calls.append(options)
+        return PSIJ, executor
+
+    monkeypatch.setattr(operations, "_create_executor", create)
     request = local_execution_request(spec)
+    request["backend_options"] = {"executor_name": "pbs", "url": "remote"}
     if initial in ("prepare_error", "submit_error"):
         if initial == "prepare_error":
             def fail(request):
@@ -346,7 +304,7 @@ def test_submit_preserves_native_identity_and_initial_status(monkeypatch, tmp_pa
         return
     identity, status = confirm_submission(PsijBackend.submit(request))
     native, = executor.submitted
-    assert decode_psij_handle(identity)["native_id"] == "123"
+    assert decode_psij_handle(identity) == {"kind": "psij", "native_id": "123", "executor_name": "pbs", "url": "remote"}
     assert native.callback is None
     assert native.spec.directory == str(tmp_path)
     assert native.spec.stdout_path == str(tmp_path / "run.out")
@@ -359,3 +317,29 @@ def test_submit_preserves_native_identity_and_initial_status(monkeypatch, tmp_pa
         assert diagnostic in status.message
     else:
         assert status.message == message
+
+    # Use the actual submitted identity for later scheduler operations rather
+    # than constructing a second, unrelated attachment scenario.
+    identities = []
+    if initial == "COMPLETED" and code == 7:
+        identities = ["123", "missing", "scheduler", "123"]
+        facts = PsijBackend.status([identity, handle("missing", "pbs", "remote"),
+                                   handle("scheduler", "pbs", "remote"), identity])
+        assert facts[0] == facts[3] == status_reply(RunState.FAILED, code, failure_phase=FailurePhase.EXECUTION, error=message)
+        assert facts[1] == status_reply(RunState.UNKNOWN, error="Cannot query execution status: missing")
+        assert facts[2]["state"] == "unknown" and "scheduler" in facts[2]["error"]
+    if initial == "ACTIVE" or initial == "COMPLETED" and code == 0:
+        if initial == "ACTIVE":
+            accept_cancel = False
+            assert PsijBackend.cancel(identity)["state"] == "running"
+            executor.attached[-1][0].cancel.assert_called_once_with()
+            identities.append("123")
+            accept_cancel = True
+        facts = PsijBackend.cancel(identity)
+        assert (facts["state"], facts["return_code"]) == ("cancelled", 1)
+        executor.attached[-1][0].cancel.assert_called_once_with()
+        identities.append("123")
+    assert calls == [{"executor_name": "pbs", "url": "remote"}] + [
+        {"kind": "psij", "native_id": native_id, "executor_name": "pbs", "url": "remote"}
+        for native_id in identities]
+    assert [native_id for _, native_id in executor.attached] == [i for i in identities if i == "123"]
