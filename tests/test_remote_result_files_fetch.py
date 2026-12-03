@@ -567,40 +567,55 @@ def test_frozen_collection_preserves_published_members_and_requirements(tmp_path
             assert entry.availability_state == ("failed" if scenario == "required" else "skipped")
 
 
-@pytest.mark.parametrize("role", ["output", "cache", "directory_only"])
-def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, monkeypatch, role):
+@pytest.mark.parametrize("role, failure", [
+    ("output", "permission"), ("cache", "permission"),
+    ("directory_only", "pattern"), ("directory_only", "tree"),
+    *(("output", reply) for reply in ("incomplete", "outside", "wrong-kind")),
+])
+def test_failed_discovery_never_starts_or_retries_transfer(tmp_path, monkeypatch, role, failure):
     from kkrunner.files.queries import discover_members
 
     local, remote = paired_directories(tmp_path)
     (remote / "stdout").write_text("stdout")
     bad = FileEntry(local / "bad*.dat", remote / "bad*.dat", kind="pattern")
+    if failure == "tree":
+        bad = FileEntry(local / "missing-tree", remote / "missing-tree", kind="tree")
+    malformed = failure in ("incomplete", "outside", "wrong-kind")
+    declarations = (bad, FileEntry(local / "other*.dat", remote / "other*.dat", kind="pattern")) if malformed else (bad,)
     retained = FileEntry(remote_path=remote / "bad-existing.dat")
     files = FileManifest(outputs=named_outputs(
-        (bad,) if role == "output" else (), stdout=FileEntry(local / "stdout", remote / "stdout"),
+        declarations if role == "output" else (), stdout=FileEntry(local / "stdout", remote / "stdout"),
         caches=(bad, retained) if role == "cache" else ()),
         mapping=FileMapping(local, remote))
-    target = SshTarget("loopback")
     if role == "directory_only":
         tree = local / "tree.dat"
         tree.mkdir()
         files = files.with_outputs(OutputFiles(declarations=(
             FileEntry(tree, remote / tree.name, kind="directory", availability_state="available"), bad)))
-    record = RunRecord.new(directory=local, remote_directory=remote, target=target, files=files)
-    original = SshTarget.call
+    record = RunRecord.new(directory=local, remote_directory=remote, target=SshTarget("loopback"), files=files)
+    original_call = SshTarget.call
 
     def discover(self, operation, *args, **kwargs):
-        if role != "directory_only" and operation.function is discover_members:
-            raise PermissionError("cannot expand source")
-        return original(self, operation, *args, **kwargs)
+        if operation.function is discover_members:
+            if failure == "permission":
+                raise PermissionError("cannot expand source")
+            if malformed:
+                member = (str(remote / ("unrelated.dat" if failure == "outside" else "bad-one.dat")),
+                          "directory" if failure == "wrong-kind" else "file")
+                return [[member]] if failure == "incomplete" else [[member], []]
+        return original_call(self, operation, *args, **kwargs)
 
     monkeypatch.setattr(SshTarget, "call", discover)
     monkeypatch.setattr(file_transport, "get_files",
                         lambda *a, **k: pytest.fail("No download before discovery succeeds"))
     failed, error = finish_files(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
-    assert isinstance(error, FileNotFoundError if role == "directory_only" else PermissionError)
+    expected = ValueError if malformed else PermissionError if failure == "permission" else FileNotFoundError
+    assert isinstance(error, expected)
     assert failed.file_failure_phase == FailurePhase.DISCOVERY
-    diagnostic, = failed.files.outputs.failed_declarations
-    assert diagnostic.local_path == bad.local_path and diagnostic.availability_state == "failed"
+    diagnostics = failed.files.outputs.failed_declarations
+    assert [(entry.local_path, entry.kind, entry.availability_state) for entry in diagnostics] == [
+        (entry.local_path, entry.kind, "failed") for entry in declarations]
+    assert files.outputs.declarations is not None and not files.outputs.members
     assert failed.files.outputs.caches == ((retained,) if role == "cache" else ())
     with pytest.raises(ValueError, match="discovery failed"):
         RunManager()._reopen_download_owned(failed)
