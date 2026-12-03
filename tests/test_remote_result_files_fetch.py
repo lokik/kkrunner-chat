@@ -376,7 +376,7 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     assert attempts[-1] == (set(names) if failure == "connection" else {failed_name})
 
 
-@pytest.mark.parametrize("scenario", ["required", "optional", "failed", "unknown_code", "cache"])
+@pytest.mark.parametrize("scenario", ["required", "optional", "not_required", "cache"])
 def test_frozen_collection_preserves_requirements_and_members(tmp_path, scenario):
     local, remote = paired_directories(tmp_path)
     first, second = local / "first-1.dat", local / "second-1.dat"
@@ -401,7 +401,7 @@ def test_frozen_collection_preserves_requirements_and_members(tmp_path, scenario
         return selected
 
     with pytest.raises(OSError):
-        collect_fixture(session, sync=False, checkpoint=checkpoint, require_outputs=scenario not in ("failed", "unknown_code"))
+        collect_fixture(session, sync=False, checkpoint=checkpoint, require_outputs=scenario != "not_required")
     assert first.read_text() == first.name and not second.exists()
     assert not (local / "second-later.dat").exists()
     outputs = session.files.outputs

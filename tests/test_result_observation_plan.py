@@ -9,8 +9,6 @@ from .transfer_helpers import LoopbackFileTransfer
 import kkrunner.client.file_session as file_session_module
 from kkrunner.files import transport
 from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping, FileSyncPolicy, OutputFiles
-from kkrunner.files.transport import query_target_files
-from kkrunner.targets import LocalTarget
 
 
 @pytest.mark.parametrize("request_digests, shared_source, disappear, during_digest", [

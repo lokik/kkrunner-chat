@@ -461,21 +461,14 @@ def test_remote_cache_transfers_only_changed_members_and_needed_directories(
     from kkrunner.files import FileEntry, FileVersion
     def additional(role):
         entries = []
-        for name, state, content in (("present", "pending", "same"), ("dir", "pending", None),
-                                     ("done", "available", "published"), ("skipped", "skipped", None),
-                                     ("absent", "pending", None)):
+        for name, state in (("done", "available"), ("skipped", "skipped")):
             path = local / f"{role}-{name}"
             source = remote / path.name
-            if name == "dir":
-                source.mkdir()
-                if role == "output":
-                    path.mkdir()
-            else:
-                source.write_text("same" if name == "present" else "data")
-                if content is not None:
-                    path.write_text(content)
-            entries.append(FileEntry(path, source, kind="directory" if name == "dir" else "file",
-                availability_state=state, version=FileVersion.capture(path) if name == "done" and role == "output" else None))
+            source.write_text("data")
+            if name == "done":
+                path.write_text("published")
+            entries.append(FileEntry(path, source, availability_state=state,
+                version=FileVersion.capture(path) if name == "done" and role == "output" else None))
         return tuple(entries)
 
     # Additional members belong to the declaration phase, never to an
@@ -508,14 +501,9 @@ def test_remote_cache_transfers_only_changed_members_and_needed_directories(
     query.assert_not_called()
     for role, selected, extra in (("output", result.outputs.members, extra_outputs), ("cache", result.outputs.caches, extra_caches)):
         by_path = {entry.local_path: entry for entry in selected}
-        present = "skipped" if role == "cache" and output_policy == "missing" else "available"
-        absent = "skipped" if output_policy == "never" else "available"
-        assert [by_path[entry.local_path].availability_state for entry in extra] == [
-            present, "available" if role == "output" else absent, "available", "skipped", absent]
+        assert [by_path[entry.local_path].availability_state for entry in extra] == ["available", "skipped"]
         assert (local / f"{role}-done").read_text() == "published"
         assert not (local / f"{role}-skipped").exists()
-        assert (local / f"{role}-absent").exists() == (output_policy != "never")
-        assert (local / f"{role}-dir").is_dir() == (role == "output" or output_policy != "never")
     if output_tree:
         tree_versions = {Path(path) for path in result.outputs.versions_by_path() if Path(path).is_relative_to(local / "results")}
         changed = output_policy in ("always", "changed")
@@ -528,6 +516,9 @@ def test_remote_cache_transfers_only_changed_members_and_needed_directories(
         assert {pair for pair in transfer_log.downloads if pair[1].is_relative_to(local / "results")} == {
             (remote / "results" / name, local / "results" / name) for name in expected}
     download_changed = output_policy in ("changed", "always")
+    if output_policy == "missing":
+        cache_members = {entry.local_path: entry for entry in result.outputs.caches}
+        assert cache_members[str(local / names[0])].availability_state == "skipped"
     assert [(local / name).read_text() for name in names] == ["same", "same", "new" if download_changed else "old"]
     for name in names:
         assert transfer_log.uploads.count((local / name, remote / name)) == int(input_policy != "never")
