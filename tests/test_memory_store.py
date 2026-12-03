@@ -85,27 +85,6 @@ def test_disk_store_updates_do_not_lock_unrelated_records(tmp_path, monkeypatch)
         assert not contender.acquire(blocking=False)
 
 
-def test_atomic_conflicts_between_stores(tmp_path):
-    disk, memory = RunStore(tmp_path / "runs"), MemoryRunStore()
-    a = RunManager(disk, conflict_stores=[memory])
-    b = RunManager(memory, conflict_stores=[disk])
-    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(str(tmp_path / "out")),), stdout_index=0))
-    barrier = Barrier(2)
-
-    def reserve(manager):
-        record = RunRecord.new(store=manager.store, directory=tmp_path, files=files)
-        barrier.wait(timeout=5)
-        try:
-            return reserve_submitting(manager, record)
-        except DuplicateSubmissionError:
-            return None
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(reserve, (a, b)))
-    assert sum(r is not None for r in results) == 1
-    assert len(disk.runs(active=True)) + len(memory.runs(active=True)) == 1
-
-
 @pytest.fixture(params=["disk", "memory"])
 def store(request, tmp_path):
     return RunStore(tmp_path / "store") if request.param == "disk" else MemoryRunStore()
@@ -316,6 +295,24 @@ def test_reservations_bind_only_on_success_and_distinguish_store_identity(tmp_pa
     with pytest.raises(DuplicateSubmissionError) as error:
         third.reserve(proposed)
     assert set(error.value.file_conflicts) == {saved.key, peer.key}
+    manager.forget(saved, force=True)
+    manager.forget(peer, force=True)
+
+    if not memory:
+        barrier = Barrier(2)
+
+        def reserve(concurrent):
+            record = RunRecord.new(directory=tmp_path, files=files)
+            barrier.wait(timeout=5)
+            try:
+                return reserve_submitting(concurrent, record)
+            except DuplicateSubmissionError:
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(reserve, (manager, RunManager(foreign, conflict_stores=[store]))))
+        assert sum(record is not None for record in results) == 1
+        assert len(store.runs(active=True)) + len(foreign.runs(active=True)) == 1
 
 
 @pytest.mark.parametrize("memory", [False, True])
