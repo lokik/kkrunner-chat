@@ -103,44 +103,6 @@ def _controlled_job(*, fail_submit=False, already_running=False, prepare=True, d
     return job, execution, request
 
 
-@pytest.mark.parametrize("backend, detached", [("direct", False), ("kkrunner", True)])
-def test_prelaunch_cancellation_preserves_application_input(tmp_path, monkeypatch, backend, detached):
-    path = tmp_path / "input"
-    path.write_text("data")
-    previous = tmp_path / "out"
-    previous.write_text("previous output")
-    run = configured_run(execution_configuration(backend), 
-        ExecutionSpec.from_declarations(("true",),
-            directory=tmp_path, input_file=path, output_file=previous, output_files=("missing.out", "*.result"),
-        ),
-        detached=detached,
-        process_result=lambda outcome: pytest.fail("A cancelled Run cannot process results"),
-    )
-    def unexpected(*args, **kwargs):
-        pytest.fail("A cancelled unsubmitted run must not contact the backend")
-
-    monkeypatch.setattr(run, "_submit_native", unexpected)
-    monkeypatch.setattr(run, "_cancel_native", unexpected)
-    assert run.cancel() is None
-    assert run.backend_id is None
-    assert run.record.return_code is None
-    assert run.state is RunState.CANCELLED
-    assert run.file_state is RunFileState.DONE
-    assert not run.record.is_active
-    cancelled = run.record
-    assert cancelled.finished_at == cancelled.updated_at
-    assert run.record.files.outputs.captured_at is None
-    assert all(entry.availability_state == "skipped" for entry in ordinary_outputs(run.record.files.outputs))
-    assert run.cancel() is None
-    for start in ((run.run, run.submit) if detached else (run.run,)):
-        with pytest.raises(asyncio.CancelledError):
-            start()
-    assert run.record == cancelled
-    run.close()
-    assert path.read_text() == "data" and previous.read_text() == "previous output"
-    assert cancelled.files.outputs.stdout.availability_state == "skipped"
-
-
 @pytest.mark.parametrize("mode", ["submit_only", "stop", "unknown", "finished", "rejected"])
 def test_queued_cancellation_uses_confirmed_submission_facts(mode, monkeypatch):
     job, execution, request = _controlled_job(fail_submit="unknown" if mode == "unknown" else mode == "rejected")
@@ -194,13 +156,34 @@ def test_queued_cancellation_uses_confirmed_submission_facts(mode, monkeypatch):
 @pytest.mark.parametrize("observe, first_outcome, interrupted", [
     (False, "running", False), (True, "error", False),
     (False, "cancelled", True), (False, "error", True), (False, "finished", False),
-    *((False, stage, False) for stage in ("publish_error", "publish_error_loop", "publish_interrupt")),
+    *((False, stage, False) for stage in ("publish_error", "publish_error_loop", "publish_interrupt", "finish_error")),
 ])
-def test_concurrent_cancellation_shares_result_and_allows_retry(observe, first_outcome, interrupted, monkeypatch):
+def test_concurrent_cancellation_shares_result_and_allows_retry(observe, first_outcome, interrupted, monkeypatch, tmp_path):
     job, execution, _ = _controlled_job(already_running=True)
     entered, release, observing = Event(), Event(), Event()
     publication = first_outcome.startswith("publish")
-    failure = OSError("publication failed" if publication else "connection lost")
+    finish_error = first_outcome == "finish_error"
+    failure = OSError("publication failed" if publication or finish_error else "connection lost")
+    if finish_error:
+        from kkrunner import RunManager, RunStore
+        from kkrunner.runs import observation
+
+        manager = RunManager(RunStore(tmp_path / "runs"))
+        job = Run.create(ExecutionSpec.from_declarations(("instant",), directory=tmp_path),
+                         backend="kkrunner", tracked=manager)
+        monkeypatch.setattr(job, "_submit_native",
+            lambda *a, **k: ("job-1", ExecutionStatus(RunState.RUNNING), None))
+        job.submit()
+
+        def finish(record, *args, **kwargs):
+            assert record.state == manager.store.get(job.id).state == RunState.CANCELLED
+            assert not job._cancel_future.done()
+            attempts.append(record.id)
+            entered.set()
+            assert release.wait(5)
+            raise failure
+
+        monkeypatch.setattr(observation, "finish_observed_files", finish)
     interruption = KeyboardInterrupt("requester interrupted")
     attempts, requester = [], None
     status = (ExecutionStatus(RunState.FINISHED, return_code=0) if first_outcome == "finished"
@@ -218,7 +201,7 @@ def test_concurrent_cancellation_shares_result_and_allows_retry(observe, first_o
         if publication:
             assert get_ident() != requester
         execution.cancel_calls += 1
-        if execution.cancel_calls == 1:
+        if execution.cancel_calls == 1 and not finish_error:
             entered.set()
             assert await asyncio.to_thread(release.wait, 5)
             if first_outcome == "error":
@@ -256,6 +239,8 @@ def test_concurrent_cancellation_shares_result_and_allows_retry(observe, first_o
         monkeypatch.setattr(job, "_publish_observation", publish)
     execution.cancel = cancel
     execution._observe = observe_job
+    if finish_error:
+        monkeypatch.setattr(job, "_cancel_native", cancel)
     if interrupted:
         monkeypatch.setattr(client_loop, "wait_on_client_loop", wait_for_native)
     with ThreadPoolExecutor(max_workers=3) as pool:
@@ -274,7 +259,7 @@ def test_concurrent_cancellation_shares_result_and_allows_retry(observe, first_o
                     assert caught.value is interruption
                     if first_outcome == "error":
                         assert caught.value.__cause__ is failure
-                elif first_outcome in ("error", "publish_error", "publish_error_loop"):
+                elif first_outcome in ("error", "publish_error", "publish_error_loop", "finish_error"):
                     with pytest.raises(OSError) as caught:
                         caller.result(timeout=5)
                     assert caught.value is failure
@@ -283,6 +268,9 @@ def test_concurrent_cancellation_shares_result_and_allows_retry(observe, first_o
                         ExecutionStatus(RunState.RUNNING) if first_outcome == "running" else status
                     )
             assert execution.cancel_calls == 1
+            if finish_error:
+                assert attempts == [job.id] and job.state == RunState.CANCELLED
+                return
             retry = first_outcome in ("running", "error", "publish_error", "publish_error_loop")
             if retry:
                 assert job.state == RunState.RUNNING

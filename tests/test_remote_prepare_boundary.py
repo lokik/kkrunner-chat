@@ -23,15 +23,25 @@ from kkrunner.runs.run import Run
     ("submit", False, "cancel", "~"), ("run", True, "cancel", "~"),
     ("run", False, "unstarted", "~"), ("submit", True, "reject", None),
     ("submit", True, "reject", "/remote"),
+    ("run", False, "local_direct", None), ("run", False, "local_detached", None),
 ])
 def test_remote_mapping_does_not_commit_rejected_or_cancelled_submission(tmp_path, monkeypatch, method, tracked, mode, root):
     from types import SimpleNamespace
     from kkrunner.runs import DuplicateSubmissionError
+    from kkrunner.targets import LocalTarget
+    from tests._helpers import ordinary_outputs
 
+    local = mode.startswith("local_")
+    unstarted = local or mode == "unstarted"
+    backend = "direct" if mode == "local_direct" else "kkrunner"
+    source, output = tmp_path / "input", tmp_path / "out"
+    source.write_text("data")
+    output.write_text("previous output")
     manager = RunManager(RunStore(tmp_path / "runs")) if tracked else False
     spec = ExecutionSpec.from_declarations(("ignored",), directory=tmp_path, output_file="out",
+        input_file=source, output_files=("missing.out", "*.result"),
         mapping=FileMapping(tmp_path, root, shared_filesystem=mode == "unstarted"))
-    target = SshTarget("cluster")
+    target = LocalTarget() if local else SshTarget("cluster")
     calls = []
 
     def home(self, command, **kwargs):
@@ -48,7 +58,8 @@ def test_remote_mapping_does_not_commit_rejected_or_cancelled_submission(tmp_pat
         reserved = manager.reserve(replace(owner.record, files=files,
             execution=replace(owner.record.execution, directory=directory)))
 
-    run = Run.create(spec, target=target, backend="kkrunner", tracked=manager)
+    run = Run.create(spec, target=target, backend=backend, tracked=manager,
+        process_result=lambda outcome: pytest.fail("A cancelled Run cannot process results"))
 
     def unexpected(*args, **kwargs):
         pytest.fail("An aborted submission must not stage files or launch a producer")
@@ -58,17 +69,21 @@ def test_remote_mapping_does_not_commit_rejected_or_cancelled_submission(tmp_pat
         return "/remote"
 
     if mode != "reject":
-        monkeypatch.setattr(SshTarget, "resolve_path", unexpected if mode == "unstarted" else resolve)
-        monkeypatch.setattr(SshTarget, "call", unexpected)
+        if not local:
+            monkeypatch.setattr(SshTarget, "resolve_path", unexpected if unstarted else resolve)
+        monkeypatch.setattr(type(target), "call", unexpected)
+    monkeypatch.setattr(run, "_cancel_native", unexpected)
     monkeypatch.setattr(file_session_module, "prepare_submission", unexpected)
     monkeypatch.setattr(run, "_submit_native", unexpected)
-    if mode == "unstarted":
+    if unstarted:
         assert run.record.files.mapping is None
-        run.cancel()
+        assert run.cancel() is None
         cancelled = run.record
-        assert cancelled.finished_at is not None
-    with pytest.raises(DuplicateSubmissionError if mode == "reject" else asyncio.CancelledError):
-        getattr(run, method)()
+        assert cancelled.finished_at == cancelled.updated_at and not cancelled.is_active
+        assert run.cancel() is None
+    for start in ({method, "submit"} if unstarted and backend != "direct" else (method,)):
+        with pytest.raises(DuplicateSubmissionError if mode == "reject" else asyncio.CancelledError):
+            getattr(run, start)()
     assert run.state is (RunState.NEW if mode == "reject" else RunState.CANCELLED)
     assert run.file_state is (RunFileState.FAILED if mode == "reject" else RunFileState.DONE)
     assert run.backend_id is None and run.record.store is None
@@ -78,8 +93,12 @@ def test_remote_mapping_does_not_commit_rejected_or_cancelled_submission(tmp_pat
     assert run.record.files.outputs.stdout.availability_state == "skipped"
     if not mapped:
         assert run.record.files.mapping is None
-    if mode == "unstarted":
-        assert run.record is cancelled
+    if unstarted:
+        assert run.record == cancelled and run.record.return_code is None
+        assert run.record.files.outputs.captured_at is None
+        assert all(entry.availability_state == "skipped" for entry in ordinary_outputs(run.record.files.outputs))
+        run.close()
+    assert source.read_text() == "data" and output.read_text() == "previous output"
     if tracked:
         assert manager.store.runs() == ((reserved,) if reserved else ())
         if reserved:
