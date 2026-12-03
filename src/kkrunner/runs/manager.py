@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager, ExitStack, nullcontext
 from threading import Lock
+import warnings
 
 from kkrunner.files.paths import file_references, is_canonical_path
 from kkrunner.files.transport import requires_file_transfer
@@ -98,21 +99,28 @@ class RunManager:
             self.forget(reservation, force=True)
 
     @contextmanager
-    def _reservation_transaction(self, owner=None):
+    def _reservation_transaction(self, required_store=None):
         """Check one candidate and hold its reservation locks through publication."""
-        stores = self._reservation_stores(owner)
+        stores = []
         with ExitStack() as locks:
-            for store in stores:
-                locks.enter_context(store.submission_lock())
+            for store in self._reservation_stores(required_store):
+                try:
+                    locks.enter_context(store.submission_lock())
+                except (CorruptRunRecord, OSError) as exc:
+                    if required_store is not None and store.lock_key == required_store.lock_key:
+                        raise
+                    warnings.warn(f"Cannot check run store conflicts: {exc}", RuntimeWarning)
+                else:
+                    stores.append(store)
 
             def check(record):
-                conflicts = tuple(self._conflicts(record, stores, locks=locks, all_details=True))
+                conflicts = tuple(self._conflicts(record, stores, locks=locks, all_details=True, required_store=required_store))
                 if conflicts:
                     raise DuplicateSubmissionError(record, conflicts)
 
             yield check
 
-    def _conflicts(self, record, stores, *, all_details, locks=None):
+    def _conflicts(self, record, stores, *, all_details, locks=None, required_store=None):
         key = record.key
         if key[0] is None and self.store is not None:
             key = (self.store.lock_key, key[1])
@@ -120,7 +128,18 @@ class RunManager:
 
         def candidates():
             for store in stores:
-                yield from store.active_records(on_error=unreadable.append)
+                required = required_store is not None and store.lock_key == required_store.lock_key
+                def on_error(error):
+                    if required or locks is None:
+                        unreadable.append(error)
+                    else:
+                        warnings.warn(f"Cannot check run store conflicts: {error}", RuntimeWarning)
+                try:
+                    yield from store.active_records(on_error=on_error)
+                except (CorruptRunRecord, OSError) as exc:
+                    if required or locks is None:
+                        raise
+                    on_error(exc)
             # Never hold the process-wide lock during tracked history I/O.
             if locks is None:
                 with _RESERVATION_LOCK:
@@ -152,7 +171,7 @@ class RunManager:
 
         if not record.can_submit:
             raise ValueError("Only a new run can be reserved; use attach()")
-        with self._reservation_transaction() as check:
+        with self._reservation_transaction(self.store) as check:
             # Project deletion and reassignment use the same submission lock.
             # Only a new tracked run introduces a project reference.
             project_id = record.project_id
