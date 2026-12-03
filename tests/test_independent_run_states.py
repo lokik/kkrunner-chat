@@ -196,8 +196,9 @@ def test_local_content_identity_for_regular_and_tree_members_depends_on_consumer
     if not mutated:
         source.write_text("input")
     tree = tmp_path / "tree"
-    tree.mkdir()
-    member = tree / "data"
+    child = tree / "child"
+    child.mkdir(parents=True)
+    member = child / "data"
     member.write_text("payload")
     if mode == "durable" and os.name != "posix":
         pytest.skip("Durable directory synchronization requires POSIX")
@@ -230,9 +231,9 @@ def test_local_content_identity_for_regular_and_tree_members_depends_on_consumer
 
     def preprocess():
         assert not events, "Reservation must not synchronize file contents"
-    command = "from pathlib import Path; assert Path('tree/data').is_file(); print('output')"
+    command = "from pathlib import Path; assert Path('tree/child/data').is_file(); print('output')"
     if mutated:
-        command += "; assert Path('input.dat').read_text() == 'input'; Path('input.dat').write_text('changed'); Path('tree/data').write_text('changed'); Path('cache').write_text('new cache')"
+        command += "; assert Path('input.dat').read_text() == 'input'; Path('input.dat').write_text('changed'); Path('tree/child/data').write_text('changed'); Path('cache').write_text('new cache')"
         (tmp_path / "cache").write_text("old cache")
         stream = source.open("w+")
         stream.write("input")
@@ -287,6 +288,38 @@ def test_local_content_identity_for_regular_and_tree_members_depends_on_consumer
     assert events == expected_sync + ([("capture", output)] if manager else [])
     assert run.record.durable is (mode == "durable")
     assert output.read_text() == "output\n"
+    if mode == "tracked":
+        from kkrunner.files import FileVersion
+        from kkrunner.runs.processing import captured_outcome
+
+        record, files = run.record, run.record.files
+        def primary(**changes):
+            return captured_outcome(replace(record, files=replace(files, **changes))).input_file
+
+        assert primary(input_declarations=(FileEntry(source),), input_members=()) is None
+        old = files.input
+        source.write_text("new input")
+        current = replace(old, version=FileVersion.capture(source))
+        for members, expected in (((replace(current, local_path=str(tmp_path / "other")),), None),
+                                  ((old, current), None), ((current, old), str(source))):
+            assert primary(input_members=members) == expected
+
+        sibling = FileEntry(tmp_path / "tree-sibling", kind="directory", availability_state="available")
+        members = (*files.inputs, sibling)
+        def directory_input():
+            return primary(input_path=str(tree), input_members=members)
+
+        assert directory_input() == str(tree)
+        moved = tree.rename(tmp_path / "moved")
+        assert directory_input() is None
+        moved.rename(tree)
+        moved = child.rename(tmp_path / "moved")
+        child.symlink_to(moved, target_is_directory=True)
+        assert directory_input() is None
+        child.unlink()
+        moved.rename(child)
+        member.write_text("changed")
+        assert directory_input() is None
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Direct status requires a verifiable process identity")

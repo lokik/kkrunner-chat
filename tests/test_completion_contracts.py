@@ -296,52 +296,6 @@ def test_submission_failure_preserves_acceptance_uncertainty(
     assert_observation_available(manager.store, saved)
 
 
-def test_captured_outcome_uses_current_primary_members(tmp_path):
-    from dataclasses import replace
-    from kkrunner.runs.processing import captured_outcome
-
-    root, source = tmp_path / "input", tmp_path / "input.dat"
-    child = root / "child"
-    child.mkdir(parents=True)
-    member = child / "data"
-    unrelated = tmp_path / "input-sibling"
-    unrelated.mkdir()
-    source.write_bytes(b"input")
-    member.write_text("original")
-    old = FileEntry(source, version=FileVersion.capture(source))
-    source.write_bytes(b"new input")
-    current = FileEntry(source, version=FileVersion.capture(source))
-    record = RunRecord.new(directory=tmp_path, files=FileManifest(
-        input_path=str(source), input_declarations=(FileEntry(source),))).update_native(
-        ExecutionStatus(RunState.FINISHED, return_code=0))
-
-    def primary(files):
-        return captured_outcome(replace(record, files=files)).input_file
-
-    assert primary(record.files) is None
-    files = FileManifest(input_path=str(source), input_declarations=None,
-                         outputs=OutputFiles(declarations=None, captured_at="captured"))
-    for members, expected in (((replace(current, local_path=str(tmp_path / "other")),), None),
-                              ((old, current), None), ((current, old), str(source))):
-        assert primary(replace(files, input_members=members)) == expected
-
-    files = replace(files, input_path=str(root), input_members=(
-        *(FileEntry(path, kind="directory", availability_state="available") for path in (root, child, unrelated)),
-        FileEntry(member, version=FileVersion.capture(member))))
-    unrelated.rmdir()
-    assert primary(files) == str(root)
-    moved = root.rename(tmp_path / "moved")
-    assert primary(files) is None
-    moved.rename(root)
-    moved = child.rename(tmp_path / "moved")
-    child.symlink_to(moved, target_is_directory=True)
-    assert primary(files) is None
-    child.unlink()
-    moved.rename(child)
-    member.write_text("changed")
-    assert primary(files) is None
-
-
 @pytest.mark.parametrize("historical, cancel_at", [(True, RunFileState.FINALIZING),
     (False, RunFileState.READY), (True, RunFileState.POSTPROCESSING)])
 def test_collection_consumes_native_facts_at_publication(tmp_path, monkeypatch, historical, cancel_at):
