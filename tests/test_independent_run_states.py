@@ -445,8 +445,7 @@ def test_collection_keeps_native_outcome_and_existing_file_diagnostics(
             remote_directory="/remote", files=failed.files)
         with manager.store.observation_lock(competing):
             reserved = manager.reserve(competing)
-            with pytest.raises(ValueError, match="Only failed downloads"):
-                manager.collect_files(failed)
+            assert manager.collect_files(failed) == failed
             assert manager.store.get(failed.id) == failed
             assert manager.store.get(reserved.id) == reserved
     if tracked or producer_error is not None:

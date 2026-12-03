@@ -286,7 +286,8 @@ def test_refresh_needs_native_publication_not_return_code(tmp_path, monkeypatch,
         from kkrunner import ExecutionSpec
         from kkrunner.backends import PsijBackend
         monkeypatch.setattr(PsijBackend, "submit", staticmethod(
-            lambda request: {"remote_id": "native", "state": "finished", "return_code": None}))
+            lambda request: {"remote_id": "native", "state": "finished", "return_code": None,
+                             "output_pending": True}))
         run = Run.create(ExecutionSpec.from_declarations((sys.executable, "-c", "pass"),
                                                         directory=tmp_path), backend=PsijBackend)
         run.submit()
