@@ -569,7 +569,7 @@ def test_frozen_collection_preserves_published_members_and_requirements(tmp_path
 
 @pytest.mark.parametrize("role, failure", [
     ("output", "permission"), ("cache", "permission"),
-    ("directory_only", "pattern"), ("directory_only", "tree"),
+    ("directory_only", "pattern"), ("earlier_pattern", "pattern"), ("earlier_pattern", "tree"),
     *(("output", reply) for reply in ("incomplete", "outside", "wrong-kind")),
 ])
 def test_failed_discovery_never_starts_or_retries_transfer(tmp_path, monkeypatch, role, failure):
@@ -582,9 +582,12 @@ def test_failed_discovery_never_starts_or_retries_transfer(tmp_path, monkeypatch
         bad = FileEntry(local / "missing-tree", remote / "missing-tree", kind="tree")
     malformed = failure in ("incomplete", "outside", "wrong-kind")
     declarations = (bad, FileEntry(local / "other*.dat", remote / "other*.dat", kind="pattern")) if malformed else (bad,)
+    if role == "earlier_pattern":
+        (remote / "first-one.dat").write_text("already discovered")
+        declarations = (FileEntry(local / "first*.dat", remote / "first*.dat", kind="pattern"), bad)
     retained = FileEntry(remote_path=remote / "bad-existing.dat")
     files = FileManifest(outputs=named_outputs(
-        declarations if role == "output" else (), stdout=FileEntry(local / "stdout", remote / "stdout"),
+        declarations if role in ("output", "earlier_pattern") else (), stdout=FileEntry(local / "stdout", remote / "stdout"),
         caches=(bad, retained) if role == "cache" else ()),
         mapping=FileMapping(local, remote))
     if role == "directory_only":
@@ -616,6 +619,7 @@ def test_failed_discovery_never_starts_or_retries_transfer(tmp_path, monkeypatch
     assert [(entry.local_path, entry.kind, entry.availability_state) for entry in diagnostics] == [
         (entry.local_path, entry.kind, "failed") for entry in declarations]
     assert files.outputs.declarations is not None and not files.outputs.members
+    assert not any(entry.local_path == str(local / "first-one.dat") for entry in failed.files.outputs.entries)
     assert failed.files.outputs.caches == ((retained,) if role == "cache" else ())
     with pytest.raises(ValueError, match="discovery failed"):
         RunManager()._reopen_download_owned(failed)
