@@ -1,23 +1,14 @@
 """Portable file service contracts and real CLI round trips."""
 
 from kkrunner.targets.contracts import Operation
-from kkrunner import ExecutionSpec, RunState, FileSpec
 from kkrunner.files import FileMapping
-from kkrunner.execution import ExecutionStatus
 import glob
-from tests._helpers import paired_directories
-from tests._helpers import execution_configuration
 
-import kkrunner.client.file_session as file_session_module
-from ._helpers import attached_file_fixture
-from ._helpers import mapped_file_session, discover_and_collect
 
-import asyncio
 import errno
 import hashlib
 import os
 import stat
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -35,26 +26,6 @@ def _matching_paths(target, sources, root):
     groups = target.call(Operation.standalone(queries.discover_members),
                          [(source, "pattern") for source in sources], root=str(root))
     return tuple(sorted({path for group in groups for path, _ in group}))
-
-
-@pytest.mark.parametrize("error_number", [errno.EACCES, errno.EIO])
-@pytest.mark.parametrize("at_root", [True, False])
-def test_directory_members_propagates_read_failure(tmp_path, monkeypatch, error_number, at_root):
-    nested = tmp_path / "nested"
-    nested.mkdir()
-    (nested / "data").write_bytes(b"content")
-    target, method, failed_path = (Path, "lstat", tmp_path) if at_root else (os, "scandir", nested)
-    original = getattr(target, method)
-
-    def fail(path, *args, **kwargs):
-        if Path(path) == failed_path:
-            raise OSError(error_number, "cannot inspect directory", str(failed_path))
-        return original(path, *args, **kwargs)
-
-    monkeypatch.setattr(target, method, fail)
-    with pytest.raises(OSError) as error:
-        queries.discover_members([(str(tmp_path), "tree")])
-    assert error.value.errno == error_number
 
 
 @pytest.mark.parametrize("operation, change", [
@@ -266,6 +237,18 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
     if factory is LocalTarget:
         from unittest.mock import call, patch
 
+        for owner, method, failed_path in ((Path, "lstat", root), (os, "scandir", tree)):
+            original = getattr(owner, method)
+            for error_number in (errno.EACCES, errno.EIO):
+                def fail(path, *args, **kwargs):
+                    if Path(path) == failed_path:
+                        raise OSError(error_number, "cannot inspect directory", str(failed_path))
+                    return original(path, *args, **kwargs)
+
+                with patch.object(owner, method, fail), pytest.raises(OSError) as error:
+                    queries.discover_members([(str(root), "tree")])
+                assert error.value.errno == error_number
+
         empty, missing = tree / "empty", tree / "missing"
         for paths in ((root, tree, empty, missing, tree), (tree, root, empty, missing, tree)):
             with (patch.object(queries, "directory_entries", wraps=queries.directory_entries) as walk,
@@ -345,7 +328,7 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
         def redirect(path, *args, **kwargs):
             info = original(path, *args, **kwargs)
             if os.fspath(path) == str(tree / "a.dat") and not tree.is_symlink():
-                tree.symlink_to(tree.rename(tmp_path / "moved"), target_is_directory=True)
+                tree.symlink_to(tree.rename(root / "moved"), target_is_directory=True)
             return info
         with patch("os.lstat", side_effect=redirect), pytest.raises(ValueError, match="symbolic-link alias"):
             queries.discover_members([("TAU*/a.dat", "pattern")], root=root, reject_file_aliases=True)
