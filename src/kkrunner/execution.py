@@ -86,9 +86,7 @@ class FailurePhase(str, Enum):
     POSTPROCESSING = "postprocessing"
 
 
-NO_EXECUTION_FAILURES = frozenset((
-    FailurePhase.PREPROCESSING, FailurePhase.SUBMISSION, FailurePhase.LAUNCH,
-))
+NO_EXECUTION_FAILURES = frozenset((FailurePhase.SUBMISSION, FailurePhase.LAUNCH))
 
 
 @dataclass(frozen=True)
@@ -104,6 +102,8 @@ class ExecutionStatus:
     file_error: Optional[str] = None
 
     def __post_init__(self):
+        if self.failure_phase not in NO_EXECUTION_FAILURES and self.failure_phase not in (None, FailurePhase.EXECUTION):
+            raise ValueError("Native execution status contains a client failure phase")
         if self.output_pending is not False and not self.state.is_terminal:
             raise ValueError("Pending or unobserved output requires a confirmed native exit")
 
