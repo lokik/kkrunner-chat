@@ -47,6 +47,9 @@ def test_submission_recovery_respects_ownership_and_duplicate_protection(tmp_pat
     def invoke(target, operation, identity, *args, **kwargs):
         assert unavailable is None, "Unsupported recovery must not perform a native call"
         calls.append(operation.method)
+        if operation.method == "cancel":
+            assert recovery == "known" and identity == "existing-job"
+            return {"state": "cancelled"}
         if operation.method == "status":
             assert manager.store.get(stale.id).execution.backend_id == "existing-job"
             assert identity == ["existing-job"]
@@ -114,10 +117,21 @@ def test_submission_recovery_respects_ownership_and_duplicate_protection(tmp_pat
     if expected == RunState.SUBMITTING and not accepted:
         if recovery != "missing":
             assert refreshed.message
+        retry_through_run = recovery == "missing"
         recovery = "known"
-        recovered, = peer.refresh((refreshed,))
+        if retry_through_run:
+            run = peer.attach(refreshed)
+            assert run.refresh() == RunState.QUEUED
+            recovered = run.record
+            assert recovered == peer.store.get(run.id)
+            assert calls == ["recover", "recover", "status"]
+            run.cancel()
+            assert run.state == RunState.CANCELLED and calls[-1] == "cancel"
+            run.close()
+        else:
+            recovered, = peer.refresh((refreshed,))
+            assert calls == ["recover", "recover", "status"]
         assert (recovered.state, recovered.execution.backend_id) == (RunState.QUEUED, "existing-job")
-        assert calls == ["recover", "recover", "status"]
 
 
 def test_recovered_identities_without_status_join_the_normal_refresh_batch(tmp_path, monkeypatch):

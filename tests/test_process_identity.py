@@ -14,42 +14,49 @@ from kkrunner.support.process_identity import ProcessIdentity
 from kkrunner.support.procfs import read_proc_stat
 
 
-def fake_process(monkeypatch, *, created=1_700_001_234.56, status=psutil.STATUS_RUNNING, running=True):
+def test_epoch_identity_rejects_recycled_dead_and_unverifiable_processes(monkeypatch):
     monkeypatch.setattr(identity_module, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(psutil, "boot_time", lambda: pytest.fail("Only Linux uses boot time"))
+    lifecycle = SimpleNamespace(created=1_700_001_234.56, status=psutil.STATUS_RUNNING, running=True)
 
     class Process:
         def __init__(self, pid):
             self.pid = pid
 
         def create_time(self):
-            return created() if callable(created) else created
+            return lifecycle.created
 
         def status(self):
-            return status() if callable(status) else status
+            return lifecycle.status
 
         def is_running(self):
-            return running() if callable(running) else running
+            return lifecycle.running
 
     monkeypatch.setattr(psutil, "Process", Process)
-
-
-def test_epoch_identity_rejects_recycled_and_dead_processes(monkeypatch):
-    created = SimpleNamespace(value=1_700_001_234.56)
-    monkeypatch.setattr(psutil, "boot_time", lambda: pytest.fail("Only Linux uses boot time"))
-    lifecycle = SimpleNamespace(status=psutil.STATUS_RUNNING, running=True)
-    fake_process(monkeypatch, created=lambda: created.value,
-                 status=lambda: lifecycle.status, running=lambda: lifecycle.running)
     identity = ProcessIdentity.read(42)
-    assert identity == ProcessIdentity(42, created.value, "epoch")
-    assert ProcessIdentity(42, created.value + .0000005, "epoch").is_running()
-    assert ProcessIdentity(42, created.value + .00001, "epoch").is_running() is False
+    assert identity == ProcessIdentity(42, lifecycle.created, "epoch")
+    assert ProcessIdentity(42, lifecycle.created + .0000005, "epoch").is_running()
+    assert ProcessIdentity(42, lifecycle.created + .00001, "epoch").is_running() is False
     assert ProcessIdentity(42, 123456, "linux-ticks", "12345678-1234-4234-8234-123456789abc").is_running() is None
-    created.value += 0.001
+    lifecycle.created += 0.001
     assert identity.is_running() is False
     assert ProcessIdentity.read(42) != identity
     for lifecycle.status, lifecycle.running in ((psutil.STATUS_RUNNING, False),
             (psutil.STATUS_ZOMBIE, True), (psutil.STATUS_DEAD, True)):
         assert ProcessIdentity.read(42) is None
+
+    lifecycle.created, lifecycle.status, lifecycle.running = identity.start_time, psutil.STATUS_RUNNING, True
+    assert identity.is_running()
+    for operation, error, expected in (
+        ("Process", psutil.NoSuchProcess, False), ("create_time", psutil.AccessDenied, None),
+        ("status", psutil.ZombieProcess, False), ("is_running", psutil.NoSuchProcess, False),
+        ("is_running", psutil.AccessDenied, None),
+    ):
+        def fail(*args):
+            raise error(42)
+        with monkeypatch.context() as patch:
+            patch.setattr(psutil if operation == "Process" else Process, operation, fail)
+            assert identity.is_running() is expected
 
 
 @pytest.mark.parametrize("pid", [True, 0, -1, "42", None])
@@ -148,44 +155,29 @@ def test_linux_identity_preserves_exact_kernel_ticks_and_rejects_reuse_and_exit(
     monkeypatch.setattr(identity_module, "read_boot_id", lambda: "87654321-1234-4234-8234-123456789abc")
     assert original.is_running() is False
 
-
-@pytest.mark.parametrize("operation, error, exists", [
-    ("read_boot_id", FileNotFoundError, None), ("read_boot_id", ValueError, None),
-    ("read_process_stat", OSError, None), ("read_process_stat", IndexError, None),
-    ("read_proc_stat", FileNotFoundError, True), ("read_proc_stat", FileNotFoundError, False),
-    ("Process", psutil.NoSuchProcess, False), ("create_time", psutil.AccessDenied, None),
-    ("status", psutil.ZombieProcess, False), ("is_running", psutil.NoSuchProcess, False),
-    ("is_running", psutil.AccessDenied, None),
-])
-def test_failed_read_never_confirms_identity(request, monkeypatch, operation, error, exists):
-    if issubclass(error, psutil.Error):
-        fake_process(monkeypatch)
-        identity = ProcessIdentity.read(42)
-        target = psutil if operation == "Process" else psutil.Process
+    # The boot changed above; restore it before testing observation failure.
+    monkeypatch.setattr(identity_module, "read_boot_id", lambda: boot_id)
+    assert original.is_running()
+    for operation, error in (
+        ("read_boot_id", FileNotFoundError), ("read_boot_id", ValueError),
+        ("read_process_stat", OSError), ("read_process_stat", IndexError),
+    ):
         def fail(*args):
-            raise error(42)
-        monkeypatch.setattr(target, operation, fail)
-        assert identity.is_running() is exists
-        return
-    request.getfixturevalue("synthetic_linux_proc")
-    identity = ProcessIdentity.read(42)
+            raise error("unavailable")
+        with monkeypatch.context() as patch:
+            patch.setattr(identity_module, operation, fail)
+            with pytest.raises(error):
+                ProcessIdentity.read(42)
+            assert original.is_running() is None
 
-    def fail(*args):
-        raise error("unavailable")
+    def missing(*args):
+        raise FileNotFoundError("unavailable")
 
-    if exists is None:
-        monkeypatch.setattr(identity_module, operation, fail)
-        with pytest.raises(error):
-            ProcessIdentity.read(42)
-        assert identity.is_running() is None
-        return
-    monkeypatch.setattr(procfs, operation, fail)
-    def probe(pid, sig):
-        assert (pid, sig) == (42, 0)
-        if not exists:
-            raise ProcessLookupError(pid)
-    monkeypatch.setattr(os, "kill", probe)
-    assert identity.is_running() is (None if exists else False)
-    if exists:
-        monkeypatch.setattr(os, "kill", lambda *_: (_ for _ in ()).throw(PermissionError("unavailable")))
-        assert identity.is_running() is None
+    monkeypatch.setattr(procfs, "read_proc_stat", missing)
+    for probe_error, expected in ((None, None), (ProcessLookupError, False), (PermissionError, None)):
+        def probe(pid, sig):
+            assert (pid, sig) == (42, 0)
+            if probe_error:
+                raise probe_error(pid)
+        monkeypatch.setattr(os, "kill", probe)
+        assert original.is_running() is expected

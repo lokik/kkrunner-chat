@@ -190,22 +190,6 @@ def test_uncertain_submission_preserves_confirmed_facts_and_application_files(tm
         assert len(reserved) == 1
         with pytest.raises(RuntimeError, match="No execution reference"):
             run.cancel()
-        calls = []
-
-        def recover(target, operation, *args, **kwargs):
-            calls.append(operation.method)
-            if operation.method == "recover":
-                assert args[0] == saved.execution.submission_key
-                return {"remote_id": "recovered", "status": {"state": "running"}}
-            assert operation.method == "cancel" and args == ("recovered",)
-            return {"state": "cancelled"}
-
-        monkeypatch.setattr(LocalTarget, "call", recover)
-        assert run.refresh() == RunState.RUNNING
-        assert run.backend_id == "recovered" and run.record == manager.store.get(run.id)
-        assert calls == ["recover"]
-        run.cancel()
-        assert run.state == RunState.CANCELLED and calls[-1] == "cancel"
     run.close()
     assert path.read_text() == "input"
 
