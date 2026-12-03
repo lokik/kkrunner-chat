@@ -1,6 +1,6 @@
 """Tests for the shared growing-file observation contract."""
 
-from tests._helpers import async_test
+from tests._helpers import async_test, retire_task
 from tests._helpers import emit_to
 
 import asyncio
@@ -279,9 +279,7 @@ async def test_subscription_retains_cursor_and_open_source(tmp_path, notificatio
             assert path.read_bytes() == (b"B" * (65536 * 4) if reuse else expected)
     finally:
         release.set()
-        if not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        await retire_task(task)
 
 
 @pytest.mark.parametrize("mode", ["uncontrolled", "controlled", "empty", "retry", "read_retry"])
@@ -416,9 +414,7 @@ async def test_observation_interruption_preserves_only_confirmed_completion(tmp_
             assert not completion.done()
             completion.set_result("finished")
         finally:
-            if not task.done():
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
+            await retire_task(task)
         return
     task = asyncio.create_task(controlled_named_files(
         completion, emit_to(Sink(), None), stdout_path=str(path), control=control, output=not pending,
@@ -442,6 +438,4 @@ async def test_observation_interruption_preserves_only_confirmed_completion(tmp_
             assert facts.pop("output_error")
             assert facts == native
     finally:
-        if not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        await retire_task(task)

@@ -28,43 +28,86 @@ def _matching_paths(target, sources, root):
     return tuple(sorted({path for group in groups for path, _ in group}))
 
 
-@pytest.mark.parametrize("change", ["resize", "replace", "disappear"])
-def test_file_observation_never_publishes_mixed_contents(tmp_path, monkeypatch, change):
-    from kkrunner.files.versions import FileVersion, FileVersionCaptureError
+@pytest.mark.parametrize("operation", ["resize", "replace", "disappear", "redirect", "query", "archive", "snapshot"])
+def test_file_observation_rejects_changed_or_substituted_source(tmp_path, monkeypatch, operation):
+    from dataclasses import replace
+    from io import BytesIO
+    from kkrunner.files.versions import FileState, FileVersion, FileVersionCaptureError
+    from kkrunner.files.snapshots import stream_snapshot
+    from kkrunner.files.transfer import send_archive
 
-    path = tmp_path / "input.dat"
-    original = queries.open_regular_file
-    calls = []
-
-    def changed_during_hash(source, **kwargs):
-        opened = original(source, **kwargs)
-        calls.append(str(source))
-        if len(calls) == 1:
-            if change == "resize":
-                path.write_bytes(b"new contents")
-            elif change == "replace":
-                info = path.stat()
-                replacement = tmp_path / "replacement"
-                replacement.write_bytes(b"new")
-                os.utime(replacement, ns=(info.st_atime_ns, info.st_mtime_ns))
-                replacement.replace(path)
-            else:
-                path.unlink()
-        return opened
-
+    path, other = tmp_path / "source", tmp_path / "other"
     path.write_bytes(b"old")
-    monkeypatch.setattr(queries, "open_regular_file", changed_during_hash)
+    captured = FileVersion.capture(path, strict=True)
+    mutation = operation in ("resize", "replace", "disappear")
+    fifo = operation in ("query", "archive", "snapshot")
+    calls = []
+    if fifo and not hasattr(os, "mkfifo"):
+        pytest.skip("requires POSIX FIFOs")
+    if mutation:
+        original = queries.open_regular_file
+
+        def changed_during_hash(source, **kwargs):
+            opened = original(source, **kwargs)
+            calls.append(str(source))
+            if len(calls) == 1:
+                if operation == "resize":
+                    path.write_bytes(b"new contents")
+                elif operation == "replace":
+                    info = path.stat()
+                    other.write_bytes(b"new")
+                    os.utime(other, ns=(info.st_atime_ns, info.st_mtime_ns))
+                    other.replace(path)
+                else:
+                    path.unlink()
+            return opened
+
+        monkeypatch.setattr(queries, "open_regular_file", changed_during_hash)
+    else:
+        other.write_bytes(b"new")
+        original_open = os.open
+
+        def substituted(name, flags, *args, **kwargs):
+            if os.fsdecode(name) == str(path):
+                if fifo:
+                    assert flags & os.O_NONBLOCK
+                    path.unlink()
+                    os.mkfifo(path)
+                else:
+                    name = other
+            return original_open(name, flags, *args, **kwargs)
+
+        monkeypatch.setattr(os, "open", substituted)
+    if operation == "redirect":
+        with pytest.raises(FileVersionCaptureError, match="stable contents"):
+            FileVersion.capture(path, strict=True)
+        assert not FileVersion.capture(path).available
+        assert replace(captured, fingerprint=None).state(path) is FileState.OVERWRITTEN
+        with pytest.raises(OSError) as exc:
+            queries.file_digest(path)
+        assert exc.value.errno == errno.EAGAIN
+    if operation == "archive":
+        with pytest.raises(ValueError, match="not a regular file"):
+            send_archive(tmp_path, stream=BytesIO(), files={"source": "source"})
+        return
+    if operation == "snapshot":
+        with pytest.raises(ValueError, match="not a regular file"):
+            stream_snapshot(path, stream=BytesIO())
+        return
+
     reply = queries.query_files([str(path)], digest=True)[str(path)]
     assert "digest" not in reply
-    if change == "disappear":
+    if operation == "disappear":
         assert reply["status"] == "missing"
     else:
         assert reply["status"] == "error"
-        with pytest.raises(OSError, match="changed while observing") as error:
+        with pytest.raises(OSError, match="changed while observing" if mutation else None) as error:
             queries.checked_files({str(path): reply})
-        assert error.value.errno == errno.EAGAIN
-
-    if change == "resize":
+        assert error.value.errno == (errno.EINVAL if fifo else errno.EAGAIN)
+    if fifo:
+        item = queries.query_files([path], digest=True)[str(path)]
+        assert stat.S_ISFIFO(item["fingerprint"][2]) and "digest" not in item
+    if operation == "resize":
         path.write_bytes(b"old")
         calls.clear()
         expected = FileVersion.capture(path, digest=False)
@@ -76,57 +119,6 @@ def test_file_observation_never_publishes_mixed_contents(tmp_path, monkeypatch, 
         captured = FileVersion.capture(path, strict=True)
         assert calls == [str(path)] * 2
         assert captured.digest == queries.file_digest(path) and captured.is_current(path)
-
-
-@pytest.mark.parametrize("operation", ["redirect", "query", "archive", "snapshot"])
-def test_open_regular_file_rejects_substitution(tmp_path, monkeypatch, operation):
-    from dataclasses import replace
-    from io import BytesIO
-    from kkrunner.files.versions import FileState, FileVersion, FileVersionCaptureError
-    from kkrunner.files.snapshots import stream_snapshot
-    from kkrunner.files.transfer import send_archive
-
-    fifo = operation != "redirect"
-    if fifo and not hasattr(os, "mkfifo"):
-        pytest.skip("requires POSIX FIFOs")
-    path, other = tmp_path / "source", tmp_path / "other"
-    path.write_bytes(b"old")
-    other.write_bytes(b"new")
-    captured = FileVersion.capture(path, strict=True)
-    original_open = os.open
-
-    def substituted(name, flags, *args, **kwargs):
-        if os.fsdecode(name) == str(path):
-            if fifo:
-                assert flags & os.O_NONBLOCK
-                path.unlink()
-                os.mkfifo(path)
-            else:
-                name = other
-        return original_open(name, flags, *args, **kwargs)
-
-    monkeypatch.setattr(os, "open", substituted)
-    if not fifo:
-        with pytest.raises(FileVersionCaptureError, match="stable contents"):
-            FileVersion.capture(path, strict=True)
-        assert not FileVersion.capture(path).available
-        assert replace(captured, fingerprint=None).state(path) is FileState.OVERWRITTEN
-        with pytest.raises(OSError) as exc:
-            queries.file_digest(path)
-        assert exc.value.errno == errno.EAGAIN
-    if operation in ("redirect", "query"):
-        reply = queries.query_files([str(path)], digest=True)[str(path)]
-        assert reply["status"] == "error" and "digest" not in reply
-        assert reply["error"]["errno"] == (errno.EINVAL if fifo else errno.EAGAIN)
-        if fifo:
-            item = queries.query_files([path], digest=True)[str(path)]
-            assert stat.S_ISFIFO(item["fingerprint"][2]) and "digest" not in item
-    elif operation == "archive":
-        with pytest.raises(ValueError, match="not a regular file"):
-            send_archive(tmp_path, stream=BytesIO(), files={"source": "source"})
-    else:
-        with pytest.raises(ValueError, match="not a regular file"):
-            stream_snapshot(path, stream=BytesIO())
 
 
 @pytest.mark.parametrize("factory", [LocalTarget, lambda: _LoopbackSshTransport(isolated=True)])

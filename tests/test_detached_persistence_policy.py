@@ -128,7 +128,7 @@ def test_direct_accepts_owned_input_streams(tmp_path, monkeypatch, operation, de
 def test_detached_direct_cancel_during_acceptance_preserves_native_outcome(tmp_path, monkeypatch, operation, queued):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
-    from tests.test_cancellation import _join_cancel
+    from tests.test_cancellation import _join_cancel, _queued_cancel
 
     if operation == "submit" and sys.platform not in ("linux", "darwin"):
         pytest.skip("Explicit wait requires a verifiable process identity")
@@ -137,18 +137,14 @@ def test_detached_direct_cancel_during_acceptance_preserves_native_outcome(tmp_p
             (sys.executable, "-c", "import time; time.sleep(20)"), directory=tmp_path),
         detached=True,
     )
-    entered, release, waiting = Event(), Event(), Event()
+    entered, release = Event(), Event()
     requests, calls = [], []
-    submit, cancel, wait_for = run._submit_native, run._cancel_native, run._control_lock.wait_for
+    submit, cancel = run._submit_native, run._cancel_native
 
     def delayed_submit(*args, **kwargs):
         entered.set()
         assert release.wait(5)
         return submit(*args, **kwargs)
-
-    def observe_gate(*args, **kwargs):
-        waiting.set()
-        return wait_for(*args, **kwargs)
 
     def cancel_native(*args, **kwargs):
         calls.append(True)
@@ -156,7 +152,6 @@ def test_detached_direct_cancel_during_acceptance_preserves_native_outcome(tmp_p
 
     if queued:
         monkeypatch.setattr(run, "_submit_native", delayed_submit)
-        monkeypatch.setattr(run._control_lock, "wait_for", observe_gate)
     monkeypatch.setattr(run, "_cancel_native", cancel_native)
 
     def accepted(current):
@@ -171,8 +166,8 @@ def test_detached_direct_cancel_during_acceptance_preserves_native_outcome(tmp_p
             try:
                 if queued:
                     assert entered.wait(5)
-                    cancellation = pool.submit(run.cancel)
-                    assert waiting.wait(5) and not cancellation.done()
+                    cancellation = _queued_cancel(pool, run, monkeypatch)
+                    assert not cancellation.done()
                     other = _join_cancel(pool, run, monkeypatch)
                     assert not other.done()
             finally:

@@ -1,7 +1,7 @@
 """Direct execution can recover liveness without claiming an exit code."""
 
 from kkrunner.runs.records import RunRecord
-from tests._helpers import reserve_submitting
+from tests._helpers import reserve_submitting, retire_task
 from tests._helpers import named_outputs, ordinary_outputs
 from kkrunner.client.backend_execution import status_executions
 
@@ -149,9 +149,7 @@ def test_direct_status_recovers_liveness_and_collects_without_exit_code(tmp_path
                 assert status.state == RunState.FINISHED and status.return_code is None
                 assert seen == b"first\nsecond\n"[offset:]
             finally:
-                if not following.done():
-                    following.cancel()
-                    await asyncio.gather(following, return_exceptions=True)
+                await retire_task(following)
 
         asyncio.run(observe())
     finally:

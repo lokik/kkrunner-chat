@@ -1,4 +1,4 @@
-from tests._helpers import async_wait_until
+from tests._helpers import async_wait_until, retire_task
 """Regression tests for the transient supervisor FOLLOW service."""
 
 from kkrunner.targets import LocalTarget
@@ -362,9 +362,7 @@ async def test_supervisor_receiver_failure_does_not_close_owner_connection(tmp_p
     finally:
         client.close()
         await call.close()
-        if not waiter.done():
-            waiter.cancel()
-            await asyncio.gather(waiter, return_exceptions=True)
+        await retire_task(waiter)
         await streams.finish()
 
 
