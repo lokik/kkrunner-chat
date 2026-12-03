@@ -216,28 +216,57 @@ async def test_direct_retires_only_owned_launch_descriptors(tmp_path, monkeypatc
                 assert sink.closed is detached
 
         stdout = io.BytesIO()
-        facts = await asyncio.wait_for(capture_stream(DirectBackend.stream,
-            {
-                "directory": str(tmp_path),
-                "argv": [sys.executable, "-c",
-                         "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"],
-                "stdin": str(input_path),
-                "output_file": str(output_path),
-                "detached": detached,
-            },
+        commands, reads = asyncio.Queue(), asyncio.Queue()
+
+        class Control:
+            async def readline(self):
+                reads.put_nowait(None)
+                return await commands.get()
+
+        program = "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read()); sys.stdout.flush()"
+        if not detached:
+            program += ("\nimport time; from pathlib import Path\n"
+                        "for name in ('second', 'third'):\n"
+                        "    while not Path(name).exists(): time.sleep(.01)\n"
+                        "    print(name, flush=True)")
+        task = asyncio.create_task(capture_stream(DirectBackend.stream,
+            {"directory": str(tmp_path), "argv": [sys.executable, "-c", program],
+             "stdin": str(input_path), "output_file": str(output_path), "detached": detached},
             stdin=stdin, files={"out": output} if borrowed else None,
-            stdout=stdout, stderr=io.BytesIO(), control=asyncio.StreamReader(),
-            started=accepted,
-        ), 5)
+            stdout=stdout, stderr=io.BytesIO(), control=asyncio.StreamReader() if detached else Control(),
+            started=accepted, output=detached,
+        ))
+
+        async def await_output(expected, delivered):
+            while not output_path.exists() or output_path.read_bytes() != expected or stdout.getvalue() != delivered:
+                await asyncio.sleep(.01)
+
+        try:
+            if not detached:
+                await asyncio.wait_for(reads.get(), 5)
+                await asyncio.wait_for(await_output(b"payload", b""), 5)
+                commands.put_nowait(b"follow\n")
+                await asyncio.wait_for(reads.get(), 5)
+                (tmp_path / "second").touch()
+                await asyncio.wait_for(await_output(b"payloadsecond\n", b"second\n"), 5)
+                commands.put_nowait(b"unfollow\n")
+                await asyncio.wait_for(reads.get(), 5)
+                (tmp_path / "third").touch()
+            facts = await asyncio.wait_for(task, 5)
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
         assert facts["state"] == "finished", facts
         assert facts["return_code"] == 0
         assert "remote_id" not in facts and "mpi_warning" not in facts
-        assert stdout.getvalue() == b"payload"
+        assert facts["output_drained"] is True
+        assert stdout.getvalue() == (b"payload" if detached else b"second\n")
         if borrowed:
             assert not stdin.closed and not output.closed
         else:
             assert all(handle.closed for handle in opened_inputs + opened_outputs)
-    assert output_path.read_bytes() == b"payload"
+    assert output_path.read_bytes() == (b"payload" if detached else b"payloadsecond\nthird\n")
 
 
 @pytest.mark.parametrize("retire, failure", [

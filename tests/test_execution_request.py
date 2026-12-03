@@ -230,11 +230,22 @@ def test_backend_rejects_invalid_request_before_cleanup(tmp_path, backend, inval
 
 
 @pytest.mark.parametrize("field", ["stdin", "output_file", "error_file"])
-@pytest.mark.parametrize("value", [io.StringIO(), io.BytesIO(), 3])
-def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_path, field, value):
+@pytest.mark.parametrize("factory", [io.StringIO, io.BytesIO, lambda: 3])
+def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_path, field, factory):
     from kkrunner.runs.records import RunRecord
+    from kkrunner.backends.contracts import SubmissionNotStarted
 
-    spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path, **{field: value})
+    stale = tmp_path / "stale"
+    stale.write_text("previous result")
+
+    def make_spec():
+        options = dict(output_file="out", error_file="err")
+        options[field] = factory()
+        return ExecutionSpec.from_declarations(
+            (sys.executable, "-c", "from pathlib import Path; Path('launched').touch()"),
+            directory=tmp_path, output_files=(stale,), **options)
+
+    spec = make_spec()
     record = RunRecord.new(target=LocalTarget(), files=spec.files, directory=tmp_path)
     file_session_module.prepare_submission(record, spec=spec, sync=False)
     with pytest.raises(ValueError, match="named file"):
@@ -242,6 +253,15 @@ def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_p
     for backend in ("direct", "kkrunner", "psij"):
         with pytest.raises(ValueError, match="Remote execution requires named files"):
             configured_run(execution_configuration(backend, target=SshTarget("cluster")), spec)
+    if factory is io.BytesIO:
+        for operation in (("run", "submit") if field == "stdin" else ("run",) if field == "output_file" else ("submit",)):
+            run = configured_run(execution_configuration("direct"), make_spec(), detached=True)
+            message = ("Detached stdin requires a file descriptor" if field == "stdin"
+                       else "Detached output requires a named file with a file descriptor")
+            with pytest.raises(SubmissionNotStarted, match=message):
+                getattr(run, operation)()
+            assert run.backend_id is None and not (tmp_path / "launched").exists()
+            assert stale.read_text() == "previous result"
 
 
 @pytest.mark.parametrize("mode", ["overlap", "reverse", "named", "missing_named", "missing_optional"])
