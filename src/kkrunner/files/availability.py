@@ -288,13 +288,15 @@ def observe_members(requests, *, target=None, root=None, reject_file_aliases=Fal
 
         reply = target.call(Operation.standalone(discover_members), list(requests), root=root, **options)
     observations, evidence = (reply, None) if digest is None else reply
+    if len(observations) != len(requests):
+        raise ValueError("Discovery response does not match request count")
     if target is not None:
         from kkrunner.files.paths import FileReference, is_canonical_path
 
         # A reply cannot acquire access outside the declarations that were
         # reserved. Check the existing lexical reference semantics, not the
         # filesystem again, before publishing any concrete membership.
-        for (path, syntax), members in zip(requests, observations, strict=True):
+        for (path, syntax), members in zip(requests, observations):
             reference = FileReference(path, syntax == "pattern", syntax == "tree",
                                       root if syntax == "pattern" else None)
             if any(not is_canonical_path(name, remote=True) or not reference.matches(name)
@@ -302,7 +304,7 @@ def observe_members(requests, *, target=None, root=None, reject_file_aliases=Fal
                                    ("file",) if syntax == "pattern" else (syntax,))
                    for name, kind in members):
                 raise ValueError(f"Discovery returned a member outside its declaration: {path}")
-    requests.update(zip(requests, observations, strict=True))
+    requests.update(zip(requests, observations))
     return checked_files(evidence) if evidence is not None else None
 
 
