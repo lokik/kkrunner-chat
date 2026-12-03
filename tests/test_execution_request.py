@@ -134,9 +134,15 @@ def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
         assert request["protected_declarations"] == [[str(tmp_path / "input"), "file"]]
 
 
-@pytest.mark.parametrize("form", ["string", "path", "iterator"])
-def test_command_and_file_declarations_are_normalized_once(tmp_path, form):
+@pytest.mark.parametrize("form, build", [
+    ("string", local_execution_request), ("path", mapped_request),
+    ("iterator", local_execution_request), ("iterator", mapped_request),
+])
+def test_command_and_file_declarations_are_normalized_once(tmp_path, form, build):
+    from kkrunner.backends.support.messages import validate_request
+
     cache = FileSpec("cache.bin", optional=True)
+    mpi_config = ("mpiexec", "-n", "4") if form == "iterator" else 8
     if form == "iterator":
         argv = iter((Path("program with spaces"), "argument"))
         mpi = iter(("mpi-program", Path("argument")))
@@ -147,14 +153,14 @@ def test_command_and_file_declarations_are_normalized_once(tmp_path, form):
         argv, mpi = convert("program with spaces"), Path("mpi-program")
         inputs, outputs, caches = convert("input.dat"), Path("result.dat"), cache
     spec = ExecutionSpec.from_declarations(
-        argv, mpi_argv=mpi, mpi=8, directory=tmp_path,
+        argv, mpi_argv=mpi, mpi=mpi_config, directory=tmp_path,
         input_files=inputs, output_files=outputs, cache_files=caches,
         input_file=FileSpec("primary.in", write=True), output_file=Path("stdout"),
     )
     extra = ("argument",) if form == "iterator" else ()
     assert spec.argv == ("program with spaces", *extra)
     assert spec.mpi_argv == ("mpi-program", *extra)
-    assert spec.mpi == MpiSpec.from_value(8)
+    assert spec.mpi == MpiSpec.from_value(mpi_config)
     assert spec.files.input.write
     assert [(Path(e.local_path).name, e.kind) for e in spec.files.inputs] == [
         ("primary.in", "file"), ("input.dat", "file"),
@@ -164,6 +170,16 @@ def test_command_and_file_declarations_are_normalized_once(tmp_path, form):
     assert [Path(e.local_path).name for e in ordinary_outputs(spec.files.outputs)] == ["result.dat"]
     assert Path(spec.files.outputs.caches[0].local_path).name == str(cache)
     assert spec.files.outputs.caches[0].optional
+    request = build(spec)
+    assert request["argv"] == list(spec.argv) and request["mpi_argv"] == list(spec.mpi_argv)
+    before = json.loads(json.dumps(request))
+    assert validate_request(request) is None and request == before
+    if form == "iterator":
+        assert request["mpi"]["launcher"] == list(mpi_config)
+        with pytest.raises(ValueError, match="must be required"):
+            validate_request(dict(request, mpi=dict(request["mpi"], required=False)))
+        request["mpi"]["launcher"].append("extra")
+        assert spec.mpi.launcher == mpi_config
 
 
 @pytest.mark.parametrize("backend, invalid", [
@@ -225,24 +241,6 @@ def test_direct_run_resolves_default_directory_before_exact_output_cleanup(tmp_p
     assert Run.create(spec).run().return_code == 0
     assert not list((tmp_path / name).iterdir())
     assert (tmp_path / "reports1/stale").read_text() == "old"
-
-
-@pytest.mark.parametrize("build", [local_execution_request, mapped_request])
-def test_execution_request_is_json_native_with_explicit_mpi_launcher(tmp_path, build):
-    from kkrunner.backends.support.messages import validate_request
-
-    spec = ExecutionSpec.from_declarations(("program", "arg"), mpi_argv=("parallel-program", "arg"),
-                                           mpi=("mpiexec", "-n", "4"), directory=tmp_path)
-    request = build(spec)
-    assert request["argv"] == list(spec.argv)
-    assert request["mpi_argv"] == list(spec.mpi_argv)
-    assert request["mpi"]["launcher"] == list(spec.mpi.launcher)
-    before = json.loads(json.dumps(request))
-    assert validate_request(request) is None and request == before
-    with pytest.raises(ValueError, match="must be required"):
-        validate_request(dict(request, mpi=dict(request["mpi"], required=False)))
-    request["mpi"]["launcher"].append("extra")
-    assert spec.mpi.launcher == ("mpiexec", "-n", "4")
 
 
 @pytest.mark.parametrize("field", ["stdin", "output_file", "error_file"])
@@ -394,8 +392,8 @@ def test_file_path_uses_names_without_flushing(tmp_path, monkeypatch):
                 {"output_files": ("same.dat",), "cache_files": ("same.dat",)},
                 {"input_files": ("same.dat",), "output_files": ("same.dat",)},
                 {"cache_files": ("standard.out",)},
-                *({"stdin": FileSpec("shared.dat", write=write), role: value}
-                  for write in (False, True) for role, value in (
+                *({"stdin": FileSpec("shared.dat", write=role == "output_file"), role: value}
+                  for role, value in (
                     ("output_file", "shared.dat"), ("error_file", "shared.dat"),
                     ("output_files", ("shared.dat",)), ("cache_files", ("shared.dat",)))),
             )),

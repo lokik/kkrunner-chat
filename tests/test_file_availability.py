@@ -179,35 +179,54 @@ def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp
     assert captured.outputs.uncollected == files.outputs.uncollected
 
 
-@pytest.mark.parametrize("outcome,phase,code,expected", [
-    ("finished", None, 0, "failed"),
-    ("finished", None, 1, "skipped"),
-    ("cancelled", None, None, "skipped"),
-    ("failed", "execution", None, "skipped"),
-    ("failed", "output", None, "failed"),
+@pytest.mark.parametrize("outcome, phase, code, expected, producer_error, cleanup, collect", [
+    ("finished", None, 0, "failed", None, False, True),
+    ("finished", None, 1, "skipped", None, False, True),
+    ("cancelled", None, None, "skipped", None, False, True),
+    ("failed", "execution", None, "skipped", None, False, True),
+    ("failed", "output", None, "failed", None, False, True),
+    ("finished", None, 0, "failed", "publisher lost", True, False),
+    ("finished", None, 0, "failed", "", True, True),
+    ("finished", None, 0, "failed", None, True, True),
 ])
 def test_local_stream_discovery_preserves_producer_outcome(tmp_path, monkeypatch,
-                                                          outcome, phase, code, expected):
+        outcome, phase, code, expected, producer_error, cleanup, collect):
     from kkrunner.execution import ExecutionStatus, FailurePhase, RunState
     from kkrunner.runs.records import RunRecord
     from kkrunner.runs.processing import finish_files
+    from kkrunner.client import file_session
 
     path = tmp_path / "stdout"
-    files = FileManifest(outputs=named_outputs((FileEntry(tmp_path / "optional.out", optional=True),), stdout=FileEntry(path)))
+    files = FileManifest(outputs=named_outputs((FileEntry(tmp_path / "optional.out", optional=True),),
+        stdout=FileEntry(path, availability_state="pending")))
     status = ExecutionStatus(RunState(outcome), return_code=code,
-                             failure_phase=None if phase is None else FailurePhase(phase),
-                             message="not published" if phase == "output" else None)
+        failure_phase=None if phase is None else FailurePhase(phase),
+        message="not published" if phase == "output" else None, file_error=producer_error)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("A known publication or cleanup failure must not start discovery")
+
     if phase == "output":
         path.write_text("unpublished")
-        monkeypatch.setattr(availability, "discover_members",
-                            lambda *a, **k: pytest.fail("Unpublished stream must not be discovered"))
+        monkeypatch.setattr(availability, "discover_members", unexpected)
     record = RunRecord.new(directory=tmp_path, files=files).update_native(status)
-    finished, error = finish_files(record)
+    if cleanup and producer_error is None:
+        record = replace(record, file_failure_phase=FailurePhase.OUTPUT)
+    if cleanup:
+        monkeypatch.setattr(file_session, "validate_collection", unexpected)
+    close_error = OSError("close failed") if cleanup else None
+    finished, error = finish_files(record, close_error=close_error, collect=collect)
     assert finished.files.outputs.stdout.availability_state == expected
     assert (error is not None) == (expected == "failed")
     if phase == "output":
         assert finished.files.outputs.stdout.availability_message == "not published"
         assert ordinary_outputs(finished.files.outputs)[0].availability_state == "skipped"
+    if cleanup:
+        assert str(error) == finished.file_message == ("close failed" if producer_error is None else producer_error)
+        assert finished.file_failure_phase == (FailurePhase.DISCOVERY if producer_error is None else FailurePhase.OUTPUT)
+        assert finished.file_state.value == "failed"
+        if producer_error is None:
+            assert error is close_error
 
 
 @pytest.mark.parametrize("kind", ["pattern", "tree"])
