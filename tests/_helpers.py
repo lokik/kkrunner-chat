@@ -394,3 +394,9 @@ async def retire_task(task):
     if not task.done():
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+def assert_observation_available(store, record):
+    owner = store.observation_lock(record)
+    assert owner.acquire(blocking=False)
+    owner.release()

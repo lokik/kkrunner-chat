@@ -1,3 +1,4 @@
+from tests._helpers import assert_observation_available
 from kkrunner.runs.run import Run
 from kkrunner import ExecutionSpec
 from kkrunner.execution import FailurePhase
@@ -269,9 +270,7 @@ def test_submission_failure_preserves_acceptance_uncertainty(
         assert saved.is_active
         assert saved.files.outputs.stdout.availability_state == "pending"
     assert saved.message == str(failure)
-    owner = manager.store.observation_lock(saved)
-    assert owner.acquire(blocking=False)
-    owner.release()
+    assert_observation_available(manager.store, saved)
 
 
 def test_captured_outcome_uses_current_primary_members(tmp_path):
@@ -467,9 +466,7 @@ def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
         saved = manager.store.get(run_id)
         assert args == (saved.execution.backend_id,)
         assert saved.files.outputs.captured_at is not None
-        owner = manager.store.observation_lock(saved)
-        assert owner.acquire(blocking=False)
-        owner.release()
+        assert_observation_available(manager.store, saved)
         acknowledged.append(saved.files)
         return True
 
@@ -536,9 +533,7 @@ def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
     assert len(acknowledged) == int(stage in ("claim", "result"))
     if acknowledged:
         assert acknowledged[0] == saved.files
-    owner = manager.store.observation_lock(saved)
-    assert owner.acquire(blocking=False)
-    owner.release()
+    assert_observation_available(manager.store, saved)
     if not historical:
         assert run.record == saved
         assert run.result is None

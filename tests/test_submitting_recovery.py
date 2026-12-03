@@ -1,3 +1,4 @@
+from tests._helpers import assert_observation_available
 from kkrunner.runs.records import RunRecord
 from tests._helpers import reserve_submitting
 from tests._helpers import named_outputs
@@ -98,9 +99,7 @@ def test_submission_recovery_respects_ownership_and_duplicate_protection(tmp_pat
     assert refreshed.files == submitting.files
     assert calls == ([] if unavailable else ["recover", "status"]
                      if recovery in ("known", "status_unavailable") else ["recover"])
-    owner = manager.store.observation_lock(refreshed)
-    assert owner.acquire(blocking=False)
-    owner.release()
+    assert_observation_available(manager.store, refreshed)
     if recovery in ("invalid_status", "status_unavailable"):
         assert refreshed.message
     if unavailable:

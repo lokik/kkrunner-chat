@@ -217,7 +217,8 @@ def test_schedulers_agree_on_payload_resources_and_stdin(
     executor = NativeExecutor()
     monkeypatch.setattr(operations, "_create_executor", lambda options: (PSIJ, executor))
     PsijBackend.submit(request)
-    native = executor.submitted[0].spec
+    job, = executor.submitted
+    native = job.spec
     args, script = _submission(request, {"cluster": None}, "kkrunner:test")
     actual = [native.executable, *native.arguments]
     shell = shlex.split(script.splitlines()[1])

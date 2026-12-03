@@ -1,5 +1,7 @@
 """The execution outcome and client file lifecycle are independent."""
 
+from tests._helpers import assert_observation_available
+
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from threading import Event
@@ -188,9 +190,7 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
         with pytest.raises(ProcessingPending, match="available target"):
             run.wait()
         assert run.record == record == manager.store.get(record.id)
-        owner = manager.store.observation_lock(record)
-        assert owner.acquire(blocking=False)
-        owner.release()
+        assert_observation_available(manager.store, record)
     else:
         if decision in ("launch_failure", "late_publication"):
             if decision == "launch_failure":

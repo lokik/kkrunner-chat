@@ -20,36 +20,27 @@ from kkrunner.execution import ExecutionStatus
 from kkrunner.runs.run import Run
 
 
-def _queued_cancel(pool, job, monkeypatch):
-    """Start a cancellation and wait for its owner to reach the identity gate."""
+def _cancel_at(pool, job, monkeypatch, owner, method):
     entered = Event()
-    original = job._control_lock.wait_for
+    original = getattr(owner, method)
 
-    def wait_for(*args, **kwargs):
+    def reached(*args, **kwargs):
         entered.set()
         return original(*args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(job._control_lock, "wait_for", wait_for)
+        patch.setattr(owner, method, reached)
         request = pool.submit(job.cancel)
         assert entered.wait(5)
     return request
+
+
+def _queued_cancel(pool, job, monkeypatch):
+    return _cancel_at(pool, job, monkeypatch, job._control_lock, "wait_for")
 
 
 def _join_cancel(pool, job, monkeypatch):
-    """Start a second caller and establish that it shares the first result."""
-    entered = Event()
-    original = job._cancel_future.result
-
-    def result(*args, **kwargs):
-        entered.set()
-        return original(*args, **kwargs)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(job._cancel_future, "result", result)
-        request = pool.submit(job.cancel)
-        assert entered.wait(5)
-    return request
+    return _cancel_at(pool, job, monkeypatch, job._cancel_future, "result")
 
 
 class _ControlledExecution:
