@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from enum import Enum
 from itertools import chain
 from pathlib import Path, PurePosixPath
@@ -154,12 +154,12 @@ class OutputFiles:
     members: tuple[FileEntry, ...] = ()
     uncollected: tuple[FileEntry, ...] = ()
     # Named members occupy a stable prefix; expansion and publication preserve it.
-    stdout_index: Optional[int] = field(default=None, kw_only=True)
-    stderr_index: Optional[int] = field(default=None, kw_only=True)
-    failed_declarations: tuple[FileEntry, ...] = field(default=(), kw_only=True)
+    stdout_index: Optional[int] = None
+    stderr_index: Optional[int] = None
+    failed_declarations: tuple[FileEntry, ...] = ()
     # Pre-launch target evidence used only for cache synchronization.
-    cache_baselines: tuple[tuple[str, FileFingerprint], ...] = field(default=(), kw_only=True)
-    captured_at: Optional[str] = field(default=None, kw_only=True)
+    cache_baselines: tuple[tuple[str, FileFingerprint], ...] = ()
+    captured_at: Optional[str] = None
 
     @property
     def entries(self):
