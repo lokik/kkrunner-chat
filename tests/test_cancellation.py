@@ -403,25 +403,27 @@ def test_interrupted_submission_publication_drains_queued_cancellation(stage, er
     with ThreadPoolExecutor(max_workers=2) as pool:
         with released_call(pool, release.set, drive_native, job, request=request, submit_only=stage != "accepted", on_submitted=lambda run: accepted.append(run.backend_id)) as submission:
             assert entered.wait(5)
-            cancellation = _queued_cancel(pool, job, monkeypatch) if queued else None
-            pending = job._cancel_future
-            assert (pending is not None and not pending.done()) == queued
+            cancellation = (_cancel_at(pool, job, monkeypatch, run_module, "Future")
+                            if stage == "before_commit" else _queued_cancel(pool, job, monkeypatch)) if queued else None
+            with job._control_lock:
+                pending = job._cancel_future
+                assert (pending is not None and not pending.done()) == queued
         with pytest.raises(error_type) as caught:
             submission.result(timeout=5)
         assert caught.value is failure
-        if error_type is OSError:
+        if error_type is OSError and stage == "committed":
             with pytest.raises(RuntimeError, match="No execution reference"):
                 cancellation.result(timeout=5)
         elif cancellation is not None:
-            cancellation.result(timeout=5)
+            assert cancellation.result(timeout=5) is None
     assert closed == ([True] if stage == "accepted" else []) and job._native_scope is None
     if stage == "accepted":
         assert job.backend_id == "job-1" and accepted == ["job-1"]
         assert execution.cancel_calls == 1 and execution.observation_calls == 0
     else:
         assert not execution.entered.is_set() and not accepted
-        assert job.state == (RunState.CANCELLED if error_type is KeyboardInterrupt else
-                             RunState.SUBMITTING if stage == "committed" else RunState.NEW)
+        assert job.state == (RunState.CANCELLED if error_type is KeyboardInterrupt or queued and stage == "before_commit"
+                             else RunState.SUBMITTING)
 
 
 def test_stop_racing_native_observer_registration_does_not_follow(monkeypatch):

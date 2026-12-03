@@ -11,14 +11,14 @@ import pytest
 from kkrunner import ExecutionSpec, MemoryRunStore, RunFileState, RunManager, RunState
 from kkrunner.backends import DirectBackend, SupervisedBackend
 
-@pytest.mark.parametrize("stage", ["reservation", "preprocess", "validate", "process", "files", "acknowledgement"])
+@pytest.mark.parametrize("stage", ["reservation", "preprocess", "validate", "launch", "process", "files", "acknowledgement"])
 def test_blocking_work_isolated_from_unrelated_execution(tmp_path, monkeypatch, stage):
     from concurrent.futures import ThreadPoolExecutor
     from kkrunner import RunStore
     from kkrunner.runs.records import RunRecord
 
     reserving = stage == "reservation"
-    prelaunch = stage in ("reservation", "preprocess", "validate")
+    prelaunch = stage in ("reservation", "preprocess", "validate", "launch")
     acknowledging = stage == "acknowledgement"
     manager = RunManager(RunStore(tmp_path / "history") if stage in ("files", "acknowledgement") else MemoryRunStore())
     client = execution_configuration(SupervisedBackend if acknowledging else DirectBackend)
@@ -68,6 +68,13 @@ def test_blocking_work_isolated_from_unrelated_execution(tmp_path, monkeypatch, 
             return settle(record, **fields)
 
         monkeypatch.setattr(RunRecord, "settle_collection", publish)
+
+    if stage == "launch":
+        launch = first._launch
+        def delayed_launch(*args, **kwargs):
+            pause()
+            return launch(*args, **kwargs)
+        monkeypatch.setattr(first, "_launch", delayed_launch)
 
     if reserving:
         reserve = manager.reserve
