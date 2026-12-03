@@ -58,6 +58,7 @@ def test_default_command_and_unsubmitted_run(tmp_path, capsys):
     (False, "raw", False), (False, "none", True), (True, "parsed", False),
     (True, "error", True), (True, "native_error", False),
     (True, "pending", True), (True, "missing", False), (True, "transfer", False),
+    (True, "interrupt", False), (True, "read_interrupt", False),
 ])
 def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, monkeypatch, tracked, kind, callback_fails, caplog):
     from kkrunner import ProcessingPending
@@ -74,7 +75,10 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, monkeyp
     candidate = RunRecord.new(directory=tmp_path, files=FileManifest.from_declarations(
         directory=tmp_path, output_file=output))
     error = OSError("raw transfer exception") if kind == "transfer" else ValueError("parser failed")
-    processor = kind in ("none", "parsed", "error", "native_error")
+    interrupted = kind in ("interrupt", "read_interrupt")
+    processor = interrupted or kind in ("none", "parsed", "error", "native_error")
+    if interrupted:
+        error = KeyboardInterrupt("processor interrupted after claim")
     raises = {"error": ValueError, "pending": ProcessingPending, "missing": OSError, "transfer": OSError}.get(kind)
     if kind == "transfer":
         monkeypatch.setattr(file_session, "collect_results", lambda *args, **kwargs: (args[1], error))
@@ -94,6 +98,13 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, monkeyp
         if kind == "error":
             raise error
         return "parsed" if kind in ("parsed", "native_error") else None
+
+    def interrupt(*args):
+        current = manager.store.get(run.id)
+        assert current.file_state == kkrunner.RunFileState.POSTPROCESSING
+        assert current.files.outputs.captured_at is not None
+        captured.append(current.files)
+        raise error
 
     def completed(record, result):
         threads['complete'] = get_ident()
@@ -121,11 +132,31 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, monkeyp
         ExecutionSpec.from_declarations((sys.executable, "-c", f"print('result'); raise SystemExit({code})"),
             directory=tmp_path, output_file=output, output_files=("missing",) if kind == "missing" else ()),
         tracked=manager if tracked else False,
-        process_result=process if processor else None, processing_required=processor or kind == "pending",
+        process_result=interrupt if interrupted else process if processor else None,
+        processing_required=processor or kind == "pending",
         callback=completed, output_listener=broken,
     )
     run.add_output_listener(receive)
     options = dict(on_submitted=submitted, validate_inputs=lambda _: threads.update(validate=get_ident()))
+    if interrupted:
+        from contextlib import nullcontext
+        from kkrunner.runs import processing as processing_module
+
+        for index, operation in enumerate((lambda: run.run(**options), lambda: manager.retry_postprocessing(run.id, interrupt))):
+            with monkeypatch.context() as patch:
+                if kind == "read_interrupt":
+                    patch.setattr(processing_module, "read_captured_result", interrupt)
+                with (pytest.warns(OutputObserverWarning) if not index else nullcontext()), pytest.raises(KeyboardInterrupt) as caught:
+                    operation()
+            assert caught.value is error
+            saved = manager.store.get(run.id)
+            assert (saved.state, saved.return_code, saved.file_state) == (state, code, kkrunner.RunFileState.POSTPROCESSING)
+            assert saved.file_failure_phase is None and saved.finished_at is None and saved.is_active
+            assert saved.files == captured[-1] and manager.collect_files(saved) == saved
+        assert captured[0] == captured[1]
+        completed_record, result = manager.retry_postprocessing(saved, lambda outcome: outcome.return_code)
+        assert result == 0 and completed_record.file_state == kkrunner.RunFileState.POSTPROCESSED
+        return
     with pytest.warns(OutputObserverWarning, match='observer failed'):
         if raises:
             with pytest.raises(raises) as caught:
