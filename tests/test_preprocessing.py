@@ -19,7 +19,7 @@ from kkrunner.runs.base import FailurePhase
 from kkrunner.files import FileManifest
 
 
-@pytest.mark.parametrize("stage", ["callback", "staging", "cancelled", "before_save", "after_save", "cancel_save"])
+@pytest.mark.parametrize("stage", ["callback", "staging", "flush", "cancelled", "before_save", "after_save", "cancel_save"])
 def test_failed_preparation_never_submits_and_releases_confirmed_reservation(tmp_path, monkeypatch, stage):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
@@ -27,8 +27,12 @@ def test_failed_preparation_never_submits_and_releases_confirmed_reservation(tmp
 
     store = RunStore(tmp_path / "runs")
     manager = RunManager(store)
-    spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path, output_file="out",
-                                           input_files=(FileSpec("generated.inp", write=True),))
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    output = SimpleNamespace(name=str(tmp_path / "out"), flush=Mock(), close=Mock()) if stage == "flush" else "out"
+    spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path, output_file=output,
+        error_file=output if stage == "flush" else None, input_files=(FileSpec("generated.inp", write=True),))
     error = {"callback": ValueError, "after_save": KeyboardInterrupt,
              "cancel_save": asyncio.CancelledError}.get(stage, OSError)("preparation interrupted")
     entered, release = Event(), Event()
@@ -51,9 +55,10 @@ def test_failed_preparation_never_submits_and_releases_confirmed_reservation(tmp
 
     saving = stage.endswith("save")
     cancelled = stage in ("cancelled", "cancel_save")
-    run = configured_run(execution_configuration("kkrunner"), spec, tracked=manager,
+    run = configured_run(execution_configuration("direct" if stage == "flush" else "kkrunner"), spec, tracked=manager,
         preprocess=unexpected if saving else fail if stage == "callback" else None)
-    monkeypatch.setattr(file_session_module, "prepare_submission", unexpected if saving else fail)
+    monkeypatch.setattr(file_session_module, "_flush_declared_handles" if stage == "flush" else "prepare_submission",
+                        unexpected if saving else fail)
     monkeypatch.setattr(run, "_send_submission", unexpected)
     if saving:
         monkeypatch.setattr(store, "save", interrupted)
@@ -86,6 +91,10 @@ def test_failed_preparation_never_submits_and_releases_confirmed_reservation(tmp
         assert record.files.outputs.stdout.availability_state == "skipped"
     assert not store.runs(active=True)
     assert not manager.conflicts(RunRecord.new(directory=tmp_path, files=spec.files))
+    if stage == "flush":
+        run.close()
+        run.close()
+        output.close.assert_called_once_with()
     assert run._preprocess is None
     with store.observation_lock(record):
         pass

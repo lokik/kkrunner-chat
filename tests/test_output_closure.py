@@ -9,54 +9,37 @@ import pytest
 
 from kkrunner import RunFileState
 from kkrunner import ExecutionSpec, RunState
-from kkrunner.backends import DirectBackend, SupervisedBackend
+from kkrunner.backends import SupervisedBackend
 from kkrunner.execution import ExecutionStatus
 
 from kkrunner.runs.base import FailurePhase
 
 
-class _TrackedOutput:
-    def __init__(self, name=None, error=None):
-        self.name = name
-        self.error = error
-        self.close_calls = 0
-
-    def close(self):
-        self.close_calls += 1
-        if self.error is not None:
-            raise self.error
-
-    def flush(self):
-        pass
-
-
-@pytest.mark.parametrize("backend, mode, other", [
-    (SupervisedBackend, "unused", "handle"),
-    (DirectBackend, "staging_error", "merged"),
-    (SupervisedBackend, "close_error", "handle"),
-    (SupervisedBackend, "close_error", "path"),
-    (SupervisedBackend, "submit_error", "absent"),
-    (SupervisedBackend, "remote_submit_error", "absent"),
+@pytest.mark.parametrize("mode, other", [
+    ("close_error", "handle"), ("close_error", "path"),
+    ("submit_error", "absent"), ("remote_submit_error", "absent"),
 ])
-def test_run_releases_acquired_output_handles_once_even_on_failure(tmp_path, backend, mode, other, monkeypatch):
+def test_run_releases_acquired_output_handles_once_even_on_failure(tmp_path, mode, other, monkeypatch):
     from pathlib import Path
+    from types import SimpleNamespace
+    from unittest.mock import Mock
     from kkrunner import RunManager, RunStore, MemoryRunStore
     from kkrunner.targets import SshTarget
     from kkrunner.files import FileMapping
 
     submit_only = mode.endswith("submit_error")
     remote = mode == "remote_submit_error"
-    error = OSError("cannot close output") if mode == "close_error" or submit_only else None
-    stdout = _TrackedOutput(str(tmp_path / "stdout.out"), error=error)
-    separate = _TrackedOutput(str(tmp_path / "stderr.err"))
-    stderr = {"merged": stdout, "handle": separate, "path": separate.name, "absent": None}[other]
+    stdout = SimpleNamespace(name=str(tmp_path / "stdout.out"), flush=Mock(),
+                             close=Mock(side_effect=OSError("cannot close output")))
+    separate = SimpleNamespace(name=str(tmp_path / "stderr.err"), flush=Mock(), close=Mock())
+    stderr = {"handle": separate, "path": separate.name, "absent": None}[other]
     spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path, output_file=stdout, error_file=stderr,
         mapping=FileMapping(tmp_path, "/remote") if remote else None)
     manager = RunManager(RunStore(tmp_path / "history")) if mode == "close_error" else RunManager(MemoryRunStore()) if submit_only else False
-    run = configured_run(execution_configuration(backend, target=SshTarget("cluster") if remote else None), spec,
-                         tracked=manager, detached=True if submit_only else None,
-                         preprocess=(lambda: pytest.fail("Unused Run entered preprocessing")) if mode == "unused" else None)
-    assert stdout.close_calls == separate.close_calls == 0
+    run = configured_run(execution_configuration(SupervisedBackend, target=SshTarget("cluster") if remote else None), spec,
+                         tracked=manager, detached=True if submit_only else None)
+    stdout.close.assert_not_called()
+    separate.close.assert_not_called()
 
     def submit(*args, **kwargs):
         Path(stdout.name).write_text("output")
@@ -78,13 +61,7 @@ def test_run_releases_acquired_output_handles_once_even_on_failure(tmp_path, bac
         assert run.backend_id == (None if remote else "job-1")
         assert run.file_state == (RunFileState.FAILED if remote else RunFileState.WAITING)
         assert manager.store.get(run.id) == run.record
-    elif mode == "staging_error":
-        def fail(spec):
-            raise OSError("flush failed")
-        monkeypatch.setattr(file_session_module, "_flush_declared_handles", fail)
-        with pytest.raises(OSError, match="flush failed"):
-            run.run()
-    elif mode == "close_error":
+    else:
         monkeypatch.setattr(file_session_module, "collect_results",
                             lambda *a, **k: pytest.fail("Collection requires stream closure"))
         with pytest.raises(OSError, match="cannot close output"):
@@ -98,7 +75,7 @@ def test_run_releases_acquired_output_handles_once_even_on_failure(tmp_path, bac
     run.close()
     run.close()
     assert run._preprocess is None
-    assert stdout.close_calls == int(mode != "unused")
-    assert separate.close_calls == int(mode != "unused" and other == "handle")
+    stdout.close.assert_called_once_with()
+    assert separate.close.call_count == int(other == "handle")
 
 

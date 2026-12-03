@@ -18,12 +18,12 @@ from .transfer_helpers import LoopbackSshTransport
 
 # Cleanup tests attach an in-memory loopback transport; a persisted record
 # intentionally allows only exact reconstructible transport implementations.
-@pytest.mark.parametrize("lost_reply", [False, True])
-def test_remote_cleanup_respects_selected_manifest_paths_and_kinds(tmp_path, monkeypatch, lost_reply):
+def test_remote_cleanup_respects_selected_manifest_paths_and_kinds(tmp_path, monkeypatch):
     from threading import get_ident
 
     caller, timeouts = get_ident(), []
     original = LoopbackSshTransport.call
+    lost_reply = False
 
     def call(self, operation, *args, rpc_timeout=None, **kwargs):
         assert get_ident() == caller and operation.function is remote_file_cleanup
@@ -117,14 +117,14 @@ def test_remote_cleanup_respects_selected_manifest_paths_and_kinds(tmp_path, mon
     assert all(item["status"] == "skipped" for item in remote_file_cleanup(
         wrong_kinds, expected={item["path"]: item for item in preview if item["path"] in wrong_kinds}))
     approved = {item["path"]: item for item in preview}
-    if lost_reply:
-        with pytest.raises(TimeoutError, match="Reply lost"):
-            delete_remote_files(record, approved)
-    else:
-        deleted = delete_remote_files(record, approved)
-        assert {item["path"] for item in deleted} == set(selected)
-        assert all(item["status"] == "deleted" for item in deleted)
-    assert timeouts == [15, 45]
+    delayed = approved.pop(str(member))
+    deleted = delete_remote_files(record, approved)
+    assert {item["path"] for item in deleted} == set(approved)
+    assert all(item["status"] == "deleted" for item in deleted)
+    lost_reply = True
+    with pytest.raises(TimeoutError, match="Reply lost"):
+        delete_remote_files(record, {str(member): delayed})
+    assert timeouts == [15, 45, 45]
     assert not any(path.exists() for path in (nested, external, member, tree))
     assert all(path.read_text() == "data" for path in kept)
     assert wrong_file.is_dir() and external.parent.is_dir()

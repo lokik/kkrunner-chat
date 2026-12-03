@@ -175,8 +175,7 @@ def test_final_capture_verifies_published_version_and_retires_cache_baselines(tm
         assert version.state(path) is FileState.MISSING
 
 
-@pytest.mark.parametrize("sync", [False, True])
-def test_final_capture_synchronizes_materialized_directory_members(tmp_path, monkeypatch, sync):
+def test_final_capture_synchronizes_materialized_directory_members(tmp_path, monkeypatch):
     from kkrunner.files import FileEntry, FileManifest
     from kkrunner.files.availability import snapshot_result_files
     from kkrunner.files import queries
@@ -195,20 +194,19 @@ def test_final_capture_synchronizes_materialized_directory_members(tmp_path, mon
                     for path, kind in ((tree, "directory"), (empty, "directory"),
                                        (data, "directory"), (member, "file"), (second, "file")))
     files = FileManifest(outputs=OutputFiles(declarations=None,members=entries))
-    if not sync:
-        from kkrunner.files.versions import FileVersionCaptureError
+    from kkrunner.files.versions import FileVersionCaptureError
 
-        version = FileVersion.capture(member)
-        for fields in ({"local_path": tree, "kind": "directory"}, {"remote_path": "/remote/input"}):
-            with pytest.raises(ValueError, match="concrete local file"):
-                FileEntry(version=version, **fields)
-        with monkeypatch.context() as patch:
-            patch.setattr(queries, "open_regular_file", lambda *a, **k: pytest.fail("Directory content is not a file version"))
-            for digest in (False, True):
-                with pytest.raises(FileVersionCaptureError, match="Expected file"):
-                    FileVersion.capture(tree, digest=digest, strict=True)
-                observed = FileVersion.capture(tree, digest=digest)
-                assert not observed.available and observed.state(tree) is FileState.OVERWRITTEN
+    version = FileVersion.capture(member)
+    for fields in ({"local_path": tree, "kind": "directory"}, {"remote_path": "/remote/input"}):
+        with pytest.raises(ValueError, match="concrete local file"):
+            FileEntry(version=version, **fields)
+    with monkeypatch.context() as patch:
+        patch.setattr(queries, "open_regular_file", lambda *a, **k: pytest.fail("Directory content is not a file version"))
+        for digest in (False, True):
+            with pytest.raises(FileVersionCaptureError, match="Expected file"):
+                FileVersion.capture(tree, digest=digest, strict=True)
+            observed = FileVersion.capture(tree, digest=digest)
+            assert not observed.available and observed.state(tree) is FileState.OVERWRITTEN
     synced = []
     names = {path.stat().st_ino: str(path) for path in (member, second)}
     monkeypatch.setattr(os, "fsync", lambda fd: synced.append(("file", names[os.fstat(fd).st_ino])))
@@ -218,24 +216,22 @@ def test_final_capture_synchronizes_materialized_directory_members(tmp_path, mon
     monkeypatch.setattr(durability, "fsync_directory",
                         lambda path: synced.append(("directory", path)))
 
-    captured = snapshot_result_files(files, sync=sync)
-    assert [str(call.args[0]) for call in open_file.call_args_list] == list(map(str, (member, second)))
-    assert captured.outputs.captured_at is not None
-    if sync:
-        assert synced == [("file", str(member)), ("file", str(second)), ("directory", str(data)),
-                          ("directory", str(empty)), ("directory", str(tree)),
-                          ("directory", str(tmp_path))]
-        def fail(directory):
-            raise OSError("directory sync failed")
-        monkeypatch.setattr(durability, "fsync_directory", fail)
+    for sync in (False, True):
+        captured = snapshot_result_files(files, sync=sync)
+        assert [str(call.args[0]) for call in open_file.call_args_list] == list(map(str, (member, second)))
+        assert captured.outputs.captured_at is not None
+        assert synced == ([("file", str(member)), ("file", str(second)), ("directory", str(data)),
+                           ("directory", str(empty)), ("directory", str(tree)),
+                           ("directory", str(tmp_path))] if sync else [])
+        open_file.reset_mock()
+    with monkeypatch.context() as patch:
+        patch.setattr(durability, "fsync_directory", Mock(side_effect=OSError("directory sync failed")))
         with pytest.raises(OSError, match="directory sync failed"):
             snapshot_result_files(files, sync=True)
-    else:
-        assert not synced
-        empty.rmdir()
-        with pytest.raises(OSError):
-            snapshot_result_files(files, sync=False)
-        empty.mkdir()
-        member.unlink()
-        with pytest.raises(OSError):
-            snapshot_result_files(files, sync=False)
+    empty.rmdir()
+    with pytest.raises(OSError):
+        snapshot_result_files(files, sync=False)
+    empty.mkdir()
+    member.unlink()
+    with pytest.raises(OSError):
+        snapshot_result_files(files, sync=False)

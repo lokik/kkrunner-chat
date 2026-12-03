@@ -8,8 +8,8 @@ from kkrunner.files import OutputFiles
 from kkrunner.files.manifest import FileEntry, FileManifest
 
 
-@pytest.mark.parametrize("remote, require_outputs", [(False, False), (False, True), (True, False)])
-def test_result_plan_classifies_missing_declarations(tmp_path, monkeypatch, remote, require_outputs):
+@pytest.mark.parametrize("remote", [False, True])
+def test_result_plan_classifies_missing_declarations(tmp_path, monkeypatch, remote):
     from kkrunner.files import FileMapping, availability
     from .transfer_helpers import LoopbackFileTransfer
 
@@ -25,49 +25,51 @@ def test_result_plan_classifies_missing_declarations(tmp_path, monkeypatch, remo
     mapping = FileMapping(local, target) if remote else None
     transport = LoopbackFileTransfer() if remote else None
     files = FileManifest(outputs=OutputFiles(declarations=(first, *missing)), mapping=mapping)
-    found, _ = availability.discover_result_files(files, remote_target=transport, require_outputs=require_outputs)
-    result = found.outputs
-    assert result.declarations is None
-    member = next(entry for entry in ordinary_outputs(result) if entry.local_path == str(local / "first-one.dat"))
-    assert member.availability_state == ("pending" if remote else "available")
-    assert [entry.kind for entry in ordinary_outputs(result) if entry is not member] == (
-        ["directory"] if not require_outputs else [])
-    if require_outputs:
-        assert result.first_failed_file is result.failed_declarations[0]
-        assert [(entry.local_path, entry.kind) for entry in result.failed_declarations] == [
-            (entry.local_path, entry.kind) for entry in missing[:2]]
-        assert all(entry.availability_state == "failed" and entry.availability_message
-                   for entry in result.failed_declarations)
-        assert not any(entry.kind in ("pattern", "tree") for entry in found.namespace_entries())
-        assert found.with_outputs(result.publish_results(retry_failed=True)) is found
-        monkeypatch.setattr(availability, "discover_members",
-                            lambda *a, **k: pytest.fail("A failed expansion is not a new discovery request"))
-        assert availability.discover_result_files(found)[0] is found
-    else:
-        assert result.first_failed_file is None
+    for require_outputs in ((False,) if remote else (True, False)):
+        found, _ = availability.discover_result_files(files, remote_target=transport, require_outputs=require_outputs)
+        result = found.outputs
+        assert result.declarations is None
+        member = next(entry for entry in ordinary_outputs(result) if entry.local_path == str(local / "first-one.dat"))
+        assert member.availability_state == ("pending" if remote else "available")
+        assert [entry.kind for entry in ordinary_outputs(result) if entry is not member] == (
+            ["directory"] if not require_outputs else [])
+        if require_outputs:
+            assert result.first_failed_file is result.failed_declarations[0]
+            assert [(entry.local_path, entry.kind) for entry in result.failed_declarations] == [
+                (entry.local_path, entry.kind) for entry in missing[:2]]
+            assert all(entry.availability_state == "failed" and entry.availability_message
+                       for entry in result.failed_declarations)
+            assert not any(entry.kind in ("pattern", "tree") for entry in found.namespace_entries())
+            assert found.with_outputs(result.publish_results(retry_failed=True)) is found
+            with monkeypatch.context() as patch:
+                patch.setattr(availability, "discover_members",
+                              lambda *a, **k: pytest.fail("A failed expansion is not a new discovery request"))
+                assert availability.discover_result_files(found)[0] is found
+        else:
+            assert result.first_failed_file is None
 
-        # Use the same observed filesystem and mapping for invalid selections.
-        from dataclasses import replace
+    # Use the same observed filesystem and mapping for invalid selections.
+    from dataclasses import replace
 
-        (root / "tree").mkdir()
-        (root / "tree/member.dat").write_text("result")
-        def entry(name, **kwargs):
-            return FileEntry(local / name, target / name if remote else None, **kwargs)
+    (root / "tree").mkdir()
+    (root / "tree/member.dat").write_text("result")
+    def entry(name, **kwargs):
+        return FileEntry(local / name, target / name if remote else None, **kwargs)
 
-        literal = entry("tree/member.dat")
-        pattern = entry("tree/*.dat", kind="pattern")
-        tree = entry("tree", kind="tree")
-        conflicts = [(replace(literal, kind="directory"), tree, False),
-                     (literal, tree if remote else pattern, True)]
-        if remote:
-            conflicts.append((replace(literal, remote_path=str(target / "other"), optional=True), pattern, False))
-        for member, declaration, cache in conflicts:
-            outputs = OutputFiles(declarations=(member,) if cache else (member, declaration),
-                                  caches=(declaration,) if cache else ())
-            invalid = FileManifest(outputs=outputs, mapping=mapping)
-            with pytest.raises(ValueError, match="Conflicting result roles" if cache else "Conflicting concrete member identity"):
-                availability.discover_result_files(invalid, remote_target=transport)
-            assert invalid.outputs is outputs and not outputs.members
+    literal = entry("tree/member.dat")
+    pattern = entry("tree/*.dat", kind="pattern")
+    tree = entry("tree", kind="tree")
+    conflicts = [(replace(literal, kind="directory"), tree, False),
+                 (literal, tree if remote else pattern, True)]
+    if remote:
+        conflicts.append((replace(literal, remote_path=str(target / "other"), optional=True), pattern, False))
+    for member, declaration, cache in conflicts:
+        outputs = OutputFiles(declarations=(member,) if cache else (member, declaration),
+                              caches=(declaration,) if cache else ())
+        invalid = FileManifest(outputs=outputs, mapping=mapping)
+        with pytest.raises(ValueError, match="Conflicting result roles" if cache else "Conflicting concrete member identity"):
+            availability.discover_result_files(invalid, remote_target=transport)
+        assert invalid.outputs is outputs and not outputs.members
 
 
 @pytest.mark.parametrize("kind", ["empty", "uncollected", "remote_only", "output", "cache", "failed"])
