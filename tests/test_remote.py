@@ -472,15 +472,14 @@ def test_remote_cache_transfers_only_changed_members_and_needed_directories(
             assert (local / name / "data").read_bytes() == (remote / name / "data").read_bytes()
 
 
-@pytest.mark.parametrize("role, initial", [("input", None), ("output", None), ("output", "different length")])
-def test_missing_policy_never_overwrites_a_late_destination(tmp_path, role, initial, transfer_log):
+@pytest.mark.parametrize("initial", [None, "different length"])
+def test_missing_policy_never_overwrites_a_late_destination(tmp_path, initial, transfer_log):
     from kkrunner.files import FileEntry, FileManifest
 
     local, remote = paired_directories(tmp_path)
     local_file, remote_file = local / "result.dat", remote / "result.dat"
-    source, destination = (local_file, remote_file) if role == "input" else (remote_file, local_file)
-    source.write_text("remote" if role == "output" else "local")
-    replacement = "local!" if role == "output" else "another producer"
+    remote_file.write_text("remote")
+    destination, replacement = local_file, "local!"
     if initial is not None:
         destination.write_text(initial)
     observed = []
@@ -494,67 +493,21 @@ def test_missing_policy_never_overwrites_a_late_destination(tmp_path, role, init
                     destination.write_text(replacement)
             return result
 
-    if role == "input":
-        spec = ExecutionSpec.from_declarations(("unused",), directory=local,
-            input_files=(local_file.name,), **_launch(local, remote, input_files=FileSyncPolicy.MISSING))
-        _, session = mapped_file_session(_executor(Target()), spec)
-        with pytest.raises(FileExistsError, match="exist"):
-            file_session_module.prepare_submission(session.record, spec=spec, sync=False)
-        assert list(remote.iterdir()) == [destination]
-    else:
-        files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_file, remote_file),)),
-            mapping=FileMapping(local, remote), output_sync=FileSyncPolicy.MISSING)
-        session = file_fixture(Target(), files)
-        status = ExecutionStatus(RunState.FINISHED, return_code=0)
-        if initial is None:
-            with pytest.raises(FileExistsError):
-                discover_and_collect(session, status, sync=False)
-        else:
+    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_file, remote_file),)),
+        mapping=FileMapping(local, remote), output_sync=FileSyncPolicy.MISSING)
+    session = file_fixture(Target(), files)
+    status = ExecutionStatus(RunState.FINISHED, return_code=0)
+    if initial is None:
+        with pytest.raises(FileExistsError):
             discover_and_collect(session, status, sync=False)
-        assert observed == [False if initial is None else {str(remote_file): len(initial)}]
-        assert any(path == destination for _, path in transfer_log.downloads) == (initial is None)
-        entry, = ordinary_outputs(session.files.outputs)
-        assert entry.availability_state == ("failed" if initial is None else "skipped")
-        assert entry.version is None
-    assert destination.read_text() == replacement
-
-
-@pytest.mark.parametrize("kind", ("file", "symlink", "dangling"))
-def test_directory_transfer_rejects_non_directory_local_path(tmp_path, kind):
-    from kkrunner.files.manifest import FileEntry, FileManifest
-    from kkrunner.files.availability import materialize_inputs
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    remote.mkdir()
-    (remote / "data").write_text("remote")
-    if kind == "file":
-        local.write_text("local")
     else:
-        destination = tmp_path / "other"
-        if kind == "symlink":
-            destination.mkdir()
-            (destination / "data").write_text("local")
-        local.symlink_to(destination, target_is_directory=True)
-
-    mapping = FileMapping(tmp_path, tmp_path)
-    entry = FileEntry(local, remote, kind="tree")
-    target = LoopbackFileTransfer()
-    for role in ("input", "output"):
-        files = FileManifest(input_declarations=(entry,) if role == "input" else (),
-                             outputs=OutputFiles(declarations=(entry,) if role == "output" else ()),
-                             mapping=mapping, input_sync=FileSyncPolicy.ALWAYS, output_sync=FileSyncPolicy.ALWAYS)
-        with pytest.raises(ValueError, match="directory"):
-            if role == "input":
-                materialize_inputs(files, remote_target=target, separate=True)
-            else:
-                discover_and_collect(file_fixture(target, files), ExecutionStatus(RunState.FINISHED, return_code=0))
-        assert (remote / "data").read_text() == "remote"
-        if kind == "file":
-            assert local.read_text() == "local"
-        else:
-            assert local.is_symlink()
-            if kind == "symlink":
-                assert (destination / "data").read_text() == "local"
+        discover_and_collect(session, status, sync=False)
+    assert observed == [False if initial is None else {str(remote_file): len(initial)}]
+    assert any(path == destination for _, path in transfer_log.downloads) == (initial is None)
+    entry, = ordinary_outputs(session.files.outputs)
+    assert entry.availability_state == ("failed" if initial is None else "skipped")
+    assert entry.version is None
+    assert destination.read_text() == replacement
 
 
 @pytest.mark.parametrize("inside", [False, True])
@@ -577,6 +530,34 @@ def test_mapped_result_download_respects_source_root(tmp_path, inside, tree):
         mapped.symlink_to(source)
         destination = local / mapped.name
     source.write_bytes(b"payload")
+    if inside and tree:
+        from kkrunner.files.availability import materialize_inputs
+        entry = FileEntry(destination, mapped, kind="tree")
+        mapping = FileMapping(local, remote)
+        inputs = FileManifest(input_declarations=(entry,), mapping=mapping, input_sync=FileSyncPolicy.ALWAYS)
+        results = FileManifest(outputs=OutputFiles(declarations=(entry,)), mapping=mapping, output_sync=FileSyncPolicy.ALWAYS)
+        other = local / "other"
+        for kind in ("file", "dangling", "symlink"):
+            if kind == "file":
+                destination.write_text("local")
+            else:
+                if kind == "symlink":
+                    other.mkdir()
+                    (other / "data").write_text("local")
+                destination.symlink_to(other, target_is_directory=True)
+            with pytest.raises(ValueError, match="directory"):
+                materialize_inputs(inputs, remote_target=LoopbackFileTransfer(), separate=True)
+            with pytest.raises(ValueError, match="directory"):
+                discover_and_collect(file_fixture(LoopbackFileTransfer(), results),
+                    ExecutionStatus(RunState.FINISHED, return_code=0))
+            assert source.read_bytes() == b"payload"
+            if kind == "file":
+                assert destination.read_text() == "local"
+            else:
+                assert destination.is_symlink()
+                if kind == "symlink":
+                    assert (other / "data").read_text() == "local"
+            destination.unlink()
     files = FileManifest(
         outputs=OutputFiles(declarations=(FileEntry(destination, mapped, kind="tree" if tree else "file"),)),
         mapping=FileMapping(local, remote), output_sync=FileSyncPolicy.ALWAYS)

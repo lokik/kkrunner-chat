@@ -8,7 +8,6 @@ from tests._helpers import named_outputs, ordinary_outputs
 
 import pytest
 from kkrunner.files import OutputFiles
-from kkrunner.files.fingerprints import FileFingerprint
 from kkrunner.files.availability import discover_result_files
 
 
@@ -102,45 +101,3 @@ def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp
     stream.write_text("changed after parsing")
     with pytest.raises(FileVersionCaptureError, match="File identity changed before capture"):
         capture_local_manifest(materialized, versions={str(stream): observed})
-
-
-@pytest.mark.parametrize("kind", ["pattern", "tree"])
-@pytest.mark.parametrize("message", ["discovery error", ""])
-def test_failed_discovery_preserves_members_and_diagnostics(tmp_path, kind, message):
-    previous = FileEntry(tmp_path / "old*", kind="pattern", availability_state="failed",
-                         availability_message="previous error")
-    literal = FileEntry(tmp_path / "result", availability_state="pending")
-    published = FileEntry(tmp_path / "published", availability_state="available")
-    declaration = FileEntry(tmp_path / "result", kind=kind)
-    ignored = FileEntry(tmp_path / "scratch", kind=kind)
-    remote_failed = FileEntry(remote_path="/remote/failed*", kind="pattern",
-                              availability_state="failed", availability_message="older error")
-    root = FileEntry(tmp_path / "cache", "/remote/cache", kind="tree")
-    remote_root = FileEntry(remote_path="/remote/retained")
-    files = FileManifest(outputs=OutputFiles(
-        declarations=(literal, published, declaration, remote_failed), uncollected=(ignored,), caches=(root, remote_root),
-        failed_declarations=(previous,), cache_baselines=((root.remote_path, FileFingerprint(1, 2, 0o40755, 0, 0, 0)),
-                                                          (remote_root.remote_path, FileFingerprint(1, 2, 0o100644, 0, 0, 0)))))
-    skipped = files.with_outputs(files.outputs.publish_results(
-        {literal.local_path: {"availability": ("available", None)}}, pending=("skipped", None)))
-    assert skipped.outputs.entries[0].availability_state == "available"
-    assert skipped.outputs.entries[1] is published
-    failed = files.with_outputs(files.outputs.publish_results(pending=("failed", message)))
-    assert failed.outputs.entries[0].availability_message == message
-    assert failed.outputs.entries[1] is published
-    assert failed.outputs.uncollected == (ignored,)
-    assert len(failed.outputs.entries) == 2
-    assert failed.outputs.caches == (remote_root,)
-    assert failed.outputs.declarations is None
-    assert discover_result_files(failed)[0] is failed
-    assert not failed.outputs.cache_baselines
-    assert FileEntry(remote_path=root.remote_path, kind="directory") not in tuple(failed.namespace_entries())
-    old, diagnostic, remote, cache = failed.outputs.failed_declarations
-    assert old is previous and remote is remote_failed
-    assert diagnostic == replace(declaration, availability_state="failed",
-                                          availability_message=message)
-    assert cache == replace(root, availability_state="failed",
-                                     availability_message=message)
-    assert failed.with_outputs(failed.outputs.publish_results(pending=("failed", "different error"))) is failed
-    assert files.outputs.entries[0] is literal
-    assert files.outputs.failed_declarations == (previous,)

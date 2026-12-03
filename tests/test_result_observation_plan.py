@@ -47,6 +47,7 @@ def test_regular_result_observation_respects_role_and_policy(tmp_path, policy):
 @pytest.mark.parametrize("request_digests, shared_source, disappear, during_digest", [
     (False, False, False, False), (True, True, False, False), (False, True, True, False),
     (True, False, False, True), (True, False, True, True),
+    (False, False, False, "late_destination"),
 ])
 def test_changed_inputs_do_not_reopen_comparison(tmp_path, monkeypatch, request_digests, shared_source, disappear, during_digest):
     from kkrunner.files.queries import file_digest
@@ -54,11 +55,13 @@ def test_changed_inputs_do_not_reopen_comparison(tmp_path, monkeypatch, request_
     from contextlib import nullcontext
 
     local, remote = paired_directories(tmp_path)
+    late_destination = during_digest == "late_destination"
     entries = {}
     for name in (("one",) if during_digest else ("one", "two")):
         source, target = local / ("shared" if shared_source else name), remote / name
         source.write_text("same" if during_digest else "different size")
-        target.write_text("same")
+        if not late_destination:
+            target.write_text("same")
         entries[str(target)] = FileEntry(source, target)
     calls, uploads, reads = [], [], []
     sources = dict.fromkeys(entry.local_path for entry in entries.values())
@@ -74,7 +77,9 @@ def test_changed_inputs_do_not_reopen_comparison(tmp_path, monkeypatch, request_
     def observe(target, paths, *, digest=False):
         calls.append((list(paths), digest))
         result = query_target_files(LocalTarget(), paths, digest=digest)
-        if not during_digest:
+        if late_destination:
+            (remote / "one").write_text("another producer")
+        elif not during_digest:
             for path in sources:
                 change(path)
         return result
@@ -94,8 +99,15 @@ def test_changed_inputs_do_not_reopen_comparison(tmp_path, monkeypatch, request_
     monkeypatch.setattr(transport, "put_files", upload)
     monkeypatch.setattr(file_session_module, "_local_stat", observe_local)
     monkeypatch.setattr(file_session_module, "observe_file_contents", digest)
-    files = FileManifest(mapping=FileMapping(tmp_path, tmp_path))
+    files = FileManifest(mapping=FileMapping(tmp_path, tmp_path),
+                         input_sync=FileSyncPolicy.MISSING if late_destination else FileSyncPolicy.CHANGED)
     digests = dict.fromkeys(entries) if request_digests else {}
+    if late_destination:
+        with pytest.raises(FileExistsError, match="exist"):
+            file_session_module._stage_inputs(LoopbackFileTransfer(), files, entries, tuple(entries), sync=False)
+        assert list(remote.iterdir()) == [remote / "one"]
+        assert (remote / "one").read_text() == "another producer"
+        return
     with pytest.raises(FileNotFoundError) if disappear and not during_digest else nullcontext():
         file_session_module._stage_regular_inputs(LoopbackFileTransfer(), files, entries, digests)
     assert calls == [(list(entries), dict.fromkeys(entries, len("same" if during_digest else "different size")))]
