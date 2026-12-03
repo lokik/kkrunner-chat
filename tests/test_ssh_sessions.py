@@ -21,6 +21,9 @@ from kkrunner.support.decorators import portable, depends_on
 
 @portable
 def _remote_pid(delay=0):
+    import os
+    import time
+
     if delay:
         time.sleep(delay)
     return os.getpid()
@@ -61,6 +64,8 @@ def _registered(target):
 
 @portable
 def _wait_for_file(started, release):
+    import os
+    import time
     from pathlib import Path
     Path(started).write_text(str(os.getpid()))
     deadline = time.monotonic() + 15
