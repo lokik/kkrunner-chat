@@ -13,7 +13,7 @@ from concurrent.futures import Future, wait
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
-from threading import Condition, Event, RLock
+from threading import Condition, RLock
 
 from kkrunner.backends.contracts import ObservationUnavailable, confirm_submission
 from kkrunner.client import backend_execution
@@ -67,7 +67,6 @@ class Run:
                                  if spec is not None and record.store is None and record.state == RunState.NEW
                                  and not record.execution.target.is_local else None)
         self._spec = spec
-        self._owns_execution = spec is not None
         self.manager = manager
         self._record = record
         if preprocess is not None and not callable(preprocess):
@@ -87,9 +86,9 @@ class Run:
         self._observer = None
         self._native_scope = None
         self._cancel_future = None
-        self._observation_stopped = Event()
+        self._observation_stopped = False
         self._output_observers = OutputObservers(
-            output_listener, stopped=self._observation_stopped.is_set,
+            output_listener, stopped=lambda: self._observation_stopped,
         )
 
     @staticmethod
@@ -610,21 +609,27 @@ class Run:
     def _complete_native(self, *, follow_options, monitor):
         """Retire the native invocation before publishing its selected receipt."""
         before = self.record
-        stop = self._observation_stopped if self._can_stop_observation() else None
+        call = self._call
+        stoppable = self.detached or call is None
 
         async def observe(operation, *args, **kwargs):
-            self._observer = asyncio.current_task()
+            # A live attached invocation owns the process; replay never does.
+            if not self.detached and self._call is not None:
+                return await operation(*args, **kwargs)
+            with self._control_lock:
+                if self._observation_stopped:
+                    return
+                self._observer = asyncio.current_task()
             try:
-                if stop is None or not stop.is_set():
-                    return await operation(*args, **kwargs)
+                return await operation(*args, **kwargs)
             finally:
-                self._observer = None
+                with self._control_lock:
+                    self._observer = None
 
-        call = self._call
         known = monitor and call is None and not before.native_observation_pending
         reply = failure = interrupted = None
         try:
-            if monitor and not known and (stop is None or not stop.is_set()):
+            if monitor and not known and not (stoppable and self._observation_stopped):
                 reply, failure, interrupted = wait_on_client_loop(
                     observe, backend_execution.follow_native, before.execution, self._output_observers.emit_bytes,
                     subscription=self._output_observers, follow_options=follow_options, call=call,
@@ -645,7 +650,7 @@ class Run:
                 except Exception:
                     pass
                 queried, lost = current, True
-        stopped = failure is None or isinstance(failure, asyncio.CancelledError) and self._observation_stopped.is_set()
+        stopped = failure is None or isinstance(failure, asyncio.CancelledError) and stoppable and self._observation_stopped
         status, delivery = (before, {}) if known else reply or (None, None)
         if not known:
             if status is not None and status.state.is_terminal:
@@ -669,7 +674,7 @@ class Run:
                     wait=partial(run_on_client_loop_sync, observe),
                 )
             except asyncio.CancelledError:
-                if stop is None or not stop.is_set():
+                if not self._observation_stopped:
                     raise
         if delivery and delivery.get("output_error") is not None:
             _logger.warning("Output delivery failed: %s", delivery["output_error"])
@@ -742,7 +747,7 @@ class Run:
                     raise interrupted
             finally:
                 try:
-                    if not submit_only and not self._observation_stopped.is_set():
+                    if not submit_only and not self._observation_stopped:
                         self._output_observers.finish_bytes()
                 except BaseException as exc:
                     _logger.warning("Output decoder cleanup failed: %s", exc)
@@ -821,22 +826,15 @@ class Run:
             raise interrupted
         return status
 
-    def _can_stop_observation(self):
-        # A reattached observer does not own the original process lifetime,
-        # even if that producer was launched in attached mode.
-        return self.detached or not self._owns_execution
-
     def stop_observation(self):
         """Stop listeners; interrupt observation only if the execution survives."""
         with self._control_lock:
-            if self._observation_stopped.is_set():
+            if self._observation_stopped:
                 return
-            self._observation_stopped.set()
-        self._output_observers.notify()
-        if self._can_stop_observation():
-            observer = self._observer
-            if observer is not None:
+            self._observation_stopped = True
+            if (observer := self._observer) is not None:
                 observer.get_loop().call_soon_threadsafe(observer.cancel)
+        self._output_observers.notify()
 
 
 __all__ = ["Run"]
