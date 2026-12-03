@@ -86,39 +86,6 @@ def _controlled_job(*, reply=None, already_running=False, **options):
     return job, execution, None if already_running else prepare_native_submission(job, {"argv": ["program"]})
 
 
-@pytest.mark.parametrize("mode", ["stop", "unknown", "finished", "rejected"])
-def test_queued_cancellation_uses_confirmed_submission_facts(mode, monkeypatch):
-    job, execution, request = _controlled_job(reply=mode)
-    submit_only = mode != "stop"
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        with released_call(pool, execution.release.set, drive_native, job, request=request, submit_only=submit_only) as outcome:
-            assert execution.entered.wait(5)
-            assert job.state == RunState.SUBMITTING
-            assert job.backend_id is None
-            cancellation = _queued_cancel(pool, job, monkeypatch)
-            assert not cancellation.done()
-            if mode == "stop":
-                job.stop_observation()
-        if mode in ("rejected", "unknown"):
-            with pytest.raises(SubmissionNotStarted if mode == "rejected" else OSError):
-                outcome.result(timeout=5)
-        else:
-            outcome.result(timeout=5)
-        if mode == "unknown":
-            with pytest.raises(RuntimeError, match="No execution reference"):
-                cancellation.result(timeout=5)
-        else:
-            assert cancellation.result(timeout=5) is None
-    assert execution.cancel_calls == int(mode not in ("unknown", "finished", "rejected"))
-    assert execution.observation_calls == 0
-    assert job.state == {
-        "stop": RunState.UNKNOWN, "unknown": RunState.SUBMITTING, "finished": RunState.FINISHED,
-        "rejected": RunState.FAILED,
-    }[mode]
-    assert job.record.return_code == (0 if mode == "finished" else None)
-
-
 @pytest.mark.parametrize("observe, first_outcome, interrupted", [
     (False, "running", False), (True, "error", False),
     (False, "cancelled", True), (False, "error", True), (False, "finished", False),
@@ -375,11 +342,17 @@ def test_completion_drains_dispatched_cancellation(mode, cancel_error, interrupt
     ("before_commit", None, True), ("before_commit", OSError, True), ("committed", OSError, True),
     ("before_commit", KeyboardInterrupt, True), ("committed", KeyboardInterrupt, False),
     ("accepted", KeyboardInterrupt, True),
+    ("stop", None, True), ("unknown", OSError, True), ("finished", None, True),
+    ("rejected", SubmissionNotStarted, True),
 ])
 def test_submission_checkpoint_races_with_cancellation(stage, error_type, queued, monkeypatch):
-    job, execution, request = _controlled_job()
-    execution.release.set()
-    entered, release = Event(), Event()
+    native_reply = stage in ("stop", "unknown", "finished", "rejected")
+    job, execution, request = _controlled_job(reply=stage if native_reply else None)
+    if native_reply:
+        entered, release = execution.entered, execution.release
+    else:
+        execution.release.set()
+        entered, release = Event(), Event()
     from kkrunner.runs.records import RunRecord
 
     commit_record, publish = job._commit_record, job._publish_status
@@ -416,7 +389,7 @@ def test_submission_checkpoint_races_with_cancellation(stage, error_type, queued
 
     if stage == "accepted":
         monkeypatch.setattr(job, "_publish_status", commit)
-    else:
+    elif not native_reply:
         if stage == "before_commit":
             monkeypatch.setattr(RunRecord, "begin_submission", before_commit)
         else:
@@ -424,25 +397,37 @@ def test_submission_checkpoint_races_with_cancellation(stage, error_type, queued
         monkeypatch.setattr(job._output_observers, "finish_bytes",
                             lambda: pytest.fail("No observer was started"))
     with ThreadPoolExecutor(max_workers=2) as pool:
-        with released_call(pool, release.set, drive_native, job, request=request, submit_only=stage != "accepted", on_submitted=lambda run: accepted.append(run.backend_id)) as submission:
+        with released_call(pool, release.set, drive_native, job, request=request,
+                           submit_only=stage not in ("accepted", "stop"),
+                           on_submitted=lambda run: accepted.append(run.backend_id)) as submission:
             assert entered.wait(5)
+            if native_reply:
+                assert job.state == RunState.SUBMITTING and job.backend_id is None
             cancellation = _queued_cancel(pool, job, monkeypatch) if queued else None
             pending = job._cancel_future
             assert (pending is not None and not pending.done()) == queued
+            if stage == "stop":
+                job.stop_observation()
         if failure is None:
             submission.result(timeout=5)
         else:
             with pytest.raises(error_type) as caught:
                 submission.result(timeout=5)
-            assert caught.value is failure
-        if error_type is OSError and stage == "committed":
+            if not native_reply:
+                assert caught.value is failure
+        if stage == "unknown" or error_type is OSError and stage == "committed":
             with pytest.raises(RuntimeError, match="No execution reference"):
                 cancellation.result(timeout=5)
         elif cancellation is not None:
             assert cancellation.result(timeout=5) is None
     assert closed == ([True] if stage == "accepted" else [])
     assert job._native_scope is job._cancel_future is None
-    if stage == "accepted" or failure is None:
+    if native_reply:
+        assert execution.cancel_calls == int(stage == "stop") and execution.observation_calls == 0
+        assert job.state == {"stop": RunState.UNKNOWN, "unknown": RunState.SUBMITTING,
+                             "finished": RunState.FINISHED, "rejected": RunState.FAILED}[stage]
+        assert job.record.return_code == (0 if stage == "finished" else None)
+    elif stage == "accepted" or failure is None:
         assert job.backend_id == "job-1" and accepted == ["job-1"]
         assert execution.cancel_calls == 1 and execution.observation_calls == 0
         if failure is None:

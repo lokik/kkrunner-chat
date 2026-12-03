@@ -19,20 +19,25 @@ from kkrunner.runs.base import FailurePhase
 from kkrunner.files import FileManifest
 
 
-@pytest.mark.parametrize("stage", ["callback", "staging", "flush", "cancelled", "before_save", "after_save", "error_save", "cancel_save", "cancel_error_save"])
+@pytest.mark.parametrize("stage", ["callback", "staging", "flush", "cancelled", "before_save", "after_save", "error_save", "cancel_save", "cancel_error_save", "remote_close", "remote_cancel"])
 def test_failed_preparation_never_submits_and_releases_confirmed_reservation(tmp_path, monkeypatch, stage):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
     import asyncio
 
-    store = RunStore(tmp_path / "runs")
-    manager = RunManager(store)
     from types import SimpleNamespace
     from unittest.mock import Mock
+    from kkrunner import MemoryRunStore
+    from kkrunner.targets import SshTarget
+    from kkrunner.files import FileMapping
 
-    output = SimpleNamespace(name=str(tmp_path / "out"), flush=Mock(), close=Mock()) if stage == "flush" else "out"
+    remote = stage.startswith("remote_")
+    store = MemoryRunStore() if remote else RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+    output = SimpleNamespace(name=str(tmp_path / "out"), flush=Mock(), close=Mock()) if remote or stage == "flush" else "out"
     spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path, output_file=output,
-        error_file=output if stage == "flush" else None, input_files=(FileSpec("generated.inp", write=True),))
+        error_file=output if stage == "flush" else None, input_files=(FileSpec("generated.inp", write=True),),
+        mapping=FileMapping(tmp_path, "/remote") if remote else None)
     error = {"callback": ValueError, "after_save": KeyboardInterrupt,
              "error_save": RuntimeError, "cancel_save": asyncio.CancelledError}.get(stage, OSError)("preparation interrupted")
     entered, release = Event(), Event()
@@ -56,11 +61,17 @@ def test_failed_preparation_never_submits_and_releases_confirmed_reservation(tmp
         return saved
 
     saving = stage.endswith("save")
-    cancelled = stage == "cancelled" or stage.startswith("cancel_")
-    run = configured_run(execution_configuration("direct" if stage == "flush" else "kkrunner"), spec, tracked=manager,
-        preprocess=unexpected if saving else fail if stage == "callback" else None)
-    monkeypatch.setattr(file_session_module, "_flush_declared_handles" if stage == "flush" else "prepare_submission",
-                        unexpected if saving else fail)
+    cancelled = stage in ("cancelled", "remote_cancel") or stage.startswith("cancel_")
+    run = configured_run(execution_configuration("direct" if stage == "flush" else "kkrunner",
+        target=SshTarget("cluster") if remote else None), spec, tracked=manager,
+        detached=True if remote else None, preprocess=unexpected if saving else fail if stage == "callback" else None)
+    if remote:
+        output.close.side_effect = run.cancel if cancelled else error
+        monkeypatch.setattr(file_session_module, "prepare_submission",
+            lambda record, **kwargs: ({"directory": record.execution.directory.target}, record.files))
+    else:
+        monkeypatch.setattr(file_session_module, "_flush_declared_handles" if stage == "flush" else "prepare_submission",
+                            unexpected if saving else fail)
     monkeypatch.setattr(run, "_send_submission", unexpected)
     if saving:
         monkeypatch.setattr(store, "save", interrupted)
@@ -77,9 +88,13 @@ def test_failed_preparation_never_submits_and_releases_confirmed_reservation(tmp
             if stage == "cancel_error_save":
                 assert caught.value.__cause__ is error
     else:
-        with pytest.raises(type(error)) as caught:
-            run.run()
-        assert caught.value is error
+        with pytest.raises(asyncio.CancelledError if stage == "remote_cancel" else type(error)) as caught:
+            if remote:
+                run.submit(validate_inputs=unexpected)
+            else:
+                run.run()
+        if stage != "remote_cancel":
+            assert caught.value is error
     record = run.record
     assert (record.state, record.file_state) == ((RunState.CANCELLED, RunFileState.DONE)
                                                 if cancelled else (RunState.NEW, RunFileState.FAILED))
@@ -94,8 +109,9 @@ def test_failed_preparation_never_submits_and_releases_confirmed_reservation(tmp
         assert record.store is store and store.get(record.id) == record
         assert record.files.outputs.stdout.availability_state == "skipped"
     assert not store.runs(active=True)
-    assert not manager.conflicts(RunRecord.new(directory=tmp_path, files=spec.files))
-    if stage == "flush":
+    assert not manager.conflicts(RunRecord.new(directory=record.execution.directory, target=record.execution.target,
+                                               files=record.files if remote else spec.files))
+    if remote or stage == "flush":
         run.close()
         run.close()
         output.close.assert_called_once_with()
