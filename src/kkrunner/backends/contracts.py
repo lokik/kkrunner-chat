@@ -12,7 +12,7 @@ from typing import (
     ClassVar, Protocol,
 )
 
-from kkrunner.execution import ExecutionStatus, FailurePhase, MpiNotFoundWarning, RunState
+from kkrunner.execution import ExecutionStatus, FailurePhase, MpiNotFoundWarning, NO_EXECUTION_FAILURES, RunState
 
 
 class SubmissionNotStarted(RuntimeError):
@@ -41,9 +41,6 @@ def decode_job_status(reply):
     )
     if status.state == RunState.SUBMITTING:
         raise ValueError("Submitting is a client launch boundary, not a backend status")
-    if status.failure_phase not in (None, FailurePhase.SUBMISSION, FailurePhase.LAUNCH,
-                                    FailurePhase.EXECUTION, FailurePhase.OUTPUT):
-        raise ValueError("Backend reply contains a client failure phase")
     return status
 
 
@@ -106,9 +103,7 @@ def confirm_submission(facts, status=None):
             except Exception as exc:
                 raise ObservationUnavailable(str(exc), backend_id=token) from exc
         return token, status
-    if status.state == RunState.FAILED and status.failure_phase in (
-        FailurePhase.LAUNCH, FailurePhase.SUBMISSION,
-    ):
+    if status.state == RunState.FAILED and status.failure_phase in NO_EXECUTION_FAILURES:
         raise SubmissionNotStarted(status.message or "Backend rejected submission", status=status)
     raise ObservationUnavailable("Backend returned no execution identity")
 

@@ -143,11 +143,9 @@ def finish_files(record, *, commit=None, close_error=None, collect=True, retriev
         try:
             validate_collection(target, files)
             if discovering:
-                stream_decision = None
-                if record.failure_phase in (FailurePhase.FILES, FailurePhase.OUTPUT):
-                    stream_decision = "failed", record.message or "Output publication failed"
-                elif record.state == RunState.FAILED and record.failure_phase != FailurePhase.EXECUTION:
-                    stream_decision = "skipped", None
+                stream_decision = (("skipped", None)
+                                   if record.state == RunState.FAILED and record.failure_phase != FailurePhase.EXECUTION
+                                   else None)
                 files, error, observed = discover_results(
                     target, files, require_outputs=record.state == RunState.FINISHED and record.return_code == 0,
                     local_stream_decision=stream_decision,
