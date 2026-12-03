@@ -54,10 +54,6 @@ def test_failed_preparation_never_submits_and_releases_confirmed_reservation(tmp
     cancelled = stage in ("cancelled", "cancel_save")
     run = configured_run(execution_configuration("kkrunner"), spec, tracked=manager,
         preprocess=unexpected if saving else fail if stage == "callback" else None)
-    if stage == "before_save":
-        unused = configured_run(execution_configuration("kkrunner"), spec, tracked=manager, preprocess=unexpected)
-        unused.close()
-        assert unused._preprocess is None
     monkeypatch.setattr(file_session_module, "prepare_submission", unexpected if saving else fail)
     monkeypatch.setattr(run, "_send_submission", unexpected)
     if saving:

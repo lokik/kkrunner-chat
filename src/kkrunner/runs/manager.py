@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from contextlib import contextmanager, ExitStack, nullcontext
-from dataclasses import replace
 from threading import Lock
 
 from kkrunner.files.paths import file_references, is_canonical_path
@@ -16,7 +15,7 @@ from kkrunner.runs import files as run_files, observation as run_observation
 from kkrunner.runs.processing import (
     ProcessingPending, complete_processing,
 )
-from kkrunner.runs.records import CorruptRunRecord, RunRecord, _now
+from kkrunner.runs.records import CorruptRunRecord, RunRecord, _changed_record
 from kkrunner.runs.stores import file_ownership, resolve_record, store_for
 
 # Internal, process-wide reservations are not application run history.
@@ -162,8 +161,7 @@ class RunManager:
                     raise ValueError("A tracked run must belong to an existing project")
                 project_id = self.project_repository.project(project_id).id
             return self.store.save(
-                replace(record, file_state=RunFileState.PREPROCESSING, updated_at=_now(),
-                        project_id=project_id),
+                _changed_record(record, file_state=RunFileState.PREPROCESSING, project_id=project_id),
                 check=lambda: check(record),
             )
 

@@ -55,7 +55,8 @@ def test_run_releases_acquired_output_handles_once_even_on_failure(tmp_path, bac
         mapping=FileMapping(tmp_path, "/remote") if remote else None)
     manager = RunManager(RunStore(tmp_path / "history")) if mode == "close_error" else RunManager(MemoryRunStore()) if submit_only else False
     run = configured_run(execution_configuration(backend, target=SshTarget("cluster") if remote else None), spec,
-                         tracked=manager, detached=True if submit_only else None)
+                         tracked=manager, detached=True if submit_only else None,
+                         preprocess=(lambda: pytest.fail("Unused Run entered preprocessing")) if mode == "unused" else None)
     assert stdout.close_calls == separate.close_calls == 0
 
     def submit(*args, **kwargs):
@@ -97,6 +98,7 @@ def test_run_releases_acquired_output_handles_once_even_on_failure(tmp_path, bac
         assert manager.store.get(run.id) == run.record
     run.close()
     run.close()
+    assert run._preprocess is None
     assert stdout.close_calls == int(mode != "unused")
     assert separate.close_calls == int(mode != "unused" and other == "handle")
 
