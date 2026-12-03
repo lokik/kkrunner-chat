@@ -248,7 +248,7 @@ def test_remote_input_tree_policies(tmp_path, policy, required, reverse, missing
             path = remote / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(name)
-        declarations += extra[:2]
+        declarations += tuple(FileSpec(name) for name in extra[:2])
         caches = ("part-*.dat", *extra[2:], FileSpec("cache-tree", kind="directory"),
                   FileSpec("cache-tree/nested", kind="directory"))
 
