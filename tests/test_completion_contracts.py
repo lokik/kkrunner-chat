@@ -30,7 +30,7 @@ from kkrunner.backends import SupervisedBackend
 
 
 @pytest.mark.parametrize("stage", ["done", "discovering", "processed", "download_failed", "abandoned"])
-def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stage):
+def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stage, capsys):
     from kkrunner import ProcessingPending
     from kkrunner.backends.config import BackendConfig
 
@@ -41,6 +41,18 @@ def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stag
     stale = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path,
         processing_required=processing, backend=BackendConfig("retired") if stage == "discovering" else None,
         files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(path),), stdout_index=0))))
+    if stage == "done":
+        from kkrunner_cli import client
+        from kkrunner.backends.contracts import UnsupportedCapability
+        import json
+
+        monkeypatch.setattr(client, "_record", lambda _: stale)
+        cli_args = ["--store", str(manager.store.directory), "cancel", stale.id]
+        with monkeypatch.context() as patch:
+            patch.setattr(LocalTarget, "call", lambda *a, **k: pytest.fail("No native cancellation without identity"))
+            with pytest.raises(UnsupportedCapability, match="No independent cancellation"):
+                client.main(cli_args)
+        assert manager.store.get(stale.id) == stale
     stale = save_snapshot(stale, state=RunState.RUNNING, file_state=RunFileState.WAITING)
     record = (stale.update_native(ExecutionStatus(RunState.RUNNING), backend_id="existing") if stage == "abandoned"
               else stale.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
@@ -66,6 +78,11 @@ def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stag
             assert manager.refresh((stale, stale)) == (record, record)
             manager.retry_postprocessing(record, lambda _: "other observer")
             assert manager.refresh() == ()
+
+    if stage == "done":
+        assert client.main(cli_args)["state"] == "finished"
+        assert json.loads(capsys.readouterr().out)["return_code"] == 0
+        assert manager.store.get(record.id) == record
 
     # Confirmed history must not republish a native receipt, even during replay.
     monkeypatch.setattr(RunRecord, "update_native", unexpected)
