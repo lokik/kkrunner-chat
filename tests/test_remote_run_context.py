@@ -84,6 +84,36 @@ def test_mapping_protects_root_and_preserves_internal_aliases(tmp_path, monkeypa
 
     record = RunRecord.new(directory=root, remote_directory="/remote", target=SshTarget("cluster"),
                            files=FileManifest(mapping=mapping))
+    from kkrunner.client.file_access import plan_result_downloads
+    from kkrunner.runs.files import retrieve_result_files
+    from kkrunner.files import transport
+    from kkrunner import RunState, RunFileState
+
+    protected = outside / "result.dat"
+    protected.write_text("preserved")
+    final = root / "final.dat"
+    final.symlink_to(protected)
+    (outside / "back").symlink_to(root / "value")
+    for remote_path in (None, "/remote/result.dat"):
+        for path in (root / "outside/result.dat", root / "outside/*.dat", root / "outside/back", final):
+            with pytest.raises(ValueError, match="outside mapped root"):
+                plan_result_downloads(mapping, [(FileEntry(path, remote_path), False)])
+    transfers, errors = plan_result_downloads(mapping, [(FileEntry(final, "/remote/result.dat"), False)], overwrite=True)
+    assert not errors and transfers[str(final)][0] == "/remote/result.dat"
+    assert protected.read_text() == "preserved" and set(outside.iterdir()) == {protected, outside / "back"}
+
+    historical = replace(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
+        execution=record.execution.submitted("historical"), files=FileManifest(mapping=mapping,
+            outputs=OutputFiles(declarations=(FileEntry(root / "first", "/remote/first"),
+                                               FileEntry(root / "second", "/outside/second")))))
+    def unexpected(*args, **kwargs):
+        pytest.fail("Invalid mapping must not reach reservation, transfer, or execution")
+    with monkeypatch.context() as patch:
+        patch.setattr(transport, "get_files", unexpected)
+        with pytest.raises(ValueError, match="outside source root"):
+            retrieve_result_files(historical, reserve=unexpected)
+    assert not (root / "first").exists() and not (root / "second").exists()
+
     alias = tmp_path / "submission-root"
     alias.symlink_to(root, target_is_directory=True)
     spec = ExecutionSpec.from_declarations(("ignored",), directory=alias,
@@ -91,8 +121,6 @@ def test_mapping_protects_root_and_preserves_internal_aliases(tmp_path, monkeypa
     run = configured_run(execution_configuration("kkrunner", target=record.execution.target), spec)
     root.rename(tmp_path / "moved")
     root.symlink_to(outside, target_is_directory=True)
-    def unexpected(*args, **kwargs):
-        pytest.fail("Changed mapping must not reach remote execution or staging")
     monkeypatch.setattr(SshTarget, "run", unexpected)
     monkeypatch.setattr(run, "_submit_native", unexpected)
     with pytest.raises(ValueError, match="outside mapped root"):

@@ -46,38 +46,28 @@ def test_result_plan_classifies_missing_declarations(tmp_path, monkeypatch, remo
     else:
         assert result.first_failed_file is None
 
-
-@pytest.mark.parametrize("remote, conflict", [
-    (False, "kind"), (True, "kind"), (True, "source"),
-    (False, "cache-pattern"), (True, "cache-tree"),
-])
-def test_result_discovery_rejects_conflicting_member_identity(tmp_path, remote, conflict):
-    from kkrunner.files import FileMapping
-    from kkrunner.files.availability import discover_result_files
-    from .transfer_helpers import LoopbackFileTransfer
-
-    local, target = tmp_path / "local", tmp_path / "target"
-    root = target if remote else local
-    (root / "tree").mkdir(parents=True)
-    (root / "tree/member.dat").write_text("result")
-    mapping = FileMapping(local, target) if remote else None
-
-    def entry(name, **kwargs):
-        return FileEntry(local / name, target / name if remote else None, **kwargs)
-
-    literal = entry("tree/member.dat", kind="directory" if conflict == "kind" else "file")
-    declaration = entry("tree/*.dat" if conflict in ("source", "cache-pattern") else "tree",
-                        kind="pattern" if conflict in ("source", "cache-pattern") else "tree")
-    if conflict == "source":
+        # Use the same observed filesystem and mapping for invalid selections.
         from dataclasses import replace
-        literal = replace(literal, remote_path=str(target / "other"), optional=True)
-    cache = conflict.startswith("cache-")
-    outputs = OutputFiles(declarations=(literal,) if cache else (literal, declaration),
-                          caches=(declaration,) if cache else ())
-    files = FileManifest(outputs=outputs, mapping=mapping)
-    with pytest.raises(ValueError, match="Conflicting result roles" if cache else "Conflicting concrete member identity"):
-        discover_result_files(files, remote_target=LoopbackFileTransfer() if remote else None)
-    assert files.outputs is outputs and not outputs.members
+
+        (root / "tree").mkdir()
+        (root / "tree/member.dat").write_text("result")
+        def entry(name, **kwargs):
+            return FileEntry(local / name, target / name if remote else None, **kwargs)
+
+        literal = entry("tree/member.dat")
+        pattern = entry("tree/*.dat", kind="pattern")
+        tree = entry("tree", kind="tree")
+        conflicts = [(replace(literal, kind="directory"), tree, False),
+                     (literal, tree if remote else pattern, True)]
+        if remote:
+            conflicts.append((replace(literal, remote_path=str(target / "other"), optional=True), pattern, False))
+        for member, declaration, cache in conflicts:
+            outputs = OutputFiles(declarations=(member,) if cache else (member, declaration),
+                                  caches=(declaration,) if cache else ())
+            invalid = FileManifest(outputs=outputs, mapping=mapping)
+            with pytest.raises(ValueError, match="Conflicting result roles" if cache else "Conflicting concrete member identity"):
+                availability.discover_result_files(invalid, remote_target=transport)
+            assert invalid.outputs is outputs and not outputs.members
 
 
 @pytest.mark.parametrize("kind", ["empty", "uncollected", "remote_only", "output", "cache", "failed"])
