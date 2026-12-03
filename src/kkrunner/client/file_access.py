@@ -5,83 +5,90 @@ import posixpath
 from pathlib import Path
 from subprocess import SubprocessError
 
-from kkrunner.files.paths import directory_entry_path, relative_local_path
+from kkrunner.files.paths import directory_entry_path, discovered_paths, relative_local_path
 from kkrunner.targets.contracts import Operation
 from kkrunner.files.versions import FileVersion
-from kkrunner.files.queries import remote_file_cleanup
+from kkrunner.files.queries import remote_file_cleanup, ensure_directories
 from kkrunner.files.snapshots import snapshot_request
 from kkrunner.files import transport
 
 
-def plan_result_downloads(mapping, requests, version_at=None, *, overwrite=False):
-    """Group (FileEntry, verify locally) requests by destination."""
-    if mapping is None:
-        raise ValueError("Remote file access requires a committed file mapping")
-    local_root, remote_root = Path(mapping.local_root), mapping.remote_root
-    transfers, errors = {}, {}
-    for member, verify in requests:
-        path = member.local_path
-        try:
-            destination = directory_entry_path(os.path.abspath(path))
-            entry = Path(destination)
-            if not entry.is_relative_to(local_root):
-                raise ValueError(f"Local path {destination} is outside mapped root {local_root}")
-            remote = None if verify else member.remote_path
-            if not verify:
-                if remote is None:
-                    remote = mapping.map_local(entry, resolve=entry.is_symlink())
-                elif not overwrite and entry.is_symlink():
-                    relative_local_path(entry, local_root)
-            if remote is not None and (remote == remote_root or posixpath.commonpath((remote_root, remote)) != remote_root):
-                raise ValueError(f"File {remote} is outside source root {remote_root}")
-        except (OSError, SubprocessError) as exc:
-            errors[path] = exc
-            continue
-        previous, digest, aliases = transfers.get(destination, (remote, None, []))
-        if previous != remote:
+def mapped_local_destination(mapping, path, kind):
+    """Use the physical parent of a file, without following its final entry."""
+    destination = directory_entry_path(path) if kind == "file" else path
+    if not Path(destination).is_relative_to(mapping.local_root):
+        raise ValueError(f"Local path {destination} is outside mapped root {mapping.local_root}")
+    return destination
+
+
+def validate_remote_member(mapping, entry):
+    path = entry.remote_path
+    if path is not None and (entry.kind == "file" and path == mapping.remote_root
+                             or posixpath.commonpath((mapping.remote_root, path)) != mapping.remote_root):
+        raise ValueError(f"File {path} is outside source root {mapping.remote_root}")
+
+
+def group_destination(groups, members, key, destination, *, upload=False):
+    """Group one concrete member with aliases of the same physical destination."""
+    entry = members[key]
+    aliases = groups.setdefault(destination, [])
+    if aliases:
+        first = members[aliases[0]]
+        if first.cache_only != entry.cache_only:
+            raise ValueError(f"Conflicting result roles: {destination}")
+        if (first.kind != entry.kind or first.remote_path != entry.remote_path
+                or upload and first.local_path != entry.local_path):
             raise ValueError(f"Different result sources map to {destination}")
-        for key in (path,) if aliases or path == destination else (path, destination):
-            version = version_at(key) if version_at is not None else None
-            if version is None or version.digest is None:
-                continue
-            if digest is not None and digest != version.digest:
-                raise ValueError(f"Conflicting result versions map to {destination}")
-            digest = version.digest
-        aliases.append(member)
-        transfers[destination] = remote, digest, aliases
-    return transfers, errors
+    aliases.append(key)
+    return aliases
 
 
-def download_result_files(target, mapping, transfers, *, overwrite, mark, digest=True, best_effort=False):
-    """Download exact remote members and publish results to their aliases."""
-    if not transfers:
+def transfer_selected_files(target, mapping, transfers, members, *, overwrite, mark,
+                            upload=False, sync=False, selected=None):
+    """Execute exact selected transfers in either direction and publish their receipts."""
+    selected = tuple(transfers if selected is None else selected)
+    directories = [path for path in selected if members[transfers[path][0]].kind == "directory"]
+    if directories:
+        options = dict(root=mapping.remote_root if upload else mapping.local_root, best_effort=not upload)
+        results = (target.call(Operation.standalone(ensure_directories), directories, **options)
+                   if upload else ensure_directories(directories, **options))
+        for path, present in results.items():
+            if upload and isinstance(present, str):
+                raise OSError(present)
+            mark(transfers[path], "failed" if isinstance(present, str) else "available",
+                 present if isinstance(present, str) else None)
+    selected = [path for path in selected if members[transfers[path][0]].kind == "file"]
+    if not selected:
+        return
+    pairs = ((os.path.realpath(member.local_path) if upload else member.remote_path,
+              path, member.version if member.version is not None else False)
+             for path in selected for member in (members[transfers[path][0]],))
+    if upload:
+        received = transport.put_files(target, pairs, source_directory=mapping.local_root,
+                                       destination_directory=mapping.remote_root, overwrite=overwrite)
+        for destination, version in received.items():
+            mark(transfers[destination], "available", version=version)
         return
     received = {}
     batch_error = None
     try:
-        transport.get_files(
-            target, ((remote, path, expected if expected is not None else digest)
-                     for path, (remote, expected, _) in transfers.items()),
-            source_directory=mapping.remote_root, destination_directory=mapping.local_root,
-            results=received, overwrite=overwrite, best_effort=best_effort,
-        )
+        transport.get_files(target, pairs, source_directory=mapping.remote_root, destination_directory=mapping.local_root,
+                            results=received, overwrite=overwrite, best_effort=True, sync=sync)
     except (OSError, SubprocessError, RuntimeError) as exc:
-        if not best_effort:
-            raise
         batch_error = str(exc)
     finally:
-        for destination in received if batch_error is None else transfers:
-            result = received.get(destination, batch_error)
+        for destination in selected:
+            result = received.get(destination, batch_error or "File transfer returned no receipt")
             version = result if isinstance(result, FileVersion) else None
             state, message = ("available", None) if version is not None else ("failed", result)
-            mark(transfers[destination][2], state, message, version=version)
+            mark(transfers[destination], state, message, version=version)
 
 
 def snapshot_file(run, file, *, destination=None):
     """Read or copy a declared file using the recorded filesystem target."""
     execution, files = run.execution, run.files
     if execution is None or (execution.backend_id is None and files.outputs.captured_at is None):
-        raise RuntimeError("Run has not been submitted and has no captured artifacts")
+        raise RuntimeError("Run has not been submitted and has no captured files")
     target = execution.target
     local = target.is_local or files.shared_filesystem
     if not local and not target.available:
@@ -91,9 +98,11 @@ def snapshot_file(run, file, *, destination=None):
     source_root = None
     if mapping is not None:
         mapping.check_local_root()
-        if local or (entry.local_path == path and entry.remote_path is not None):
-            relative = relative_local_path(path, mapping.local_root)
-            path = Path(mapping.local_root) / relative if local else entry.remote_path
+        if local:
+            path = Path(mapping.local_root) / relative_local_path(path, mapping.local_root)
+        elif entry.remote_path is not None and (entry.local_path == path or entry.kind == "tree"):
+            relative_local_path(path, mapping.local_root)
+            path = discovered_paths(entry, path, map_other=mapping.map_local)[1] if entry.kind == "tree" else entry.remote_path
         else:
             path = mapping.map_local(path)
         source_root = None if local else mapping.remote_root

@@ -38,8 +38,8 @@ def fsync_directory(directory):
         os.close(descriptor)
 
 
-def sync_directories(directories, *, root=None):
-    """Flush selected directories and their bounded ancestors once."""
+def directory_sync_errors(directories, *, root=None):
+    """Flush selected directories and bounded ancestors once, yielding failures."""
     root = Path(root).absolute() if root is not None else None
     parents = set()
     for directory in directories:
@@ -48,7 +48,16 @@ def sync_directories(directories, *, root=None):
         if root is not None and path.is_relative_to(root):
             parents.update(parent for parent in path.parents if parent.is_relative_to(root))
     for parent in sorted(parents, key=lambda path: (-len(path.parts), os.fspath(path))):
-        fsync_directory(os.fspath(parent))
+        try:
+            fsync_directory(os.fspath(parent))
+        except OSError as exc:
+            yield parent, exc
+
+
+def sync_directories(directories, *, root=None):
+    """Strict durability barrier."""
+    for _, error in directory_sync_errors(directories, root=root):
+        raise error
 
 
 def durable_mkdir(path):

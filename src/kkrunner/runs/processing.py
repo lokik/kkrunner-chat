@@ -39,19 +39,19 @@ def read_captured_files(files, read, *, primary_only=False):
     from kkrunner.files.versions import FileState, current_input_file
 
     outputs = files.outputs
-    if outputs.captured_at is None:
-        raise CapturedResultUnavailable("Captured output is unavailable: no authoritative file snapshot")
     if primary_only:
         stdout = outputs.stdout
-        if stdout is None or stdout.local_path is None or stdout.version is None:
+        if stdout is None or stdout.local_path is None or stdout.version is None or stdout.availability_state != "available":
             raise CapturedResultUnavailable("output result file is unavailable")
+    elif not outputs.settled:
+        raise CapturedResultUnavailable("Captured output is unavailable: no authoritative file snapshot")
 
     def verify(*, after_read=False):
         try:
             if primary_only:
                 state = stdout.version.state(stdout.local_path)
             else:
-                if (failed := outputs.first_failed_file):
+                if (failed := outputs.first_failure(role="output")):
                     raise OSError(failed.availability_message or "Output files unavailable")
                 state = outputs.state
             if state is not FileState.CURRENT:
@@ -82,7 +82,8 @@ def read_captured_result(record, process_result, *, primary_only=False):
     """Apply the execution contract, then read the same captured file model."""
     from kkrunner.runs.base import ExecutionOutcome
 
-    if not record.state.is_terminal or record.failure_phase == FailurePhase.LAUNCH:
+    if (not record.state.is_terminal or record.failure_phase == FailurePhase.LAUNCH
+            or record.files.outputs.captured_at is None and not record.file_state.is_terminal):
         raise CapturedResultUnavailable("Captured output is unavailable: no authoritative file snapshot")
 
     return read_captured_files(
@@ -116,7 +117,7 @@ def finish_files(record, *, commit=None, close_error=None, collect=True, retriev
     Return (confirmed record, error). Interrupted or unconfirmed writes raise,
     retaining their recoverable checkpoint.
     """
-    from kkrunner.client.file_session import validate_collection, discover_results, collect_results
+    from kkrunner.client.file_session import collect_results
     commit = commit or (lambda operation, **fields: operation(record, **fields))
 
     if not record.state.is_terminal:
@@ -128,42 +129,33 @@ def finish_files(record, *, commit=None, close_error=None, collect=True, retriev
             record = commit(RunRecord.update_files, file_state=RunFileState.DONE)
         return record, close_error if record.is_active else None
 
-    error, observed = close_error, None
+    error = close_error
     files, target = record.files, record.execution.target
     producer_error, skip = record.collection_preflight(error)
     if (error is None and producer_error is None and not skip
-            and files.outputs.captured_at is None and not files.outputs.first_failed_file):
+            and not files.outputs.settled):
         if not collect or not target.available or (
             not retrieve_ended and requires_file_transfer(target, shared_filesystem=files.shared_filesystem)
         ):
             return record, None
-        discovering = files.outputs.declarations is not None
-        try:
-            validate_collection(target, files)
-            if discovering:
-                stream_decision = (("skipped", None)
-                                   if record.state == RunState.FAILED and record.failure_phase != FailurePhase.EXECUTION
-                                   else None)
-                files, error, observed = discover_results(
-                    target, files, require_outputs=record.state == RunState.FINISHED and record.return_code == 0,
-                    local_stream_decision=stream_decision,
-                )
-        except Exception as exc:
-            files, error = None, exc
-        if discovering and error is None:
+        def checkpoint(files):
+            nonlocal record
             record = commit(RunRecord.update_files, files=files)
-            files = record.files
+            return record.files
 
+        stream_decision = (("skipped", None)
+                           if record.state == RunState.FAILED and record.failure_phase != FailurePhase.EXECUTION
+                           else None)
+        files, error = collect_results(
+            target, files, require_outputs=record.state == RunState.FINISHED and record.return_code == 0,
+            local_stream_decision=stream_decision, sync=record.durable,
+            digest_regular_files=record.requires_file_digests, checkpoint=checkpoint,
+        )
         _, skip = record.collection_preflight(error)
-        if error is None and not skip:
-            files, error = collect_results(
-                target, files, sync=record.durable,
-                digest_regular_files=record.requires_file_digests, observed=observed if record.requires_file_digests else None,
-            )
-            if error is not None and not isinstance(error, Exception):
-                if files is not record.files:
-                    commit(RunRecord.update_files, files=files)
-                raise error
+        if error is not None and not isinstance(error, Exception):
+            if files is not record.files:
+                commit(RunRecord.update_files, files=files)
+            raise error
     record = commit(RunRecord.settle_collection, files=files, collection_error=error, skip=skip)
     if record.file_state == RunFileState.FAILED and (
             error is None or record.file_failure_phase == FailurePhase.OUTPUT):

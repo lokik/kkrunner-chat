@@ -8,7 +8,7 @@ from kkrunner.files import FileMapping
 from kkrunner.targets import LocalTarget
 from kkrunner.files.manifest import FileEntry, FileManifest
 from tests._helpers import project_request
-from kkrunner.files.availability import materialize_inputs
+from kkrunner.client.file_session import collect_files
 """A target request is complete, serializable and never mutates ExecutionSpec."""
 
 from tests._helpers import ordinary_outputs
@@ -301,13 +301,14 @@ def test_input_materialization_keeps_members_and_shared_roles(tmp_path, monkeypa
         return original(path, *args, **kwargs)
 
     if overlap:
-        def materialize(*args, **kwargs):
+        def collect(*args, **kwargs):
             with monkeypatch.context() as patch:
                 patch.setattr(os, "lstat", observe)
-                plan, input_targets, observed = materialize_inputs(*args, **kwargs)
-            assert tuple(plan) == input_targets and sorted(calls) == sorted(plan) == sorted(observed) == sorted(map(str, (first, second)))
-            return plan, input_targets, observed
-        monkeypatch.setattr(file_session_module, "materialize_inputs", materialize)
+                captured, transfers = collect_files(*args, **kwargs)
+            assert not transfers
+            assert sorted(calls) == sorted(entry.local_path for entry in captured.inputs) == sorted(map(str, (first, second)))
+            return captured, transfers
+        monkeypatch.setattr(file_session_module, "collect_files", collect)
     request, files = file_session_module.prepare_submission(session.record, spec=spec, sync=False)
     assert files.input_declarations is None
     assert request["stdin"] == files.input_path == files.stdin_path == (str(first) if named else None)
@@ -326,7 +327,7 @@ def test_input_materialization_keeps_members_and_shared_roles(tmp_path, monkeypa
 
 
 def test_literal_and_pattern_cleanup_and_discovery_keep_distinct_roles(tmp_path, monkeypatch):
-    from kkrunner.files.availability import prepare_target_outputs, discover_result_files
+    from kkrunner.files.availability import prepare_target_outputs
 
     roles = ("literal", "both", "stdout", "input")
     paths = {role: tmp_path / f"{role}[1].log" for role in roles}
@@ -431,7 +432,7 @@ def test_literal_and_pattern_cleanup_and_discovery_keep_distinct_roles(tmp_path,
         if present:
             members["stdout"].write_text("output")
             ordinary.add(members["stdout"])
-        found, _ = discover_result_files(spec.files)
+        found, _ = collect_files(LocalTarget(), spec.files, sync=False)
         outputs = found.outputs
         assert outputs.stdout.availability_state == "available"
         assert {Path(entry.local_path) for entry in ordinary_outputs(outputs)} == ordinary
@@ -439,7 +440,7 @@ def test_literal_and_pattern_cleanup_and_discovery_keep_distinct_roles(tmp_path,
         if present:
             assert not outputs.failed_declarations
         else:
-            failed, = outputs.failed_declarations
+            (_, failed), = outputs.failed_declarations
             assert failed.local_path == str(paths["stdout"]) and failed.kind == "pattern"
             assert failed.availability_state == "failed"
             assert outputs.first_failed_file is failed

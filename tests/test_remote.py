@@ -210,8 +210,8 @@ def test_remote_input_tree_policies(tmp_path, policy, all_digests, transfer_log,
     (local / "literal").write_text("new")
     (remote / "literal").write_text("old")
     (local / "new-literal").write_text("new")
-    observations = Mock(wraps=file_session_module._local_stat)
-    monkeypatch.setattr(file_session_module, "_local_stat", observations)
+    observations = Mock(wraps=queries.file_observation)
+    monkeypatch.setattr(queries, "file_observation", observations)
     declarations = (FileSpec("tree", kind="directory"), "tree/data", "literal",
                     FileSpec("new-literal", optional=policy == FileSyncPolicy.NEVER),
                     FileSpec("tree/obsolete", optional=policy != FileSyncPolicy.MISSING, write=True))
@@ -290,6 +290,7 @@ def test_remote_input_tree_policies(tmp_path, policy, all_digests, transfer_log,
             run.close()
         alias.unlink()
         hashes.reset_mock()
+        observations.reset_mock()
     if all_digests:
         _, session = mapped_file_session(_executor(target), spec)
         from dataclasses import replace
@@ -317,7 +318,7 @@ def test_remote_input_tree_policies(tmp_path, policy, all_digests, transfer_log,
             assert files.outputs.caches[0].local_path == str(local / "cache.dat")
             assert not any("missing-" in entry.local_path for entry in files.inputs)
             assert not list(local.glob("missing-*")) and not transfer_log.uploads and not transfer_log.downloads
-        assert all(entry.version is None for entry in files.inputs if entry.local_path != str(local / "tree/common"))
+        assert all(entry.version is None or entry.version.digest is None for entry in files.inputs if entry.local_path != str(local / "tree/common"))
         assert not (local / "remote-only.dat").exists()
         assert (remote / "remote-only.dat").read_text() == "existing"
         expected_hashes = {FileSyncPolicy.ALWAYS: [], FileSyncPolicy.CHANGED: ["literal", "data", "common"],
@@ -347,13 +348,18 @@ def test_remote_input_tree_policies(tmp_path, policy, all_digests, transfer_log,
         assert str(remote / extra[2]) not in members
         assert len(calls) == 1
         assert sorted(str(c.args[0]) for c in hashes.call_args_list) == sorted(str(remote / name) for name in regular_inputs)
-        assert dict(files.outputs.cache_baselines) == {
-            str(remote / name): file_fingerprint(remote / name) for name in cache_names}
+        observed = {entry.remote_path: entry for entry in files.input_members}
+        for name in cache_names:
+            entry = observed[str(remote / name)]
+            if (remote / name).is_dir():
+                assert entry.kind == "directory"
+            else:
+                assert entry.version.fingerprint == file_fingerprint(remote / name)
         for name in regular_inputs:
             assert input_version(files, local / name).digest == file_digest(remote / name)
     if policy == FileSyncPolicy.MISSING:
-        assert sorted(Path(c.args[0]) for c in observations.call_args_list) == sorted(
-            local / name for name in ("tree/new", "new-literal", "absent.dat"))
+        assert all(members[str(remote / name)].version is not None
+                   for name in ("tree/new", "new-literal"))
 
 
 @pytest.mark.parametrize("input_policy, output_policy, invalid_tree", [
@@ -362,11 +368,13 @@ def test_remote_input_tree_policies(tmp_path, policy, all_digests, transfer_log,
     ("never", "always", False), ("never", "missing", True),
 ])
 def test_remote_cache_transfers_only_changed_members_and_needed_directories(
-    tmp_path, transfer_log, input_policy, output_policy, invalid_tree,
+    tmp_path, transfer_log, input_policy, output_policy, invalid_tree, monkeypatch,
 ):
     import os
-    from ._helpers import discover_fixture, collect_fixture
+    from ._helpers import collect_fixture
     from kkrunner.client.file_access import deletion_candidates
+    from kkrunner.files import transport
+    from unittest.mock import Mock
 
     local, remote = paired_directories(tmp_path)
     names = ("unchanged-cache.dat", "mtime-cache.dat", "replaced-cache.dat")
@@ -405,11 +413,21 @@ def test_remote_cache_transfers_only_changed_members_and_needed_directories(
         **_launch(local, remote, input_files=input_policy, output_files=output_policy))
     _, session = mapped_file_session(_executor(), spec)
     _, session.files = file_session_module.prepare_submission(session.record, spec=spec, sync=False)
-    staged = session.files.outputs
+    staged = session.files
+    from kkrunner.files.fingerprints import file_fingerprint
+    from kkrunner.files.manifest import FileManifest
+    from dataclasses import asdict
+    import json
+    session.files = FileManifest.from_dict(json.loads(json.dumps(asdict(staged))))
+    before = {entry.remote_path: entry for entry in session.files.input_members}
+    assert all(before[str(remote / name)].version.fingerprint == file_fingerprint(remote / name)
+               for name in names)
+    assert all(before[str(remote / name)].cache_only for name in names)
+    assert str(remote / trees[2]) not in before
     if output_tree:
         (remote / "results/empty").mkdir(parents=True)
         (remote / "results/.hidden").write_text("same")
-        (remote / "results/changed").write_text("new")
+        (remote / "results/changed").write_text("new content")
     gone.unlink()
     if input_policy == "never":
         changed_kind.unlink()
@@ -432,62 +450,81 @@ def test_remote_cache_transfers_only_changed_members_and_needed_directories(
         (broken / "data").unlink()
         broken.rmdir()
         broken.write_text("not a directory")
-        with pytest.raises(ValueError, match="not a directory"):
+        with pytest.raises(OSError, match="not a directory"):
             discover_and_collect(session, status, sync=False)
-        assert not transfer_log.downloads
         assert (local / trees[0] / "data").read_text() == (local / "extra.cache").read_text() == "local"
         assert (local / names[2]).read_text() == "old"
+        assert (local / trees[1] / "data").read_text() == "changed cache"
+        assert (local / trees[2] / "data").read_text() == "new cache"
         return
-    frozen = discover_fixture(session, status).outputs
-    assert frozen.cache_baselines is staged.cache_baselines
-    by_path = {entry.remote_path: entry for entry in frozen.caches}
-    assert str(gone) not in by_path
-    assert str(gone) not in deletion_candidates(session.files, remote=True)
-    assert by_path[str(changed_kind)].kind == ("directory" if input_policy == "never" else "file")
-    assert str(changed_kind) in dict(staged.cache_baselines) or output_policy == "never"
-    assert all(by_path[entry.remote_path] == entry for entry in staged.caches if entry.kind == "file")
-    if output_tree:
-        assert {entry.local_path for entry in frozen.members} == {
-            str(local / "results" / name) for name in ("", "empty", ".hidden", "changed")}
-        assert len(frozen.members) == 4
-        (remote / "results/changed-later").write_text("not selected")
     from dataclasses import replace
-    from kkrunner.files import FileEntry
+    from kkrunner.files import FileEntry, FileVersion
     def additional(role):
         entries = []
-        for name, state, content in (("done", "available", "published"), ("skipped", "skipped", None),
-                                     ("absent", "failed", None), ("present", "pending", "same")):
+        for name, state, content in (("present", "pending", "same"), ("dir", "pending", None),
+                                     ("done", "available", "published"), ("skipped", "skipped", None),
+                                     ("absent", "pending", None)):
             path = local / f"{role}-{name}"
             source = remote / path.name
-            if content is not None:
-                path.write_text(content)
-            source.write_text("same" if name == "present" else "data")
-            entries.append(FileEntry(path, source, availability_state=state,
-                availability_message="earlier transfer failed" if state == "failed" else None))
+            if name == "dir":
+                source.mkdir()
+                if role == "output":
+                    path.mkdir()
+            else:
+                source.write_text("same" if name == "present" else "data")
+                if content is not None:
+                    path.write_text(content)
+            entries.append(FileEntry(path, source, kind="directory" if name == "dir" else "file",
+                availability_state=state, version=FileVersion.capture(path) if name == "done" and role == "output" else None))
         return tuple(entries)
 
-    # Reuse the already frozen output/cache namespace to exercise retry and
-    # published members. Late entries remain outside that namespace.
+    # Additional members belong to the declaration phase, never to an
+    # already frozen delivery. This replaces the separate policy matrix.
     extra_outputs, extra_caches = additional("output"), additional("cache")
-    session.files = session.files.with_outputs(replace(frozen, members=(*frozen.members, *extra_outputs),
-        caches=(*frozen.caches, *extra_caches)).publish_results(retry_failed=True))
-    result = collect_fixture(session, sync=False)
-    for role, selected in (("output", result.outputs.members[-4:]), ("cache", result.outputs.caches[-4:])):
+    outputs = session.files.outputs
+    session.files = session.files.with_outputs(replace(outputs, declarations=(*outputs.declarations, *extra_outputs),
+                                                       caches=(*outputs.caches, *extra_caches)))
+    query = Mock(wraps=transport.query_target_files)
+    monkeypatch.setattr(transport, "query_target_files", query)
+
+    def checkpoint(frozen_files):
+        frozen = frozen_files.outputs
+        assert frozen_files.input_members == staged.input_members
+        assert frozen.captured_at is not None
+        by_path = {entry.remote_path: entry for entry in frozen.caches}
+        assert str(gone) not in by_path
+        assert str(gone) not in deletion_candidates(frozen_files, remote=True)
+        assert by_path[str(changed_kind)].kind == ("directory" if input_policy == "never" else "file")
+        assert before[str(changed_kind)].kind == "file"
+        assert all(by_path[entry.remote_path].kind == entry.kind
+                   for entry in staged.outputs.caches if entry.kind == "file")
+        if output_tree:
+            assert {entry.local_path for entry in frozen.members if Path(entry.local_path).is_relative_to(local / "results")} == {
+                str(local / "results" / name) for name in ("", "empty", ".hidden", "changed")}
+            (remote / "results/changed-later").write_text("not selected")
+        return frozen_files
+
+    result = collect_fixture(session, sync=False, checkpoint=checkpoint)
+    query.assert_not_called()
+    for role, selected, extra in (("output", result.outputs.members, extra_outputs), ("cache", result.outputs.caches, extra_caches)):
+        by_path = {entry.local_path: entry for entry in selected}
         present = "skipped" if role == "cache" and output_policy == "missing" else "available"
-        assert [entry.availability_state for entry in selected] == [
-            "available", "skipped", "skipped" if output_policy == "never" else "available", present]
+        absent = "skipped" if output_policy == "never" else "available"
+        assert [by_path[entry.local_path].availability_state for entry in extra] == [
+            present, "available" if role == "output" else absent, "available", "skipped", absent]
         assert (local / f"{role}-done").read_text() == "published"
         assert not (local / f"{role}-skipped").exists()
         assert (local / f"{role}-absent").exists() == (output_policy != "never")
+        assert (local / f"{role}-dir").is_dir() == (role == "output" or output_policy != "never")
     if output_tree:
         tree_versions = {Path(path) for path in result.outputs.versions_by_path() if Path(path).is_relative_to(local / "results")}
         changed = output_policy in ("always", "changed")
         assert tree_versions == {local / "results/.hidden"} | ({local / "results/changed"} if changed else set())
         assert (local / "results/empty").is_dir() == (output_policy != "never")
-        assert (local / "results/changed").read_text() == ("new" if changed else "old")
+        assert (local / "results/changed").read_text() == ("new content" if changed else "old")
         assert (local / "results/extra").read_text() == "preserve"
         assert not (local / "results/changed-later").exists()
-        expected = ([".hidden", "changed"] if output_policy == "always" else ["changed"] if changed else [])
+        expected = [".hidden", "changed"] if output_policy == "always" else ["changed"] if changed else []
         assert {pair for pair in transfer_log.downloads if pair[1].is_relative_to(local / "results")} == {
             (remote / "results" / name, local / "results" / name) for name in expected}
     download_changed = output_policy in ("changed", "always")
@@ -500,6 +537,44 @@ def test_remote_cache_transfers_only_changed_members_and_needed_directories(
         assert (local / name).exists() == (output_policy != "never")
         if output_policy != "never":
             assert (local / name / "data").read_bytes() == (remote / name / "data").read_bytes()
+
+
+@pytest.mark.parametrize("kind", ("file", "symlink", "dangling"))
+def test_directory_transfer_rejects_non_directory_local_path(tmp_path, kind):
+    from kkrunner.files.manifest import FileEntry, FileManifest
+    from kkrunner.client.file_session import collect_files
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    remote.mkdir()
+    (remote / "data").write_text("remote")
+    if kind == "file":
+        local.write_text("local")
+    else:
+        destination = tmp_path / "other"
+        if kind == "symlink":
+            destination.mkdir()
+            (destination / "data").write_text("local")
+        local.symlink_to(destination, target_is_directory=True)
+
+    mapping = FileMapping(tmp_path, tmp_path)
+    entry = FileEntry(local, remote, kind="tree")
+    target = LoopbackFileTransfer()
+    for role in ("input", "output"):
+        files = FileManifest(input_declarations=(entry,) if role == "input" else (),
+                             outputs=OutputFiles(declarations=(entry,) if role == "output" else ()),
+                             mapping=mapping, input_sync=FileSyncPolicy.ALWAYS, output_sync=FileSyncPolicy.ALWAYS)
+        with pytest.raises(OSError if role == "output" and kind == "file" else ValueError, match="directory"):
+            if role == "input":
+                collect_files(target, files, phase="input", sync=False)
+            else:
+                discover_and_collect(file_fixture(target, files), ExecutionStatus(RunState.FINISHED, return_code=0))
+        assert (remote / "data").read_text() == "remote"
+        if kind == "file":
+            assert local.read_text() == "local"
+        else:
+            assert local.is_symlink()
+            if kind == "symlink":
+                assert (destination / "data").read_text() == "local"
 
 
 @pytest.mark.parametrize("inside", [False, True])
@@ -522,34 +597,6 @@ def test_mapped_result_download_respects_source_root(tmp_path, inside, tree):
         mapped.symlink_to(source)
         destination = local / mapped.name
     source.write_bytes(b"payload")
-    if inside and tree:
-        from kkrunner.files.availability import materialize_inputs
-        entry = FileEntry(destination, mapped, kind="tree")
-        mapping = FileMapping(local, remote)
-        inputs = FileManifest(input_declarations=(entry,), mapping=mapping, input_sync=FileSyncPolicy.ALWAYS)
-        results = FileManifest(outputs=OutputFiles(declarations=(entry,)), mapping=mapping, output_sync=FileSyncPolicy.ALWAYS)
-        other = local / "other"
-        for kind in ("file", "dangling", "symlink"):
-            if kind == "file":
-                destination.write_text("local")
-            else:
-                if kind == "symlink":
-                    other.mkdir()
-                    (other / "data").write_text("local")
-                destination.symlink_to(other, target_is_directory=True)
-            with pytest.raises(ValueError, match="directory"):
-                materialize_inputs(inputs, remote_target=LoopbackFileTransfer(), separate=True)
-            with pytest.raises(ValueError, match="directory"):
-                discover_and_collect(file_fixture(LoopbackFileTransfer(), results),
-                    ExecutionStatus(RunState.FINISHED, return_code=0))
-            assert source.read_bytes() == b"payload"
-            if kind == "file":
-                assert destination.read_text() == "local"
-            else:
-                assert destination.is_symlink()
-                if kind == "symlink":
-                    assert (other / "data").read_text() == "local"
-            destination.unlink()
     files = FileManifest(
         outputs=OutputFiles(declarations=(FileEntry(destination, mapped, kind="tree" if tree else "file"),)),
         mapping=FileMapping(local, remote), output_sync=FileSyncPolicy.ALWAYS)
@@ -567,12 +614,9 @@ def test_mapped_result_download_respects_source_root(tmp_path, inside, tree):
     else:
         assert isinstance(error, ValueError)
         assert not destination.exists()
-        if tree:
-            assert not ordinary_outputs(outputs)
-            failed, = outputs.failed_declarations
-        else:
-            failed, = ordinary_outputs(outputs)
-        assert failed.local_path == str(destination) and failed.availability_state == "failed"
+        assert not outputs.pending_downloads and not outputs.versions_by_path()
+        failed = outputs.first_failure(role="output")
+        assert failed is not None and failed.local_path == str(destination)
     assert source.read_bytes() == b"payload"
 
 
@@ -644,9 +688,8 @@ def test_output_globs_exclude_protected_and_uncollected_members(tmp_path, transf
     else:
         from dataclasses import replace
         from kkrunner.files import FileEntry, FileManifest, versions
-        from kkrunner.files.availability import (
-            discover_result_files, snapshot_result_files, capture_local_manifest, materialize_local_manifest,
-        )
+        from kkrunner.files.availability import capture_local_manifest, materialize_local_manifest
+        from kkrunner.targets import LocalTarget
         from kkrunner.files.versions import FileVersion, FileVersionCaptureError
         from tests._helpers import named_outputs
 
@@ -700,18 +743,22 @@ def test_output_globs_exclude_protected_and_uncollected_members(tmp_path, transf
         def no_stat(path):
             pytest.fail(f"Repeated stat: {path}")
 
-        discovered, evidence = discover_result_files(files)
-        assert_selection(discovered)
         materialized = materialize_local_manifest(files)
         assert materialized.input.version is materialized.outputs.stdout.version is None
         observed = FileVersion.capture(stream, digest=False)
         with monkeypatch.context() as patch:
             patch.setattr(versions, "file_fingerprint", no_stat)
             fresh = capture_local_manifest(files, versions={str(stream): observed})
-        (local / "result-later.dat").write_text("appeared after discovery")
+        discover = file_session_module.discover_members
+        def add_late_member(*args, **kwargs):
+            result = discover(*args, **kwargs)
+            (local / "result-later.dat").write_text("appeared after discovery")
+            return result
         with monkeypatch.context() as patch:
             patch.setattr(versions, "file_fingerprint", no_stat)
-            observed_capture = snapshot_result_files(discovered, sync=False, observed=evidence)
+            patch.setattr(file_session_module, "discover_members", add_late_member)
+            observed_capture, error = file_session_module.collect_results(LocalTarget(), files, sync=False)
+        assert error is None
         assert_capture(observed_capture)
         frozen = capture_local_manifest(materialized, versions={str(stream): observed})
         for captured in (fresh, frozen):
