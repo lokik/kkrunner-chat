@@ -228,8 +228,10 @@ def test_backend_rejects_invalid_request_before_cleanup(tmp_path, backend, inval
         request["mpi_argv"] = request["argv"]
         diagnostic = "mpi_uses_stdin must be bool"
     if backend == "direct":
-        reply = asyncio.run(capture_stream(DirectBackend.stream, request,
-                                           control=asyncio.StreamReader()))
+        async def observe():
+            return await capture_stream(DirectBackend.stream, request, control=asyncio.StreamReader())
+
+        reply = asyncio.run(observe())
         assert reply["remote_id"] is None
         assert diagnostic in reply["error"]
     else:
