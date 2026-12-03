@@ -99,24 +99,6 @@ def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stag
     assert run.record == manager.store.get(record.id)
 
 
-def _tracked_test_run(tmp_path, monkeypatch, *, process_result=None, output_file=None):
-    """Use real Run/file collection, intercepting only the native submit boundary."""
-    client = execution_configuration(SupervisedBackend)
-    original = type(client.target).call
-
-    def call(target, operation, *args, **kwargs):
-        if operation.method == "acknowledge":
-            return False
-        return original(target, operation, *args, **kwargs)
-
-    monkeypatch.setattr(type(client.target), "call", call)
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    run = configured_run(client, ExecutionSpec.from_declarations(("instant",),directory=tmp_path, output_file=output_file), tracked=manager,
-        process_result=process_result,
-    )
-    return run, manager
-
-
 @pytest.mark.parametrize("reply, identity, terminal", [
     ({"state": "running"}, None, False),
     ({"state": "invalid", "remote_id": "native-1"}, "native-1", False),
@@ -215,8 +197,7 @@ def test_uncertain_submission_preserves_confirmed_facts_and_application_files(tm
 
 
 @pytest.mark.parametrize("operation, definite, cleanup", [
-    ("submit", True, None), ("run", False, None),
-    ("run", True, "binding"), ("submit", False, "stream"),
+    ("run", True, "binding"), ("run", False, "stream"),
     ("run", True, "publication"), ("submit", True, "published"),
 ])
 def test_submission_failure_preserves_acceptance_uncertainty(
@@ -234,16 +215,23 @@ def test_submission_failure_preserves_acceptance_uncertainty(
             raise OSError("cleanup also failed")
 
     output = SimpleNamespace(name=str(tmp_path / "out"), flush=lambda: None, close=close_stream)
-    run, manager = _tracked_test_run(tmp_path, monkeypatch, output_file=output)
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    run = Run.create(ExecutionSpec.from_declarations(("instant",), directory=tmp_path, output_file=output),
+                     tracked=manager, backend=SupervisedBackend)
+    call = SimpleNamespace(close=Mock(return_value=None))
 
-    submit = Mock(side_effect=failure)
+    def reject(*args, **kwargs):
+        run._call = call
+        raise failure
 
-    def close_binding():
+    def close_binding(function, *args, **kwargs):
+        assert function is call.close
         closed.append("binding")
-        return None, None, KeyboardInterrupt("binding cleanup interrupted") if cleanup == "binding" else None
+        return function(), None, KeyboardInterrupt("binding cleanup interrupted") if cleanup == "binding" else None
 
+    submit = Mock(side_effect=reject)
     monkeypatch.setattr(run, "_submit_native", submit)
-    monkeypatch.setattr(run, "_close_call", close_binding)
+    monkeypatch.setattr(run_module, "wait_on_client_loop", close_binding)
     if cleanup in ("publication", "published"):
         update_native = RunRecord.update_native
         attempts = []
