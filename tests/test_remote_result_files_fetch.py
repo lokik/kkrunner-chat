@@ -85,102 +85,6 @@ def _recorded(local, remote, name, *, source=None, digest=True):
     return FileEntry(path, target, version=version)
 
 
-def test_historical_batch_preserves_confirmed_versions_and_independent_member_failures(tmp_path, monkeypatch):
-    import os
-    from threading import get_ident
-    from kkrunner.files import queries
-    from kkrunner.files.transfer import send_archive
-
-    local, remote = paired_directories(tmp_path)
-    initial_path = local / "run.out"
-    initial_path.write_text("before calculation")
-    initial_source = remote / "initial-run.out"
-    initial_source.write_text(initial_path.read_text())
-    initial = FileEntry(initial_path, initial_source, version=FileVersion.capture(initial_path))
-    names = ("run.out", "missing.dat", "denied.dos", "metadata-only", "existing.dat", "verified.dat")
-    entries = {}
-    for name in names:
-        path = local / name
-        path.write_text("original")
-        digest = name != "metadata-only"
-        version = FileVersion.capture(path, digest=digest, strict=True)
-        if name == "existing.dat":
-            version = replace(version, fingerprint=None)
-        else:
-            path.unlink()
-        if name != "missing.dat":
-            (remote / name).write_text("changed" if name == "verified.dat" else "original")
-        entries[name] = FileEntry(path, remote / name, optional=name in ("missing.dat", "denied.dos"),
-            availability_state="available" if name == "existing.dat" else "pending", version=version)
-    (local / "alias").symlink_to(local, target_is_directory=True)
-    alias = replace(entries["verified.dat"], local_path=str(local / "alias/verified.dat"))
-    files = FileManifest(input_declarations=None, input_members=(initial,),
-        outputs=named_outputs((*[entries[name] for name in names[1:]], alias),
-        stdout=entries["run.out"], captured_at="2026-10-13T08:00:00+00:00", concrete=True),
-        mapping=FileMapping(local, remote))
-    manager, record = _history(tmp_path, files)
-    original_open, original_read, original_stream = os.open, queries.open_regular_file, SshTarget.call_stream
-    batches = []
-    denied = True
-
-    def open_source(path, *args, **kwargs):
-        if denied and os.fsdecode(path) == str(remote / "denied.dos"):
-            raise PermissionError("cannot retrieve auxiliary")
-        return original_open(path, *args, **kwargs)
-
-    def read(path, **kwargs):
-        assert str(path) != str(local / "existing.dat"), "Existing results must not be rehashed"
-        return original_read(path, **kwargs)
-
-    def download(target, operation, *args, **kwargs):
-        if operation.function is send_archive:
-            batches.append((len(kwargs["files"]), get_ident()))
-        return original_stream(target, operation, *args, **kwargs)
-
-    monkeypatch.setattr(os, "open", open_source)
-    monkeypatch.setattr(queries, "open_regular_file", read)
-    monkeypatch.setattr(SshTarget, "call_stream", download)
-    monkeypatch.setattr(file_transport, "query_target_files", lambda *a, **k: pytest.fail("Restore must not query target files"))
-    restored = manager.retrieve_result_files(record)
-    assert batches == [(5, get_ident())]
-    assert restored.files.input_members == (initial,)
-    assert restored.files.outputs.versions_by_path() == record.files.outputs.versions_by_path()
-    outputs = {str(Path(entry.local_path).relative_to(local)): entry for entry in restored.files.outputs.entries}
-    assert outputs["existing.dat"] == entries["existing.dat"]
-    assert (local / "existing.dat").read_text() == "original"
-    for name in ("run.out", "metadata-only"):
-        assert outputs[name].availability_state == "available"
-        assert (local / name).read_text() == "original"
-    for name, message in (("missing.dat", "not retrieved"), ("denied.dos", "cannot retrieve auxiliary"),
-                          ("verified.dat", "expected digest")):
-        assert outputs[name].availability_state == "failed"
-        assert message in outputs[name].availability_message
-        assert not (local / name).exists()
-    aliased = outputs["alias/verified.dat"]
-    assert aliased.availability_state == "failed"
-    assert aliased.availability_message == outputs["verified.dat"].availability_message
-    assert manager.store.get(record.id) == restored
-
-    existing = local / "verified.dat"
-    existing.write_text("external")
-    before = existing.stat()
-    (local / "run.out").unlink()
-    denied = False
-    (remote / "missing.dat").write_text("original")
-    retried = manager.retrieve_result_files(restored)
-    assert batches == [(5, get_ident()), (3, get_ident())]
-    assert existing.stat().st_ino == before.st_ino and existing.read_text() == "external"
-    assert (local / "run.out").read_text() == "original"
-    assert retried.files.outputs.versions_by_path() == restored.files.outputs.versions_by_path()
-    assert {entry.local_path for entry in retried.files.outputs.entries if entry.availability_state == "failed"} == {
-        str(existing), alias.local_path}
-    existing.write_text("original")
-    retried = manager.retrieve_result_files(retried)
-    assert len(batches) == 2
-    assert all(entry.availability_state == "available" for entry in retried.files.outputs.entries)
-    assert retried.files.outputs.versions_by_path() == restored.files.outputs.versions_by_path()
-
-
 @pytest.mark.parametrize("failure", [None, "collision", "transfer", "history"])
 def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatch, failure):
     """The same temporary reservation protects all paths without holding submission locks."""
@@ -584,7 +488,10 @@ def test_failed_discovery_never_starts_or_retries_transfer(tmp_path, monkeypatch
 
 @pytest.mark.parametrize("history", ["captured", "uncaptured", "failed_discovery", "input_only", "unresolved"])
 def test_history_restores_only_recorded_members_without_discovery(tmp_path, monkeypatch, history):
-    from kkrunner.files.queries import discover_members
+    import os
+    from threading import get_ident
+    from kkrunner.files import queries
+    from kkrunner.files.transfer import send_archive
     from kkrunner.support import durability
 
     local, remote = paired_directories(tmp_path)
@@ -611,6 +518,28 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
     scratch = FileEntry(ignored.local_path, ignored.remote_path)
     entries = (literal, alias, missing, pending, present, *directories)
     uncollected = (scratch,)
+    inputs = (source, cache, ignored)
+    if history == "captured":
+        # The current stdout must win over the original input at the same path.
+        old = Path(stdout.local_path)
+        old.write_text("before calculation")
+        previous = remote / "initial-stdout"
+        previous.write_text(old.read_text())
+        inputs += (FileEntry(old, previous, version=FileVersion.capture(old)),)
+        old.unlink()
+        extras = {name: _recorded(local, remote, name, digest=name != "metadata-only")
+                  for name in ("missing.dat", "denied.dos", "metadata-only", "existing.dat", "verified.dat")}
+        for name in ("missing.dat", "denied.dos"):
+            extras[name] = replace(extras[name], optional=True)
+        existing = extras["existing.dat"]
+        Path(existing.local_path).write_text("existing.dat")
+        extras["existing.dat"] = replace(existing, availability_state="available",
+            version=replace(existing.version, fingerprint=None))
+        (remote / "missing.dat").unlink()
+        (remote / "verified.dat").write_text("changed")
+        (local / "alias").symlink_to(local, target_is_directory=True)
+        verified_alias = replace(extras["verified.dat"], local_path=str(local / "alias/verified.dat"))
+        entries += (*extras.values(), verified_alias)
     if history == "uncaptured":
         (local / "actual").mkdir()
         (local / "changed").mkdir()
@@ -637,7 +566,7 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
     else:
         if not captured:
             entries += (output_pattern,)
-        files = FileManifest(input_declarations=None, input_members=(source, cache, ignored),
+        files = FileManifest(input_declarations=None, input_members=inputs,
             outputs=named_outputs(entries, stdout=stdout, stderr=stderr,
                 uncollected=uncollected, caches=(FileEntry(cache.local_path, cache.remote_path),),
                 concrete=captured, captured_at="2026-12-01T00:00:00+00:00" if captured else None),
@@ -648,9 +577,11 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
             file_failure_phase=FailurePhase.DISCOVERY, file_message="discovery failed")
 
     original_call, real_sync = SshTarget.call, durability.fsync_directory
+    batches, denied = [], True
+    original_open, original_read, original_stream = os.open, queries.open_regular_file, SshTarget.call_stream
 
     def call(target, operation, *args, **kwargs):
-        assert operation.function is not discover_members and history != "unresolved"
+        assert operation.function is not queries.discover_members and history != "unresolved"
         return original_call(target, operation, *args, **kwargs)
 
     def sync(path):
@@ -660,6 +591,24 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
     monkeypatch.setattr(SshTarget, "call", call)
     monkeypatch.setattr(file_transport, "query_target_files", lambda *a, **k: pytest.fail("Restore must not query or rediscover files"))
     monkeypatch.setattr(durability, "fsync_directory", sync)
+    if history == "captured":
+        def open_source(path, *args, **kwargs):
+            if denied and os.fsdecode(path) == str(remote / "denied.dos"):
+                raise PermissionError("cannot retrieve auxiliary")
+            return original_open(path, *args, **kwargs)
+
+        def read(path, **kwargs):
+            assert str(path) != str(local / "existing.dat"), "Existing results must not be rehashed"
+            return original_read(path, **kwargs)
+
+        def download(target, operation, *args, **kwargs):
+            if operation.function is send_archive:
+                batches.append((set(Path(name).name for name in kwargs["files"]), get_ident()))
+            return original_stream(target, operation, *args, **kwargs)
+
+        monkeypatch.setattr(os, "open", open_source)
+        monkeypatch.setattr(queries, "open_regular_file", read)
+        monkeypatch.setattr(SshTarget, "call_stream", download)
     if history == "unresolved":
         monkeypatch.setattr(SshTarget, "call_stream", lambda *a, **k: pytest.fail("Unresolved patterns cannot transfer"))
     restored = manager.retrieve_result_files(record)
@@ -681,6 +630,8 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
         expected.update(("part-*.dat", "alias.dat", "stdout[1].dat", "stderr[1].dat"))
         if not captured:
             expected.add("pending")
+    if history == "captured":
+        expected.update(("existing.dat", "metadata-only"))
     assert {path.name for path in local.iterdir() if path.is_file()} == expected
     for name in expected:
         assert (local / name).read_text() == {"present": "keep local", "occupied": "external", "alias.dat": "part-*.dat"}.get(name, name)
@@ -697,6 +648,38 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
     assert outputs[literal.local_path].availability_state == ("available" if include_outputs else "pending")
     assert outputs[pending.local_path].availability_state == ("available" if history == "uncaptured" else "pending")
     assert outputs[missing.local_path].availability_state == ("failed" if history == "uncaptured" else "pending")
+    if history == "captured":
+        assert len(batches) == 1 and batches[0][1] == get_ident()
+        assert {"stdout[1].dat", "missing.dat", "denied.dos", "metadata-only", "verified.dat"} <= batches[0][0]
+        assert "existing.dat" not in batches[0][0]
+        assert outputs[extras["existing.dat"].local_path] == extras["existing.dat"]
+        assert outputs[extras["metadata-only"].local_path].availability_state == "available"
+        for name, message in (("missing.dat", "not retrieved"), ("denied.dos", "cannot retrieve auxiliary"),
+                              ("verified.dat", "expected digest")):
+            failed = outputs[extras[name].local_path]
+            assert failed.availability_state == "failed" and message in failed.availability_message
+            assert not (local / name).exists()
+        assert outputs[verified_alias.local_path].availability_state == "failed"
+        assert outputs[verified_alias.local_path].availability_message == outputs[extras["verified.dat"].local_path].availability_message
+        existing = local / "verified.dat"
+        existing.write_text("external")
+        before = existing.stat()
+        Path(stdout.local_path).unlink()
+        denied = False
+        (remote / "missing.dat").write_text("missing.dat")
+        retried = manager.retrieve_result_files(restored)
+        assert batches[-1] == ({"stdout[1].dat", "missing.dat", "denied.dos"}, get_ident()) and len(batches) == 2
+        assert existing.stat().st_ino == before.st_ino and existing.read_text() == "external"
+        assert Path(stdout.local_path).read_text() == "stdout[1].dat"
+        assert retried.files.outputs.versions_by_path() == restored.files.outputs.versions_by_path()
+        failed_paths = {str(existing), verified_alias.local_path}
+        assert failed_paths <= {entry.local_path for entry in retried.files.outputs.entries if entry.availability_state == "failed"}
+        existing.write_text("verified.dat")
+        retried = manager.retrieve_result_files(retried)
+        assert len(batches) == 2
+        assert all(entry.availability_state == "available" for entry in retried.files.outputs.entries
+                   if entry.local_path in {extra.local_path for extra in extras.values()} | failed_paths)
+        assert retried.files.outputs.versions_by_path() == restored.files.outputs.versions_by_path()
 
 
 @pytest.mark.parametrize("case", ["same", "changed", "metadata-only", "retained"])

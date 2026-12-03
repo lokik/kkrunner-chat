@@ -1,4 +1,4 @@
-from tests._helpers import async_wait_until
+from tests._helpers import async_wait_until, retire_task
 """End-to-end supervisor lifecycle tests, independent of the SSH transport."""
 
 from kkrunner.backends.implementations.supervised.streams import SupervisorStreams
@@ -176,9 +176,7 @@ async def test_initial_observer_subscription_and_process_ownership(
                 assert not (tmp_path / "stderr").exists()
     finally:
         connection.close()
-        if not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        await retire_task(task)
 
 
 @pytest.mark.parametrize("reply, final_state", [
@@ -375,9 +373,7 @@ async def test_supervisor_is_recoverable_and_cancellable_before_spawn(tmp_path, 
             assert observed[0][1]["state"] == ("finished" if action == "run" else "cancelled")
         assert not Path(_socket_path(spec)).exists()
     finally:
-        if not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        await retire_task(task)
         os.close(rd)
 
 
@@ -431,26 +427,35 @@ async def _wait_for_pending_exit(receipt_id):
     """Observe native exit without consuming the attached output connection."""
     from kkrunner.backends.implementations.supervised.mailbox import read_receipt
 
-    async def pending():
-        while True:
-            receipt = read_receipt(receipt_id)
-            if receipt is not None and receipt["status"].get("output_pending"):
-                return receipt["status"]
-            await asyncio.sleep(.01)
-    return await asyncio.wait_for(pending(), 5)
+    def pending():
+        receipt = read_receipt(receipt_id)
+        if receipt is not None and receipt["status"].get("output_pending"):
+            return receipt["status"]
+    return await async_wait_until(pending)
 
 
-@pytest.mark.parametrize("scenario", ["cancel", "disconnect", "natural_exit", "acknowledged", "spool_failure", "eof", "detached_eof", "interrupt"])
+@pytest.mark.parametrize("scenario", ["cancel", "disconnect", "natural_exit", "acknowledged", "spool_failure", "eof", "detached_eof", "interrupt", "descendant_0", "descendant_7"])
 @async_test
-async def test_supervisor_completion_with_backpressured_observer(tmp_path, monkeypatch, scenario, _spec):
+async def test_supervisor_completion_with_pending_output(tmp_path, monkeypatch, scenario, _spec):
     spool_failure = scenario == "spool_failure"
     cancelled = scenario in ("cancel", "disconnect")
     interrupted = scenario == "interrupt"
-    detached = scenario in ("acknowledged", "detached_eof", "interrupt")
+    descendant = scenario.startswith("descendant_")
+    detached = descendant or scenario in ("acknowledged", "detached_eof", "interrupt")
     size = 8 * 1024 * 1024 if cancelled else 4 * 1024 * 1024 if detached else 540 * 1024
     expected = "failed" if spool_failure else "cancelled" if cancelled else "finished"
 
     command = f"import os; os.write(1, b'x' * {size})"
+    if descendant:
+        exit_code = int(scenario.rsplit("_", 1)[1])
+        child = (
+            "from pathlib import Path; import time; "
+            "deadline = time.monotonic() + 8\n"
+            "while not Path('release').exists() and time.monotonic() < deadline: "
+            "time.sleep(.01)\n"
+            "Path('descendant-finished').touch()"
+        )
+        command = f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {child!r}]); sys.exit({exit_code})"
     if cancelled:
         command = "from pathlib import Path; import time; Path('started').touch(); " + command + "; time.sleep(20)"
     if spool_failure:
@@ -480,6 +485,8 @@ async def test_supervisor_completion_with_backpressured_observer(tmp_path, monke
         spec["channels"]["err"] = None
         if not spool_failure:
             spec["channels"]["out"] = None
+    if descendant:
+        spec["initial_output"] = False
     client = _initial_connection(spec, backpressure=True)
     task = asyncio.create_task(remote_process_worker._run(spec))
 
@@ -492,6 +499,20 @@ async def test_supervisor_completion_with_backpressured_observer(tmp_path, monke
             return facts["status"]
 
     try:
+        if descendant:
+            remote_id = (await asyncio.to_thread(_read_submission, client))["remote_id"]
+            facts = await _wait_for_pending_exit(spec["receipt_id"])
+            assert SupervisedBackend.status([remote_id])[0] == facts
+            assert facts["state"] == ("finished" if exit_code == 0 else "failed")
+            assert facts["return_code"] == exit_code
+            assert facts["failure_phase"] == (None if exit_code == 0 else "execution")
+            assert facts["output_pending"] is True and not task.done()
+            assert await asyncio.wait_for(asyncio.to_thread(SupervisedBackend.cancel, remote_id), 2) == facts
+            (tmp_path / "release").touch()
+            assert await asyncio.wait_for(task, 5) == exit_code
+            assert (tmp_path / "descendant-finished").exists()
+            assert SupervisedBackend.status([remote_id])[0] == {key: value for key, value in facts.items() if key != "output_pending"}
+            return
         if cancelled:
             await async_wait_until((tmp_path / "started").exists)
             await asyncio.sleep(.1)
@@ -580,54 +601,12 @@ async def test_supervisor_completion_with_backpressured_observer(tmp_path, monke
             writer.close()
             await writer.wait_closed()
     finally:
-        client.close()
-        if not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-
-
-@pytest.mark.parametrize("exit_code", [0, 7])
-@async_test
-async def test_exited_process_with_open_output_pipe_reports_native_exit_and_pending_output(tmp_path, monkeypatch, exit_code, _spec):
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
-
-    # A descendant temporarily keeps the stdout pipe open after its
-    # parent exits. No slow reader or mocked lifecycle is necessary.
-    release = tmp_path / "release"
-    child = (
-        "from pathlib import Path; import time; "
-        "deadline = time.monotonic() + 8\n"
-        "while not Path('release').exists() and time.monotonic() < deadline: "
-        "time.sleep(.01)\n"
-        "Path('descendant-finished').touch()"
-    )
-    rd, wr = submission_pair()
-    spec = _spec(tmp_path, wr, detached=True, argv=[
-        sys.executable, "-c",
-        "import subprocess, sys; subprocess.Popen([sys.executable, '-c', " + repr(child) + f"]); sys.exit({exit_code})",
-    ])
-    task = asyncio.create_task(remote_process_worker._run(spec))
-    try:
-        with socket.socket(fileno=rd) as pipe:
-            remote_id = (await asyncio.to_thread(_read_submission, pipe))["remote_id"]
-
-        expected_state = "finished" if exit_code == 0 else "failed"
-        expected_phase = None if exit_code == 0 else "execution"
-
-        def finishing():
-            facts = SupervisedBackend.status([remote_id])[0]
-            return facts if facts["state"] == expected_state else None
-        facts = await async_wait_until(finishing)
-        assert facts["return_code"] == exit_code
-        assert facts["failure_phase"] == expected_phase
-        assert facts["output_pending"] is True
-        assert not task.done()
-        assert await asyncio.wait_for(asyncio.to_thread(SupervisedBackend.cancel, remote_id), 2) == facts
-        release.touch()
-        assert await asyncio.wait_for(task, 5) == exit_code
-        assert (tmp_path / "descendant-finished").exists()
-        receipt = SupervisedBackend.status([remote_id])[0]
-        assert receipt == {key: value for key, value in facts.items() if key != "output_pending"}
-    finally:
-        release.touch()
-        await asyncio.wait_for(task, 5)
+        try:
+            if descendant:
+                (tmp_path / "release").touch()
+                await asyncio.wait_for(task, 5)
+            else:
+                client.close()
+                await retire_task(task)
+        finally:
+            client.close()

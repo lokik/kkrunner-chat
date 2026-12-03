@@ -1,7 +1,7 @@
 """Shared process-group SIGTERM/SIGKILL escalation."""
 
 import asyncio
-from tests._helpers import async_test
+from tests._helpers import async_test, retire_task
 import os
 import signal
 import subprocess
@@ -103,9 +103,7 @@ async def test_repeated_interruption_waits_for_group_and_pipe_retirement(tmp_pat
         assert retired.is_set()
     finally:
         release.set()
-        if not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        await retire_task(task)
         if process.returncode is None:
             await stop_process_group(process.pid, exited, timeout=0)
         await process.wait()
@@ -146,6 +144,4 @@ async def test_cancelled_piped_spawn_reaps_child_before_return(tmp_path, monkeyp
         release.set()
         for transport in processes:
             transport.close()
-        if not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        await retire_task(task)

@@ -387,3 +387,10 @@ async def async_wait_until(predicate, timeout=5, *, interval=.01):
             await asyncio.sleep(interval)
         return result
     return await asyncio.wait_for(poll(), timeout)
+
+
+async def retire_task(task):
+    """Cancel and drain an unfinished scenario task during cleanup."""
+    if not task.done():
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)

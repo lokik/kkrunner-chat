@@ -1,6 +1,6 @@
 """Direct local streams, cancellation and immutable declarations."""
 
-from tests._helpers import async_test
+from tests._helpers import async_test, retire_task
 from tests._helpers import capture_stream
 
 import asyncio
@@ -104,9 +104,7 @@ async def test_direct_late_cancel_during_output_drain_preserves_native_exit(tmp_
         assert path.read_bytes() == b"output\n"
     finally:
         release.set()
-        if not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        await retire_task(task)
     assert (os.getcwd(), sys.stdout, sys.stderr, os.get_blocking(1), os.get_blocking(2)) == before
 
 
@@ -169,9 +167,7 @@ async def test_attached_direct_retires_owned_process_on_stop(tmp_path, monkeypat
         with pytest.raises(ProcessLookupError):
             os.kill(child.pid, 0)
     finally:
-        if not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        await retire_task(task)
 
 
 @pytest.mark.parametrize("detached, borrowed", [(False, False), (True, False), (True, True)])
@@ -254,9 +250,7 @@ async def test_direct_retires_only_owned_launch_descriptors(tmp_path, monkeypatc
                 (tmp_path / "third").touch()
             facts = await asyncio.wait_for(task, 5)
         finally:
-            if not task.done():
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
+            await retire_task(task)
         assert facts["state"] == "finished", facts
         assert facts["return_code"] == 0
         assert "remote_id" not in facts and "mpi_warning" not in facts
@@ -361,9 +355,7 @@ async def test_detached_direct_explicit_stop_settlement(tmp_path, monkeypatch, r
                 os.kill(pid, 0)
     finally:
         release.set()
-        if not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        await retire_task(task)
         for child in children:
             if child.poll() is None:
                 try:
