@@ -66,6 +66,8 @@ def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stag
             manager.retry_postprocessing(record, lambda _: "other observer")
             assert manager.refresh() == ()
 
+    # Confirmed history must not republish a native receipt, even during replay.
+    monkeypatch.setattr(RunRecord, "update_native", unexpected)
     seen, notified = [], []
     def process(outcome):
         assert stage == "discovering" and outcome.return_code == 0
