@@ -165,7 +165,8 @@ new file outside the store, even if its layout is unsupported. Without
 the archive is complete; use `--delete --yes` for unattended operation.
 Deleting the store does not cancel executions or delete calculation files,
 but removes their recorded identities and file reservations from live history.
-The destination must support hard links for atomic, non-overwriting publication.
+An interrupted archive may leave an incomplete ZIP, but the original store is
+retained until archiving succeeds.
 
 See [CLI options](docs/command-line.rst).
 
