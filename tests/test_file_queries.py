@@ -296,6 +296,7 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory, m
         assert result[selected] is True and "not a directory" in result[invalid]
         selected.rmdir()
         assert queries.ensure_directories([selected, retained], root=root, create=False) == dict.fromkeys((selected, retained), False)
+        assert not selected.exists() and not retained.exists()
         assert queries.ensure_directories([selected, retained], root=root) == dict.fromkeys((selected, retained), True)
         selected.rmdir()
         retained.rmdir()

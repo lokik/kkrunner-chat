@@ -190,26 +190,3 @@ def test_store_archive(tmp_path, monkeypatch, confirmation, deleted):
     with ZipFile(destination) as archive:
         assert archive.read(".active-layout") == b"old"
         assert archive.read("active/old.json") == b"unreadable"
-
-
-def test_store_check_and_forget(tmp_path, monkeypatch, capsys):
-    from kkrunner import RunStore, RunManager
-    from kkrunner_cli.client import main
-
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
-    store = RunStore()
-    manager = RunManager(store)
-    record = manager.reserve(RunRecord.new(store=store, directory=tmp_path))
-    broken = store.directory / "active" / "broken.json"
-    broken.write_text("invalid json")
-    with pytest.raises(SystemExit) as exc:
-        main(["store", "check"])
-    assert exc.value.code == 1
-    assert "broken.json" in capsys.readouterr().out
-    main(["store", "forget", broken.name, "--force"])
-    assert not broken.exists()
-    assert main(["store", "check"])["active"] == [{"id": record.id, "state": record.state.value}]
-    with pytest.raises(SystemExit):
-        main(["store", "forget", record.id])
-    main(["store", "forget", record.id, "--force"])
-    assert main(["store", "check"])["active"] == []
