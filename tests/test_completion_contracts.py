@@ -15,8 +15,6 @@ import kkrunner.client.file_session as file_session_module
 from kkrunner.files import OutputFiles
 
 
-from subprocess import CalledProcessError
-
 from unittest.mock import AsyncMock, Mock
 
 from tests._helpers import live_cancel
@@ -35,61 +33,35 @@ from kkrunner.runs.records import RunRecord
 from kkrunner.backends import DirectBackend, SupervisedBackend
 
 
-@pytest.mark.parametrize("release_fails, ack_error", [(True, None), (False, OSError), (False, CalledProcessError)])
-def test_history_acknowledges_terminal_receipt_after_commit_and_release(tmp_path, monkeypatch, release_fails, ack_error):
+def test_history_does_not_acknowledge_when_ownership_release_fails(tmp_path, monkeypatch):
     manager = RunManager(RunStore(tmp_path / "runs"))
-    client = execution_configuration(SupervisedBackend)
     store = manager.store
-    record = store.save(RunRecord.new(store=store, directory=tmp_path, target=client.target,
-        backend=client.backend, submission_key=None if ack_error is CalledProcessError else "b" * 32))
+    record = store.save(RunRecord.new(store=store, directory=tmp_path, backend=execution_configuration(SupervisedBackend).backend))
     record = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="receipt")
     record = record.update_files(file_state=RunFileState.WAITING)
     record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
     lock = store.observation_lock
     failure = OSError("ownership release failed")
-    calls = []
 
-    def acknowledge(target, operation, identity):
-        assert operation.method == "acknowledge" and identity == "receipt"
-        saved = store.get(record.id)
-        assert saved.file_state == RunFileState.DONE and saved.files.outputs.captured_at is not None
-        owner = lock(record)
-        assert owner.acquire(blocking=False)
-        owner.release()
-        calls.append(identity)
-        if len(calls) == 1:
-            raise ack_error(255, ["ssh"]) if ack_error is CalledProcessError else ack_error("temporarily disconnected")
-        return len(calls) == 2
+    class InterruptedRelease:
+        def __init__(self, record):
+            self.lock = lock(record)
 
-    if release_fails:
-        class InterruptedRelease:
-            def __init__(self, record):
-                self.lock = lock(record)
+        def acquire(self, *, blocking=True):
+            return self.lock.acquire(blocking=blocking)
 
-            def acquire(self, *, blocking=True):
-                return self.lock.acquire(blocking=blocking)
+        def release(self):
+            self.lock.release()
+            raise failure
 
-            def release(self):
-                self.lock.release()
-                raise failure
-
-        monkeypatch.setattr(store, "observation_lock", InterruptedRelease)
-    monkeypatch.setattr(type(client.target), "call", acknowledge)
-    if release_fails:
-        with pytest.raises(OSError) as exc:
-            manager.collect_files(record)
-        assert exc.value is failure
-        assert not calls
-    else:
-        saved = manager.collect_files(record)
-        assert calls == ["receipt"]
-        assert manager.refresh() == ()
-        assert calls == ["receipt"]
-        monkeypatch.setattr(store, "runs", lambda *a, **k: pytest.fail("Selected receipt needs no history scan"))
-        assert manager.reconcile_acknowledgements(saved.id)
-        assert not manager.reconcile_acknowledgements(saved)
-        assert calls == ["receipt"] * 3
-    assert store.get(record.id).file_state == RunFileState.DONE
+    monkeypatch.setattr(store, "observation_lock", InterruptedRelease)
+    monkeypatch.setattr(type(record.execution.target), "call",
+                        lambda *a, **k: pytest.fail("No acknowledgement after failed release"))
+    with pytest.raises(OSError) as exc:
+        manager.collect_files(record)
+    assert exc.value is failure
+    saved = store.get(record.id)
+    assert saved.file_state == RunFileState.DONE and saved.files.outputs.captured_at is not None
 
 
 @pytest.mark.parametrize("retry, late_state", [(False, RunState.CANCELLED), (True, RunState.FAILED)])

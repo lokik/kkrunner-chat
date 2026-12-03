@@ -25,19 +25,24 @@ def _manager(tmp_path):
 @pytest.mark.parametrize("mode, newer", [
     ("invalid", None), ("invalid_identity", None), ("missing_state", None), ("terminal", None), ("interrupted", None),
     ("unsupported", None), ("connection", RunState.RUNNING), ("connection", RunState.FINISHED),
+    ("ack_oserror", None), ("ack_ssh", None),
 ])
 def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path, monkeypatch, mode, newer):
     from kkrunner.backends.contracts import UnsupportedCapability
+    from subprocess import CalledProcessError
     from kkrunner.targets import LocalTarget, SshTarget
     from kkrunner.runs.run import Run
 
     manager = _manager(tmp_path)
     single = mode in ("unsupported", "connection")
+    ack_failure = mode.startswith("ack_")
+    ack_attempts = []
     identities = ("native",) if single else ("first", "second", "third") if mode == "interrupted" else ("first", "second")
     records = []
     for identity in identities:
         record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path,
-            backend=execution_configuration("direct" if identity == "third" else SupervisedBackend).backend))
+            backend=execution_configuration("direct" if identity == "third" else SupervisedBackend).backend,
+            submission_key="b" * 32 if mode == "ack_oserror" and identity == "first" else None))
         records.append(record.update_native(ExecutionStatus(RunState.QUEUED), backend_id=identity) if single
                        else save_snapshot(record, state=RunState.QUEUED, execution=record.execution.submitted(identity)))
     if mode == "terminal":
@@ -88,6 +93,13 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
         owner = manager.store.observation_lock(record)
         assert owner.acquire(blocking=False)
         owner.release()
+        if ack_failure and identity == "first":
+            ack_attempts.append(identity)
+            if len(ack_attempts) == 1:
+                if mode == "ack_ssh":
+                    raise CalledProcessError(255, ["ssh"])
+                raise OSError("temporarily disconnected")
+            return len(ack_attempts) == 2
         return True
 
     monkeypatch.setattr(LocalTarget, "call", invoke)
@@ -116,22 +128,30 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
             assert refreshed.files.outputs.captured_at is not None
         assert calls == ["status"] + (["acknowledge"] if newer == RunState.FINISHED else [])
         return
-    if mode == "terminal":
+    if mode == "terminal" or ack_failure:
         refreshed = manager.refresh(requested)
         assert [record.key for record in refreshed] == [record.key for record in requested]
         assert refreshed[0] is refreshed[-1]
         assert all(record.state == RunState.FINISHED and record.file_state == RunFileState.DONE
                    for record in (refreshed[0], refreshed[1], refreshed[-1]))
-        assert refreshed[2].state == RunState.UNKNOWN and "disconnected" in refreshed[2].message
-        assert refreshed[3].state == RunState.RUNNING
+        if ack_failure:
+            assert manager.refresh() == () and ack_attempts == ["first"]
+            monkeypatch.setattr(manager.store, "runs", lambda *a, **k: pytest.fail("Selected receipt needs no history scan"))
+            assert manager.reconcile_acknowledgements(refreshed[0].id)
+            assert not manager.reconcile_acknowledgements(refreshed[0])
+            assert ack_attempts == ["first"] * 3
+        else:
+            assert refreshed[2].state == RunState.UNKNOWN and "disconnected" in refreshed[2].message
+            assert refreshed[3].state == RunState.RUNNING
         assert all(manager.store.get(record.id) == record for record in refreshed)
     else:
         with pytest.raises(KeyboardInterrupt if mode == "interrupted" else ValueError):
             manager.refresh(requested)
         unchanged = records[-1:] if mode == "interrupted" else records
         assert all(manager.store.get(record.id) == record for record in unchanged)
-    expected = ["status", "acknowledge", "acknowledge"] if mode in ("terminal", "interrupted") else ["status"]
-    assert calls == expected + (["status"] * (2 if mode == "terminal" else 1 if mode == "interrupted" else 0))
+    expected = ["status", "acknowledge", "acknowledge"] if mode in ("terminal", "interrupted") or ack_failure else ["status"]
+    assert calls == expected + (["acknowledge"] * 2 if ack_failure else
+                               ["status"] * (2 if mode == "terminal" else 1 if mode == "interrupted" else 0))
 
 
 @pytest.mark.parametrize("memory, phase, operation", [

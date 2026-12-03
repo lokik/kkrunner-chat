@@ -86,10 +86,27 @@ def test_remote_attach_replays_output_and_restores_stage_out(tmp_path, monkeypat
                 (_, status), = status_executions(run.execution)
 
             assert run.execution.backend_id is not None
-            attached = Run(record=run.update_native(status), output_listener=receive)
+            confirmed = run.update_native(status)
+            attached = Run(record=confirmed, output_listener=receive)
             if attach_after_exit:
+                from kkrunner.backends.config import BackendConfig
+                from kkrunner.runs.observation import follow_record, record_facts, status_record
+
                 monkeypatch.setattr("kkrunner.client.backend_execution.follow_native",
                                     lambda *a, **k: pytest.fail("Confirmed exit must not re-enter native observation"))
+                retired = replace(confirmed, execution=replace(confirmed.execution,
+                    backend=BackendConfig("removed-backend"), backend_id=None))
+                observed = []
+                with monkeypatch.context() as patch:
+                    patch.setattr("kkrunner.client.backend_execution.status_executions",
+                                  lambda *_: pytest.fail("Saved status requires no backend"))
+                    assert status_record(retired) == record_facts(retired)
+                    receiver = lambda data, kind: observed.append((data, kind))
+                    assert follow_record(retired, receiver) == record_facts(retired)
+                    assert not observed
+                    assert follow_record(retired, receiver, from_start=True) == dict(record_facts(retired), output_drained=True)
+                assert b"".join(data for data, kind in observed if kind == "out") == b"ready\ndone\n"
+                assert output_file.read_bytes() == b"old local output"
             attached_result = pool.submit(attached.wait)
             if not attach_after_exit:
                 assert attached_ready.wait(5)
