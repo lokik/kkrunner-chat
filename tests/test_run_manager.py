@@ -50,16 +50,21 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
                 files=FileManifest(mapping=FileMapping(tmp_path, "/work")) if remote else None,
                 backend=execution_configuration(backend, target=target).backend),
                 store=manager.store, state=RunState.QUEUED, backend_id="first"))
-    calls, caller = [], get_ident()
+    calls, recovery, caller = [], {}, get_ident()
     update = manager.store._update
 
     def publish(*args, **kwargs):
         assert get_ident() == caller
         return update(*args, **kwargs)
 
-    def invoke(target, operation, identity):
+    def invoke(target, operation, identity, *args, **kwargs):
         assert get_ident() == caller
         calls.append(operation.method)
+        if operation.method == "recover":
+            if identity == recovery["unavailable"].execution.submission_key:
+                raise ConnectionError("recovery unavailable")
+            return ({"remote_id": "missing"} if identity == recovery["missing"].execution.submission_key
+                    else {"remote_id": "supplied", "status": {"state": "running"}})
         if operation.method == "status":
             if single:
                 assert identity == ["native"]
@@ -77,12 +82,16 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
             if identity == ["third"]:
                 assert all(manager.store.get(record.id).file_state == RunFileState.DONE for record in records[:2])
                 raise KeyboardInterrupt("later batch interrupted")
-            assert identity == ["first", "second"]
+            assert identity == ["first", "second"] + (["busy", "missing"] if recovery else [])
+            if recovery:
+                for name in ("missing", "supplied"):
+                    assert manager.store.get(recovery[name].id).execution.backend_id == name
             if invalid == "identity":
                 raise ValueError("invalid native identity")
             if invalid == "state":
                 return [{"state": "finished"}, {}]
-            return [{"state": "finished", "return_code": 0}] * (1 if invalid == "count" else 2)
+            return ([{"state": "finished", "return_code": 0}] * (1 if invalid == "count" else 2)
+                    + ([{"state": "running"}, {"state": "queued"}] if recovery else []))
         assert operation.method == "acknowledge"
         record = next(item for item in records if item.execution.backend_id == identity)
         saved = manager.store.get(record.id)
@@ -116,6 +125,13 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
             assert calls == ["status"] and all(manager.store.get(record.id) == record for record in records)
             calls.clear()
         invalid = None
+        from tests._helpers import reserve_submitting
+        for name in ("unavailable", "busy", "missing", "supplied"):
+            candidate = reserve_submitting(manager, RunRecord.new(directory=tmp_path,
+                backend=records[0].execution.backend, submission_key=name))
+            recovery[name] = candidate
+        recovery["busy"].update_native(ExecutionStatus(RunState.QUEUED), backend_id="busy")
+        requested = (*records, *recovery.values(), recovery["missing"], records[0])
     if single:
         refreshed, = manager.refresh(requested)
         assert refreshed == manager.store.get(records[0].id)
@@ -130,7 +146,15 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
         assert calls == ["status"] + (["acknowledge"] if newer == RunState.FINISHED else [])
         return
     if mode == "terminal" or ack_failure:
-        refreshed = manager.refresh(requested)
+        if recovery:
+            with manager.store.observation_lock(recovery["busy"]):
+                refreshed = manager.refresh(requested)
+            assert [(record.execution.backend_id, record.state.value) for record in refreshed[4:-1]] == [
+                (None, "submitting"), ("busy", "running"), ("missing", "queued"),
+                ("supplied", "running"), ("missing", "queued")]
+            assert refreshed[6] is refreshed[8]
+        else:
+            refreshed = manager.refresh(requested)
         assert [record.key for record in refreshed] == [record.key for record in requested]
         assert refreshed[0] is refreshed[-1]
         assert all(record.state == RunState.FINISHED and record.file_state == RunFileState.DONE
@@ -149,7 +173,7 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
         with pytest.raises(KeyboardInterrupt):
             manager.refresh(requested)
         assert manager.store.get(records[-1].id) == records[-1]
-    assert calls == ["status", "acknowledge", "acknowledge"] + (
+    assert calls == ["recover"] * (3 if recovery else 0) + ["status", "acknowledge", "acknowledge"] + (
         ["acknowledge"] * 2 if ack_failure else ["status"] * (2 if mode == "terminal" else 1))
 
 
