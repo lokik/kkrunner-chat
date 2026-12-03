@@ -174,7 +174,7 @@ async def test_ssh_control_remains_independent_of_producer_output(tmp_path, monk
         python=(sys.executable,) if detached else (sys.executable, "-I"),
     )
     process = await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, limit=1024)
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, limit=65536 if detached else 1024)
     remote_id = child_pid = None
     frames = read_frames(process.stdout)
 
@@ -200,8 +200,10 @@ async def test_ssh_control_remains_independent_of_producer_output(tmp_path, monk
             await asyncio.wait_for(process.stdin.drain(), 5)
             # Do not consume the blocked pipe until the producer is dead.
             await async_wait_until(lambda: not alive(), timeout=3)
-            _, diagnostics = await asyncio.wait_for(process.communicate(), 5)
-            assert process.returncode == 0, diagnostics.decode(errors="replace")
+            _, diagnostics, code = await asyncio.wait_for(asyncio.gather(
+                process.stdout.read(), process.stderr.read(), process.wait()), 5)
+            process.stdin.close()
+            assert code == 0, diagnostics.decode(errors="replace")
             return
 
         kind, _, facts = await asyncio.wait_for(anext(frames), 10)
