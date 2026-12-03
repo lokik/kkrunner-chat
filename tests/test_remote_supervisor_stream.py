@@ -390,7 +390,14 @@ async def test_supervisor_subscription_replays_named_output_and_preserves_owner_
         await asyncio.sleep(0)
         await streams.publish("out", b"after")
         assert not follower.enabled and not streams.stop_requested.done()
-        await call.cancel()
+        reader, writer = await asyncio.open_unix_connection(streams.socket_path)
+        try:
+            writer.write(b'{"command":"cancel"}\n')
+            await writer.drain()
+            assert await asyncio.wait_for(reader.readline(), 2) == module.CANCEL_ACK
+        finally:
+            writer.close()
+            await writer.wait_closed()
         assert await asyncio.wait_for(asyncio.shield(streams.stop_requested), 2)
         await asyncio.wait_for(streams.finish({"state": "cancelled", "return_code": -15}), 2)
         assert await asyncio.wait_for(waiter, 2) == decode_reply(
