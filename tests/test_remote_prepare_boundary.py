@@ -86,12 +86,10 @@ def test_remote_mapping_does_not_commit_rejected_or_cancelled_submission(tmp_pat
     assert run.state is (RunState.NEW if mode == "reject" else RunState.CANCELLED)
     assert run.file_state is (RunFileState.FAILED if mode == "reject" else RunFileState.DONE)
     assert run.backend_id is None and run.record.store is None
-    mapped = mode == "cancel" and not tracked
-    assert run.record.execution.directory.remote == ("/remote" if mapped else None)
-    assert run.record.files.outputs.stdout.remote_path == ("/remote/out" if mapped else None)
+    assert run.record.execution.directory.remote is None
+    assert run.record.files.outputs.stdout.remote_path is None
     assert run.record.files.outputs.stdout.availability_state == "skipped"
-    if not mapped:
-        assert run.record.files.mapping is None
+    assert run.record.files.mapping is None
     if unstarted:
         assert run.record == cancelled and run.record.return_code is None
         assert run.record.files.outputs.captured_at is None

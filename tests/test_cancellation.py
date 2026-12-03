@@ -353,14 +353,17 @@ def test_submission_checkpoint_races_with_cancellation(stage, error_type, queued
         if failure is not None:
             raise failure
 
-    def fail(operation, *args, **kwargs):
-        if operation is not RunRecord.begin_submission:
-            return commit_record(operation, *args, **kwargs)
-        if stage == "committed":
-            commit_record(operation, *args, **kwargs)
+    begin = RunRecord.begin_submission
+
+    def before_commit(record):
         interrupt()
-        if failure is None:
-            return commit_record(operation, *args, **kwargs)
+        return begin(record)
+
+    def fail(operation, *args, **kwargs):
+        result = commit_record(operation, *args, **kwargs)
+        if operation is begin:
+            interrupt()
+        return result
 
     def commit(status, **kwargs):
         if kwargs.get("backend_id") is not None and not entered.is_set():
@@ -375,7 +378,10 @@ def test_submission_checkpoint_races_with_cancellation(stage, error_type, queued
     if stage == "accepted":
         monkeypatch.setattr(job, "_publish_status", commit)
     else:
-        monkeypatch.setattr(job, "_commit_record", fail)
+        if stage == "before_commit":
+            monkeypatch.setattr(RunRecord, "begin_submission", before_commit)
+        else:
+            monkeypatch.setattr(job, "_commit_record", fail)
         monkeypatch.setattr(job._output_observers, "finish_bytes",
                             lambda: pytest.fail("No observer was started"))
     with ThreadPoolExecutor(max_workers=2) as pool:
