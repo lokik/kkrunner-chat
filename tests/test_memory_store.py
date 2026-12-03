@@ -166,8 +166,7 @@ def test_only_save_creates_record_and_forget_never_deletes_files(store, tmp_path
     manager.forget(replacement, force=True)
     absent()
     # Reusing a deleted identity must not permit the old snapshot to update the replacement.
-    stale = store.save(replace(RunRecord.new(directory=tmp_path, files=record.files, run_id=record.id),
-                               created_at=record.created_at[:10] + "T00:00:00+00:00"))
+    stale = store.save(replace(record, created_at=record.created_at[:10] + "T00:00:00+00:00"))
     for operation in (lambda: store._update(record, lambda _: pytest.fail("Stale record reached updater")),
                       lambda: manager.collect_files(record), lambda: store.forget(record, force=True)):
         with pytest.raises(ValueError, match="different persistent identity"):
