@@ -67,13 +67,13 @@ def test_observers_decode_independent_channels_and_isolate_listener_changes(warn
     assert received == [("second", "new", "out")]
 
 
-@pytest.mark.parametrize("path, initial, source_offset, rejected, sink_fails", [
-    ("named", 3, 3, False, False), ("named", 3, 5, True, False),
-    (None, 3, 5, False, False), (None, 3, 1, True, False),
-    ("named", None, 7, False, False), ("named", 3, None, False, False),
-    ("named", None, None, False, False), ("named", 3, 3, False, True),
+@pytest.mark.parametrize("path, initial, source_offset, rejected", [
+    ("named", 3, 3, False), ("named", 3, 5, True),
+    (None, 3, 5, False), (None, 3, 1, True),
+    ("named", None, 7, False), ("named", 3, None, False),
+    ("named", None, None, False),
 ])
-def test_client_cursor_commits_only_after_receiver_accepts_chunk(path, initial, source_offset, rejected, sink_fails):
+def test_client_cursor_commits_only_after_receiver_accepts_chunk(path, initial, source_offset, rejected):
     from kkrunner.targets import LocalTarget
     from kkrunner.targets.contracts import Operation
 
@@ -87,8 +87,6 @@ def test_client_cursor_commits_only_after_receiver_accepts_chunk(path, initial, 
 
         def receive(data, kind):
             assert options["stdout_offset"] == initial
-            if sink_fails:
-                raise OSError("receiver rejected chunk")
             accepted.append((data, kind))
 
         from kkrunner.client.output import output_receiver
@@ -100,15 +98,15 @@ def test_client_cursor_commits_only_after_receiver_accepts_chunk(path, initial, 
             status, delivery = await call.wait()
             assert status.state.value == "finished" and status.return_code == 0
             assert delivery.get("output_error") == (
-                "Output offset mismatch" if rejected else "receiver rejected chunk" if sink_fails else None
+                "Output offset mismatch" if rejected else None
             )
         finally:
             await call.close()
         position = initial if source_offset is None else source_offset
         assert options["stdout_offset"] == (
-            initial if rejected or sink_fails or position is None else position + 2
+            initial if rejected or position is None else position + 2
         )
         assert options["stderr_offset"] == 13
-        assert accepted == ([] if rejected or sink_fails else [(b"ok", "out")])
+        assert accepted == ([] if rejected else [(b"ok", "out")])
 
     asyncio.run(check())

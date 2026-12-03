@@ -84,6 +84,10 @@ _EXIT_CASES = [
 @pytest.mark.parametrize("storage, initial, observed, expected", [
     *(("local", *case) for case in _EXIT_CASES),
     ("memory", *_EXIT_CASES[0]), ("disk", *_EXIT_CASES[7]),
+    *(("local", ExecutionStatus(RunState.FINISHED, 0, output_pending=True),
+       ExecutionStatus(RunState.UNKNOWN, file_error=error) if error is not None else
+       ExecutionStatus(RunState.FINISHED, 0), (RunState.FINISHED, 0))
+      for error in (None, "publisher disconnected", "")),
 ])
 def test_native_exit_evidence_is_merged_independently_of_storage(tmp_path, storage, initial, observed, expected):
     record = RunRecord.new(directory=tmp_path, processing_required=True)
@@ -94,11 +98,19 @@ def test_native_exit_evidence_is_merged_independently_of_storage(tmp_path, stora
     running = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
     ended = running.update_native(initial)
     # The later reply was requested before the first exit was known.
-    merged = ended.update_native(observed, before=running) if store is None else running.update_native(observed)
+    merged = (ended.update_native(observed, before=ended if initial.output_pending else running)
+              if store is None else running.update_native(observed))
     assert (merged.state, merged.return_code) == expected
     assert merged.execution == ended.execution
     assert merged.files == ended.files
-    assert merged.file_state == ended.file_state == RunFileState.FINALIZING
+    assert merged.file_state == RunFileState.FINALIZING
+    if initial.output_pending:
+        assert ended.file_state == RunFileState.WAITING
+        assert merged.file_message == observed.file_error
+        assert merged.update_native(ExecutionStatus(RunState.FINISHED, output_pending=True), before=ended) == merged
+        assert merged.update_native(ExecutionStatus(RunState.FINISHED, file_error="late error"), before=ended) == merged
+    else:
+        assert ended.file_state == RunFileState.FINALIZING
     if initial.message is not None:
         assert merged.message == initial.message
     if expected[0] == RunState.CANCELLED:
@@ -107,21 +119,6 @@ def test_native_exit_evidence_is_merged_independently_of_storage(tmp_path, stora
         assert merged.update_native(ExecutionStatus(RunState.FINISHED, 99)) == merged
     if store is not None:
         assert store.get(record.id) == merged
-
-
-@pytest.mark.parametrize("error", [None, "publisher disconnected", ""])
-def test_stale_replies_cannot_reverse_producer_decision(tmp_path, error):
-    running = RunRecord.new(directory=tmp_path).update_native(
-        ExecutionStatus(RunState.RUNNING), backend_id="native")
-    pending = running.update_native(
-        ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True))
-    status = (ExecutionStatus(RunState.UNKNOWN, file_error=error) if error is not None
-              else ExecutionStatus(RunState.FINISHED, return_code=0))
-    decided = pending.update_native(status)
-    assert decided.file_state == RunFileState.FINALIZING
-    assert decided.file_message == error
-    assert decided.update_native(ExecutionStatus(RunState.FINISHED, output_pending=True), before=pending) == decided
-    assert decided.update_native(ExecutionStatus(RunState.FINISHED, file_error="late error"), before=pending) == decided
 
 
 @pytest.mark.parametrize("memory", [False, True])
