@@ -57,57 +57,6 @@ def test_directory_members_propagates_read_failure(tmp_path, monkeypatch, error_
     assert error.value.errno == error_number
 
 
-@pytest.mark.parametrize("inner_first", [False, True])
-def test_overlapping_directory_members_walk_outer_tree_once(tmp_path, inner_first):
-    outer = tmp_path / "outer"
-    inner = outer / "nested"
-    empty = inner / "empty"
-    empty.mkdir(parents=True)
-    (inner / ".hidden").write_text("data")
-    (outer / "other").write_text("outside inner")
-    missing = inner / "missing"
-    from unittest.mock import call, patch
-
-    paths = [inner, outer] if inner_first else [outer, inner]
-    paths.extend([empty, missing, inner])
-    declarations = [(str(path), "tree") for path in paths]
-    with (patch.object(queries, "directory_entries", wraps=queries.directory_entries) as walk,
-          patch("os.lstat", wraps=os.lstat) as stat_calls):
-        groups = queries.discover_members(declarations, root=tmp_path)
-    assert walk.call_args_list == [call(outer, metadata=False)]
-    assert not {os.fspath(c.args[0]) for c in stat_calls.call_args_list} & {str(inner / ".hidden"), str(outer / "other")}
-    result = dict(zip(map(str, paths), groups, strict=True))
-    assert result[str(inner)] == [
-        (str(member), kind) for member, kind in (
-            (inner, "directory"), (inner / ".hidden", "file"), (empty, "directory")
-        )
-    ]
-    assert result[str(empty)] == [(str(empty), "directory")]
-    assert result[str(missing)] == []
-    assert set(result[str(outer)]) == set(result[str(inner)]) | {
-        (str(outer), "directory"), (str(outer / "other"), "file"),
-    }
-    alias, broken = tmp_path / "alias", tmp_path / "broken"
-    alias.symlink_to(outer, target_is_directory=True)
-    broken.symlink_to(missing)
-    for invalid in (alias, outer / "other", broken):
-        with pytest.raises(ValueError, match="not a directory"):
-            queries.discover_members([(str(invalid), "tree")])
-    with pytest.raises(ValueError, match="not a directory"):
-        queries.discover_members([(str(outer / "other"), "tree"), (str(outer), "tree")])
-    with pytest.raises(NotADirectoryError):
-        queries.discover_members([(str(outer / "other" / "child"), "tree"), (str(outer), "tree")])
-    (inner / "alias").symlink_to(outer / "other")
-    with pytest.raises(ValueError, match="Invalid directory member"):
-        queries.discover_members([(str(outer), "tree")])
-    walk = queries.directory_entries(outer, metadata=False)
-    assert next(walk)[:2] == (str(inner), "directory")
-    moved = inner.rename(tmp_path / "moved")
-    inner.symlink_to(moved, target_is_directory=True)
-    with pytest.raises(ValueError, match="Directory changed during traversal"):
-        list(walk)
-
-
 @pytest.mark.parametrize("operation, change", [
     ("query", "resize"), ("query", "replace"), ("query", "disappear"),
     ("unbound", "resize"), ("bound", "resize"),
@@ -281,45 +230,6 @@ def test_query_batch_and_discovery_unusual_names(tmp_path, factory):
     assert linked["digest"] == regular["digest"] == selected[a]["digest"]
     assert query_target_files(transport, []) == {}
 
-@pytest.mark.parametrize("directory_alias", [False, True])
-def test_local_input_wildcard_rejects_in_root_alias(tmp_path, directory_alias):
-    root = tmp_path.resolve()
-    actual = root / "actual"
-    actual.mkdir()
-    (actual / "file[1].dat").write_text("data")
-    if directory_alias:
-        (root / "alias").symlink_to(actual, target_is_directory=True)
-        pattern = "alias*/*.dat"
-    else:
-        (root / "alias.dat").symlink_to(actual / "file[1].dat")
-        pattern = "alias*.dat"
-
-    # Generic rooted discovery still permits aliases inside the root.
-    members, = queries.discover_members([(pattern, "pattern")], root=root)
-    assert len(members) == 1 and members[0][1] == "file"
-
-    with pytest.raises(ValueError, match="symbolic-link alias"):
-        queries.discover_members([(pattern, "pattern")], root=root, reject_file_aliases=True)
-    assert queries.discover_members(
-        [("actual/*.dat", "pattern")], root=root, reject_file_aliases=True,
-    ) == [[(str(actual / "file[1].dat"), "file")]]
-    from kkrunner.files.manifest import FileEntry, FileMapping
-    from kkrunner.files.paths import discovered_paths
-    declaration = FileEntry(local_path=str(actual / "*.dat"), remote_path="/remote/actual/*.dat", kind="pattern")
-    assert discovered_paths(declaration, str(actual / "file[1].dat"), map_other=FileMapping(root, "/remote").map_local) == (
-        str(actual / "file[1].dat"), "/remote/actual/file[1].dat")
-    if directory_alias:
-        from unittest.mock import patch
-        original = os.lstat
-        def redirect(path, *args, **kwargs):
-            info = original(path, *args, **kwargs)
-            if os.fspath(path) == str(actual / "file[1].dat") and not actual.is_symlink():
-                actual.symlink_to(actual.rename(root / "moved"), target_is_directory=True)
-            return info
-        with patch("os.lstat", side_effect=redirect), pytest.raises(ValueError, match="symbolic-link alias"):
-            queries.discover_members([("actual/*.dat", "pattern")], root=root, reject_file_aliases=True)
-
-
 @pytest.mark.parametrize("factory", [LocalTarget, lambda: _LoopbackSshTransport(isolated=True)])
 def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
     root = tmp_path / "work[1]"
@@ -359,6 +269,22 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
     assert tuple(evidence[str(tree / "a.dat")]["fingerprint"]) == queries.stat_identity((tree / "a.dat").stat())
     assert evidence[str(tree / "a.dat")]["digest"] == hashlib.sha256(b"data").hexdigest()
     assert all("digest" not in item for path, item in evidence.items() if path != str(tree / "a.dat"))
+    if factory is LocalTarget:
+        from unittest.mock import call, patch
+
+        empty, missing = tree / "empty", tree / "missing"
+        for paths in ((root, tree, empty, missing, tree), (tree, root, empty, missing, tree)):
+            with (patch.object(queries, "directory_entries", wraps=queries.directory_entries) as walk,
+                  patch("os.lstat", wraps=os.lstat) as stat_calls):
+                observed = queries.discover_members([(str(path), "tree") for path in paths], root=root)
+            assert walk.call_args_list == [call(root, metadata=False)]
+            assert not {os.fspath(c.args[0]) for c in stat_calls.call_args_list} & {
+                str(tree / ".hidden.dat"), str(tree / "a.dat")}
+            selected = dict(zip(paths, observed, strict=True))
+            assert selected[tree] == groups[2] and selected[empty] == groups[4] and not selected[missing]
+            assert set(selected[root]) == set(groups[2]) | {
+                (str(root), "directory"), (str(root / ".hidden"), "directory"),
+                (str(root / ".hidden/other.dat"), "file"), *groups[0], *groups[1]}
     other = tmp_path / "work1"
     other.mkdir()
     outside = other / "outside.dat"
@@ -386,6 +312,49 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
                        or kind == "directory" and name == "TAU[1]")
             assert list(map(tuple, members)) == ([(path, kind)] if present else [])
         assert tuple(metadata[str(root / "file-link")]["fingerprint"]) == queries.stat_identity((tree / "a.dat").stat())
+    if factory is LocalTarget:
+        from kkrunner.files.manifest import FileEntry
+        from kkrunner.files.paths import discovered_paths
+
+        for pattern, member in (("file-*", root / "file-link"), ("dir-*/*.dat", root / "dir-link/a.dat")):
+            assert queries.discover_members([(pattern, "pattern")], root=root) == [[(str(member), "file")]]
+            with pytest.raises(ValueError, match="symbolic-link alias"):
+                queries.discover_members([(pattern, "pattern")], root=root, reject_file_aliases=True)
+        assert queries.discover_members([("TAU*/a.dat", "pattern")], root=root,
+            reject_file_aliases=True) == [[(str(tree / "a.dat"), "file")]]
+        declaration = FileEntry(local_path=str(root / "*.dat"), remote_path="/remote/*.dat", kind="pattern")
+        assert discovered_paths(declaration, str(root / "literal[1].dat"),
+            map_other=FileMapping(root, "/remote").map_local) == (str(root / "literal[1].dat"), "/remote/literal[1].dat")
+
+        for invalid in (root / "dir-link", tree / "a.dat", root / "missing-link"):
+            with pytest.raises(ValueError, match="not a directory"):
+                queries.discover_members([(str(invalid), "tree")])
+        with pytest.raises(ValueError, match="not a directory"):
+            queries.discover_members([(str(tree / "a.dat"), "tree"), (str(tree), "tree")])
+        with pytest.raises(NotADirectoryError):
+            queries.discover_members([(str(tree / "a.dat/child"), "tree"), (str(tree), "tree")])
+        alias = tree / "alias"
+        alias.symlink_to(tree / "a.dat")
+        with pytest.raises(ValueError, match="Invalid directory member"):
+            queries.discover_members([(str(tree), "tree")])
+        alias.unlink()
+        walk = queries.directory_entries(tree, metadata=False)
+        assert any(path == str(tree / "empty") and kind == "directory" for path, kind, _ in walk)
+        moved = (tree / "empty").rename(tmp_path / "moved-empty")
+        (tree / "empty").symlink_to(moved, target_is_directory=True)
+        with pytest.raises(ValueError, match="Directory changed during traversal"):
+            list(walk)
+        (tree / "empty").unlink()
+        moved.rename(tree / "empty")
+
+        original = os.lstat
+        def redirect(path, *args, **kwargs):
+            info = original(path, *args, **kwargs)
+            if os.fspath(path) == str(tree / "a.dat") and not tree.is_symlink():
+                tree.symlink_to(tree.rename(tmp_path / "moved"), target_is_directory=True)
+            return info
+        with patch("os.lstat", side_effect=redirect), pytest.raises(ValueError, match="symbolic-link alias"):
+            queries.discover_members([("TAU*/a.dat", "pattern")], root=root, reject_file_aliases=True)
 
 
 def test_ensure_directories_validates_all_paths_before_selective_creation(tmp_path):
