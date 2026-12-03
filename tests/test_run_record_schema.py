@@ -99,13 +99,21 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     ("input_members", "pattern", True, "require literal"),
     ("members", "duplicate", True, "Duplicate recorded result member"),
     ("caches", "duplicate", True, "Duplicate recorded result member"),
+    ("pathless", None, False, "location"),
+    *(( "availability", kind, False, "Only concrete file entries") for kind in ("pattern", "tree")),
 ])
 def test_file_decoder_rejects_inconsistent_membership(field, value, materialized, error):
     from dataclasses import asdict
 
     entry = asdict(FileEntry("/local/input", "/remote/input"))
     data = asdict(FileManifest())
-    if field in ("local_path", "remote_path", "optional", "input_path", "stdin_path"):
+    if field == "pathless":
+        entry.update(local_path=None, remote_path=None)
+        data["outputs"]["declarations"] = [entry]
+    elif field == "availability":
+        entry.update(kind=value, availability_state="available")
+        data["outputs"]["declarations"] = [entry]
+    elif field in ("local_path", "remote_path", "optional", "input_path", "stdin_path"):
         data.update(input_path="/local/input", stdin_path="/local/input",
                     input_declarations=None if materialized else [entry])
         if field in ("input_path", "stdin_path"):
@@ -160,7 +168,7 @@ _MISSING = object()
     (("execution", "submission_key"), "", "submission_key"),
     (("execution", "directory", "local"), "relative", "canonical absolute"),
     (("execution", "directory", "local"), "/work/../case", "canonical absolute"),
-    (("files", "input_sync"), "unsupported", "input_sync"),
+    *((("files", name), "unsupported", name) for name in ("input_sync", "output_sync")),
     (("files", "outputs", "stdout_index"), 1, "Named stream indices"),
     (("files", "outputs", "caches"), {}, "arrays"),
     (("files", "outputs", "cache_baselines"), [["/work/cache", "invalid"]], "array"),

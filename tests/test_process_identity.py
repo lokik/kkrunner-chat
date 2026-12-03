@@ -83,9 +83,17 @@ def test_malformed_persisted_identity_is_rejected(value):
         ProcessIdentity.from_dict(value)
 
 
-def test_local_configuration_does_not_import_ssh():
+def test_cli_help_and_local_configuration_do_not_import_ssh():
     subprocess.run([sys.executable, "-c", """
 import sys
+from kkrunner_cli.client import main
+try:
+    main(["--help"])
+except SystemExit as exc:
+    assert exc.code == 0
+else:
+    raise AssertionError("help should exit")
+assert not any(name == "kkrunner" or name.startswith("kkrunner.") for name in sys.modules)
 from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 from kkrunner.targets import LocalTarget, target_from_dict, require_persistable_target
 target = LocalTarget()

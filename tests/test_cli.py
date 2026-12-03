@@ -75,23 +75,6 @@ def test_client_cancel_uses_authoritative_history(tmp_path, monkeypatch, capsys,
     assert store.get(record.id) == current
 
 
-def test_client_help_is_lightweight():
-    import subprocess
-    import sys
-    code = """
-import sys
-from kkrunner_cli.client import main
-try:
-    main(["--help"])
-except SystemExit as exc:
-    assert exc.code == 0
-else:
-    raise AssertionError("help should exit")
-assert not any(name == "kkrunner" or name.startswith("kkrunner.") for name in sys.modules)
-"""
-    subprocess.run([sys.executable, "-c", code], check=True, capture_output=True, text=True)
-
-
 @pytest.mark.parametrize("from_start, error", [(False, None), (True, None), (True, "receiver failed"), (False, "lost")])
 def test_explicit_ssh_follow_delivers_named_output(monkeypatch, capsys, from_start, error):
     from kkrunner import RunState

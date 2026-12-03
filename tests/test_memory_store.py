@@ -16,13 +16,49 @@ from kkrunner.files import FileEntry, FileManifest, OutputFiles
 from kkrunner.runs import DuplicateSubmissionError, RunRecord
 
 
-def test_disk_store_updates_do_not_lock_unrelated_records(tmp_path):
+def test_disk_store_updates_do_not_lock_unrelated_records(tmp_path, monkeypatch):
     from threading import Event
     from kkrunner.support.file_locks import FileLock
+    import os
+    from pathlib import Path
 
     store = RunStore(tmp_path / "runs")
     manager = RunManager(store)
     first, second = (store.save(RunRecord.new(store=manager.store, directory=tmp_path)) for _ in range(2))
+    path = store._run_lock_path(first.id)
+    owner, contender = FileLock(path), FileLock(path)
+    opened = []
+    original_open = Path.open
+
+    def track_open(self, *args, **kwargs):
+        file = original_open(self, *args, **kwargs)
+        if self == path:
+            opened.append(file)
+        return file
+
+    def fail(*args):
+        raise OSError("lock operation failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", track_open)
+        if os.name == "nt":
+            import msvcrt
+            patch.setattr(msvcrt, "locking", fail)
+        else:
+            import fcntl
+            patch.setattr(fcntl, "flock", fail)
+        with pytest.raises(OSError, match="lock operation failed"):
+            owner.acquire()
+        assert len(opened) == 1 and opened[0].closed
+    with owner:
+        assert not contender.acquire(blocking=False)
+        contender.release()
+        assert not contender.acquire(blocking=False)
+        with pytest.raises(RuntimeError, match="already acquired"):
+            owner.acquire(blocking=False)
+    assert contender.acquire(blocking=False)
+    assert not owner.acquire(blocking=False)
+    contender.release()
     entered, release = Event(), Event()
 
     def hold_update(current):
@@ -35,7 +71,6 @@ def test_disk_store_updates_do_not_lock_unrelated_records(tmp_path):
         try:
             assert entered.wait(5)
             # The transaction must still exclude a second writer of this ID.
-            contender = FileLock(store._run_lock_path(first.id))
             assert not contender.acquire(blocking=False)
             with store.submission_lock():
                 independent = pool.submit(store._update, second,
@@ -46,6 +81,8 @@ def test_disk_store_updates_do_not_lock_unrelated_records(tmp_path):
         finally:
             release.set()
         assert held.result(timeout=5).message == "first update"
+    with owner:
+        assert not contender.acquire(blocking=False)
 
 
 def test_atomic_conflicts_between_stores(tmp_path):

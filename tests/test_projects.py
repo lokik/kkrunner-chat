@@ -76,6 +76,14 @@ def test_repository_validates_parent_and_persists_declared_schema(tmp_path, monk
                    "name": "Child", "parent_id": parent.id, "directory": str(tmp_path / "child")},
     }
     path = repository._json_path(child.id)
+    original = path.read_bytes()
+    for fields in ({"schema_version": 2.0}, {"schema_version": "2"}, {"generation": True}, {"generation": 1.0}):
+        path.write_text(json.dumps(json.loads(original) | fields))
+        invalid = path.read_bytes()
+        with pytest.raises(ProjectRepositoryError):
+            repository.project(child.id)
+        assert path.read_bytes() == invalid
+    path.write_bytes(original)
     previous = path.stat()
     assert repository.save(child) == child
     assert (path.stat().st_ino, path.stat().st_mtime_ns) == (previous.st_ino, previous.st_mtime_ns)
@@ -190,17 +198,3 @@ def test_hierarchy_validation_is_not_limited_by_python_recursion_depth():
         validate_hierarchy(projects[:-1])
     with pytest.raises(ProjectRepositoryError, match="Duplicate project id"):
         validate_hierarchy((*projects, projects[0]))
-
-
-@pytest.mark.parametrize("fields", [
-    {"schema_version": 2.0}, {"schema_version": "2"},
-    {"generation": True}, {"generation": 1.0},
-])
-def test_invalid_project_version_and_generation(tmp_path, fields):
-    repository = ProjectRepository(tmp_path / "projects")
-    _write_project(repository.directory, ROOT_A, **fields)
-    path = repository.directory / f"{ROOT_A}.json"
-    original = path.read_bytes()
-    with pytest.raises(ProjectRepositoryError):
-        repository.project(ROOT_A)
-    assert path.read_bytes() == original
