@@ -3,7 +3,6 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from kkrunner.backends.config import BackendConfig
 from kkrunner.files import transfer
-from tests._helpers import capture_output_fixture
 from kkrunner.runs import FailurePhase
 from pathlib import Path
 from dataclasses import replace
@@ -14,7 +13,6 @@ from tests._helpers import named_outputs, ordinary_outputs
 from tests._helpers import execution_configuration
 
 from kkrunner.files import OutputFiles
-from kkrunner.files.fingerprints import FileFingerprint
 from ._helpers import collect_fixture, discover_fixture, file_fixture
 
 import asyncio
@@ -25,14 +23,14 @@ from ._helpers import save_snapshot
 
 from kkrunner import RunFileState
 from kkrunner import RunState
-from kkrunner.files import FileEntry, FileManifest, FileState, FileVersion
+from kkrunner.files import FileEntry, FileManifest, FileVersion
 from kkrunner.files.manifest import FileMapping, FileSyncPolicy
 from kkrunner.targets import SshTarget, LocalTarget
 from kkrunner.runs.processing import finish_files
 from kkrunner.client.file_access import plan_result_downloads
 from kkrunner.runs import RunRecord
 
-from .transfer_helpers import LoopbackFileTransfer, download_one, local_query_files
+from .transfer_helpers import LoopbackFileTransfer, local_query_files
 from kkrunner.files import transport as file_transport
 
 

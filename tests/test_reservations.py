@@ -6,10 +6,9 @@ from kkrunner.runs.records import RunRecord
 
 import pytest
 
-from kkrunner.runs import DuplicateSubmissionError, FailurePhase
-from kkrunner import ExecutionSpec, RunManager, RunStore
-from kkrunner.files import FileEntry, FileManifest, FileMapping, OutputFiles
-from kkrunner.files import FileMapping
+from kkrunner.runs import DuplicateSubmissionError
+from kkrunner import RunManager, RunStore
+from kkrunner.files import FileEntry, FileManifest, OutputFiles
 
 
 @pytest.mark.parametrize("operation", ["inspect", "reserve"])

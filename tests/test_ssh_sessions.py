@@ -14,7 +14,7 @@ import pytest
 
 from kkrunner.targets.contracts import Operation
 from kkrunner.targets import SshTarget
-from .transfer_helpers import loopback_command, LoopbackSshTransport
+from .transfer_helpers import loopback_command
 from kkrunner.targets.implementations.ssh import sessions
 from kkrunner.support.decorators import portable, depends_on
 

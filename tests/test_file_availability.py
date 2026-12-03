@@ -1,15 +1,12 @@
 """Contracts shared by local project and PSI/J file discovery."""
 
 import os
-from tests._helpers import capture_output_fixture
 from kkrunner.files import availability
 from dataclasses import replace
 from pathlib import Path
 
 from tests._helpers import named_outputs, ordinary_outputs
-from tests._helpers import execution_configuration
 
-from ._helpers import mapped_file_session
 import pytest
 from kkrunner.files import OutputFiles
 from kkrunner.files.fingerprints import FileFingerprint

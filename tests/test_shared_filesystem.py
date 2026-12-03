@@ -8,7 +8,7 @@ from tests._helpers import execution_configuration
 import kkrunner.client.file_session as file_session_module
 from kkrunner.files.manifest import FileSyncPolicy
 from ._helpers import attached_file_fixture
-from ._helpers import mapped_file_session, discover_and_collect
+from ._helpers import mapped_file_session
 
 from pathlib import Path
 

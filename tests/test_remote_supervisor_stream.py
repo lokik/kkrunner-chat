@@ -19,7 +19,7 @@ from kkrunner.backends.implementations.supervised.streams import (
     _HIGH, SupervisorStreams, _Connection, relay_observation,
 )
 from kkrunner.files.streams import select_stream_paths
-from kkrunner.remote.stream import STREAM_MAGIC, _HEADER, StreamProtocolError, encode_frame
+from kkrunner.remote.stream import STREAM_MAGIC, encode_frame
 from kkrunner.backends.contracts import ObservationUnavailable
 from tests._helpers import async_test
 

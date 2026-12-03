@@ -21,7 +21,6 @@ from kkrunner.execution import FailurePhase
 from kkrunner.backends.support.messages import status_reply
 from kkrunner.backends.implementations.psij import backend as operations
 from kkrunner.backends.support.scheduler import prepare_outputs
-from kkrunner.backends.implementations.psij.backend import psij_status
 from tests._helpers import local_execution_request
 from kkrunner.execution import MpiSpec
 from kkrunner.remote.handles import encode_handle

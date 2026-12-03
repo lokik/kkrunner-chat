@@ -3,10 +3,8 @@
 from kkrunner.support import client_loop
 from threading import get_ident
 from kkrunner.runs import run as run_module
-from tests._helpers import execution_configuration, configured_run, ordinary_outputs
 
 from tests._helpers import native_run, prepare_native_submission, drive_native, live_cancel
-from kkrunner.support.client_loop import run_on_client_loop_sync
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
@@ -14,7 +12,7 @@ from threading import Event
 
 import pytest
 
-from kkrunner import ExecutionSpec, FileSpec, RunFileState, RunState
+from kkrunner import ExecutionSpec, RunState
 from kkrunner.backends.contracts import SubmissionNotStarted
 from kkrunner.execution import ExecutionStatus
 

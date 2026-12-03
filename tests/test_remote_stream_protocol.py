@@ -2,7 +2,7 @@
 
 from kkrunner.backends.contracts import decode_reply
 from tests._helpers import async_test
-from tests._helpers import execution_configuration, configured_run, read_frames
+from tests._helpers import read_frames
 
 import asyncio
 import sys

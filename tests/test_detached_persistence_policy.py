@@ -1,22 +1,18 @@
-from tests._helpers import wait_until
 """Behavioral regression coverage for orthogonal persistence and detachment."""
 
-from kkrunner import MemoryRunStore
 import asyncio
 import io
 from tests._helpers import execution_configuration, configured_run
 
 
 import os
-from pathlib import Path
 import subprocess
 import sys
 import time
 
 import pytest
 
-from kkrunner import ExecutionSpec, RunManager, RunState
-from kkrunner.backends import SupervisedBackend
+from kkrunner import ExecutionSpec, RunState
 from kkrunner.backends import DirectBackend
 @pytest.mark.parametrize("use_pidfd, cancel", [(False, False), (True, False), (False, True), (True, True)])
 def test_detached_native_wait_returns_exit_code_without_worker(tmp_path, monkeypatch, use_pidfd, cancel):

@@ -1,9 +1,8 @@
 """The same result declaration policy applies before local or remote capture."""
-from pathlib import Path
 
 import pytest
 
-from tests._helpers import named_outputs, ordinary_outputs
+from tests._helpers import ordinary_outputs
 from kkrunner.files import OutputFiles
 
 from kkrunner.files.manifest import FileEntry, FileManifest

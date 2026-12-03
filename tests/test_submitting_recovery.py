@@ -4,7 +4,6 @@ from tests._helpers import named_outputs
 from tests._helpers import execution_configuration
 
 import pytest
-from kkrunner.files import OutputFiles
 
 from kkrunner import RunState, RunStore
 from kkrunner.backends import DirectBackend, SupervisedBackend, SlurmBackend

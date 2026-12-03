@@ -4,8 +4,7 @@ from kkrunner.targets import SshTarget
 from kkrunner.execution import FailurePhase
 from tests._helpers import selected_outputs
 from kkrunner.runs import observation as run_observation
-from tests._helpers import named_outputs
-from kkrunner.files import FileEntry, FileManifest, FileMapping
+from kkrunner.files import FileMapping
 from kkrunner.files.manifest import FileSyncPolicy
 from kkrunner.runs.records import RunRecord
 from kkrunner.files import OutputFiles

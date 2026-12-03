@@ -5,7 +5,6 @@ from tests._helpers import named_outputs
 
 from kkrunner.runs.records import RunRecord
 from tests._helpers import reserve_submitting
-from ._helpers import input_versions
 from tests._helpers import execution_configuration, configured_run
 
 from kkrunner.files import OutputFiles
@@ -18,7 +17,7 @@ import pytest
 from ._helpers import save_snapshot
 
 from tests._helpers import capture_output_fixture
-from kkrunner import ProcessingPending, RunFileState
+from kkrunner import RunFileState
 from kkrunner.execution import ExecutionStatus
 from kkrunner import RunState, RunStore
 from kkrunner.runs import FailurePhase
