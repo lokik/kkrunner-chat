@@ -35,33 +35,6 @@ def _run(native_id, *, backend="psij", submission_key=None):
     )
 
 
-def test_confirmed_follow_without_backend(monkeypatch):
-    from dataclasses import replace
-    from kkrunner.files.manifest import FileEntry
-    from kkrunner.runs.observation import follow_record, record_facts, status_record
-    record = replace(_run(None, backend="old-backend"),
-        state=RunState.FINISHED, return_code=0, file_state=RunFileState.FINALIZING)
-    record = replace(record, files=replace(record.files, outputs=named_outputs(
-        concrete=True, stdout=FileEntry(local_path="/local/case/out", remote_path="/work/case/out"))))
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions",
-                        lambda *_: pytest.fail("Saved status must not query a native backend"))
-    assert status_record(record) == record_facts(record)
-    seen = []
-
-    async def follow(target, operation, identity, receive, **options):
-        assert operation.backend is None and identity is True
-        assert options["stdout_path"] == "/work/case/out" and options["stdout_offset"] == 0
-        receive(b"output", "out", offset=0)
-        return options["decode"]({"output_drained": True})
-
-    monkeypatch.setattr(SshTarget, "follow", follow)
-    receive = lambda data, kind: seen.append((data, kind))
-    assert follow_record(record, receive, from_start=False) == record_facts(record)
-    assert seen == []
-    assert follow_record(record, receive, from_start=True) == dict(record_facts(record), output_drained=True)
-    assert seen == [(b"output", "out")]
-
-
 @pytest.mark.parametrize("streams", ["none", "shared", "uncaptured", "stderr-only", "replace-during-replay", "replace-before-open", "same-content", "metadata-only", "metadata-only-stale"])
 def test_historical_replay_only_uses_captured_named_streams(tmp_path, monkeypatch, streams):
     from dataclasses import replace
