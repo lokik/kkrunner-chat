@@ -244,7 +244,7 @@ def test_run_publishes_exit_received_during_owned_call_retirement(observation_fa
                     await emit("out", b"output", offset=0)
                     raise ObservationUnavailable("disconnected")
                 try:
-                    await (released.wait() if attached else asyncio.Future())
+                    await (asyncio.wait_for(released.wait(), 5) if attached else asyncio.Future())
                 except asyncio.CancelledError:
                     retired.append(run.state)
                     if not confirmed:
