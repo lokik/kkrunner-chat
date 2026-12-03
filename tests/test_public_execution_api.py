@@ -35,7 +35,7 @@ def test_default_command_and_unsubmitted_run(tmp_path, capsys):
     default.close()
     path = tmp_path / "out"
     path.write_text("previous output")
-    from kkrunner.backends.contracts import SubmissionNotStarted
+    from kkrunner.backends.contracts import UnsupportedCapability
     with path.open("r+") as output, (tmp_path / "err").open("w") as error:
         unopened = configured_run(client, ExecutionSpec.from_declarations(
             [sys.executable, "-c", "pass"], directory=tmp_path, output_file=output, error_file=error),
@@ -49,7 +49,7 @@ def test_default_command_and_unsubmitted_run(tmp_path, capsys):
         from kkrunner.runs.processing import finish_files
         with pytest.raises(ValueError, match="confirmed"):
             finish_files(unopened.record)
-        with pytest.raises(SubmissionNotStarted, match="observation-only"):
+        with pytest.raises(UnsupportedCapability, match="requires run"):
             unopened.submit()
     assert path.read_text() == "previous output"
 
@@ -57,7 +57,7 @@ def test_default_command_and_unsubmitted_run(tmp_path, capsys):
 @pytest.mark.parametrize("tracked, kind, callback_fails", [
     (False, "raw", False), (False, "none", True), (True, "parsed", False),
     (True, "error", True), (True, "native_error", False),
-    (True, "pending", True), (True, "missing", False), (True, "transfer", False),
+    (True, "pending", True), (True, "missing", False), (True, "discovery_error", False),
     (True, "interrupt", False), (True, "read_interrupt", False),
 ])
 def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, monkeypatch, tracked, kind, callback_fails, caplog):
@@ -74,13 +74,13 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, monkeyp
     output = tmp_path / "out"
     candidate = RunRecord.new(directory=tmp_path, files=FileManifest.from_declarations(
         directory=tmp_path, output_file=output))
-    error = OSError("raw transfer exception") if kind == "transfer" else ValueError("parser failed")
+    error = OSError("raw discovery exception") if kind == "discovery_error" else ValueError("parser failed")
     interrupted = kind in ("interrupt", "read_interrupt")
     processor = interrupted or kind in ("none", "parsed", "error", "native_error")
     if interrupted:
         error = KeyboardInterrupt("processor interrupted after claim")
-    raises = {"error": ValueError, "pending": ProcessingPending, "missing": OSError, "transfer": OSError}.get(kind)
-    if kind == "transfer":
+    raises = {"error": ValueError, "pending": ProcessingPending, "missing": OSError, "discovery_error": OSError}.get(kind)
+    if kind == "discovery_error":
         monkeypatch.setattr(file_session, "collect_results", lambda *args, **kwargs: (args[1], error))
     code = 7 if kind == "native_error" else 0
     state = kkrunner.RunState.FAILED if code else kkrunner.RunState.FINISHED
@@ -162,7 +162,7 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, monkeyp
             with pytest.raises(raises) as caught:
                 run.run(**options)
             assert run.exception is caught.value and run.result is None
-            if kind in ("error", "transfer"):
+            if kind in ("error", "discovery_error"):
                 assert caught.value is error
         else:
             assert run.run(**options) is run.result
@@ -181,11 +181,11 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, monkeyp
     assert ("Completion observer failed" in caplog.text) is callback_fails
     assert (record.state, record.return_code, record.failure_phase) == (state, code, FailurePhase.EXECUTION if code else None)
     assert captured == ([record.files] if processor else [])
-    phase = {"error": FailurePhase.POSTPROCESSING, "missing": FailurePhase.DISCOVERY, "transfer": FailurePhase.FILES}.get(kind)
+    phase = {"error": FailurePhase.POSTPROCESSING, "missing": FailurePhase.FILES, "discovery_error": FailurePhase.DISCOVERY}.get(kind)
     expected = (kkrunner.RunFileState.FAILED if phase else kkrunner.RunFileState.READY if kind == "pending"
                 else kkrunner.RunFileState.POSTPROCESSED if processor else kkrunner.RunFileState.DONE)
     assert record.file_state == expected and record.file_failure_phase == phase
-    if kind in ("error", "transfer"):
+    if kind in ("error", "discovery_error"):
         assert record.file_message == str(error)
     if tracked:
         assert (record.finished_at is None) == (kind == "pending")
