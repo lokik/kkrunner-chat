@@ -425,6 +425,8 @@ def test_literal_and_pattern_cleanup_and_discovery_keep_distinct_roles(tmp_path,
           for value in (object(), 1)),
         *((role, FileSpec("*.dat", kind="pattern"), "named file role")
           for role in ("input_file", "stdin", "output_file", "error_file")),
+        *((role, FileSpec("directory", kind="directory"), "stream must declare a file")
+          for role in ("stdin", "output_file", "error_file")),
         *((role, FileSpec("uncollected", collect=False), "collect=False")
           for role in ("input_files", "cache_files", "output_file", "error_file")),
     )),

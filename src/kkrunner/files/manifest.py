@@ -352,7 +352,9 @@ class FileManifest:
             if isinstance(value, FileSpec):
                 if (literal or stream) and value.kind == "pattern":
                     raise ValueError("A named file role cannot use a pattern declaration")
-                kind = "file" if stream else "tree" if value.kind == "directory" else value.kind
+                if stream and value.kind == "directory":
+                    raise ValueError("A stream must declare a file, not a directory")
+                kind = "tree" if value.kind == "directory" else value.kind
                 return FileEntry(local_path=path, optional=value.optional and not stream,
                                  kind=kind, write=value.write)
             from io import IOBase
@@ -367,7 +369,7 @@ class FileManifest:
         for role, value in chain((("primary", input_file),),
                                  (("input", value) for value in input_files),
                                  (("stdin", stdin),)):
-            entry = declared_entry(value, required=role != "stdin", literal=role != "input")
+            entry = declared_entry(value, required=role != "stdin", literal=role != "input", stream=role == "stdin")
             if entry is None:
                 continue
             if role == "primary" and entry.optional:
