@@ -230,10 +230,10 @@ class Run:
             try:
                 _close_distinct(handles)
             except BaseException as exc:
-                if complete:
-                    if not isinstance(exc, Exception):
-                        raise
+                if complete and isinstance(exc, Exception):
                     file_error = exc
+                elif complete:
+                    raise
                 elif error is None:
                     error = exc
                 else:
@@ -241,12 +241,9 @@ class Run:
             if complete:
                 record = self._record
                 if record.collection_pending():
-                    collecting = record.file_state.is_finalizing
-                    record, file_error = finish_files(
-                        record, commit=self._commit_record, close_error=file_error,
-                    )
-                    # Only a successfully published collection permits receipt cleanup.
-                    acknowledge = collecting
+                    finished, file_error = finish_files(record, commit=self._commit_record, close_error=file_error)
+                    acknowledge = record.file_state.is_finalizing
+                    record = finished
                 if file_error is None and record.file_state == RunFileState.READY and self._process_result is not None:
                     record, result = complete_processing(
                         self._commit_record(RunRecord.update_files, file_state=RunFileState.POSTPROCESSING),
@@ -256,7 +253,9 @@ class Run:
                     record.is_active and not record.state.is_terminal and error is None
                 ):
                     result = captured_outcome(record)
-                elif record.state.is_terminal or record.file_state == RunFileState.POSTPROCESSED:
+                elif error is None and file_error is None and (
+                    record.state.is_terminal or record.file_state == RunFileState.POSTPROCESSED
+                ):
                     pending = {
                         RunFileState.POSTPROCESSED: "Another observer processed this Run",
                         RunFileState.WAITING: "Backend output is still being published",
@@ -270,12 +269,12 @@ class Run:
                     error = file_error
                 if error is None and record.file_state == RunFileState.FAILED:
                     error = RuntimeError(record.file_message or "Run file processing failed")
-            elif error is not None:
-                absent = (isinstance(error, SubmissionNotStarted) or record.state == RunState.NEW
-                          or (record.state == RunState.CANCELLED and record.execution.backend_id is None))
-                if absent and record.is_active:
+            elif error is not None and record.execution.backend_id is None and (
+                record.state in (RunState.NEW, RunState.CANCELLED) or record.failure_phase == FailurePhase.LAUNCH
+            ):
+                if record.is_active:
                     self._commit_record(RunRecord.settle_collection, skip=True, collection_error=error)
-                if absent and record.state == RunState.CANCELLED:
+                if record.state == RunState.CANCELLED:
                     raise asyncio.CancelledError("Run was cancelled before submission") from error
         except BaseException as exc:
             record, error = self._record, exc
@@ -291,11 +290,11 @@ class Run:
         self._exception = ProcessingPending(pending) if error is None and pending is not None else error
         if complete:
             self.result, self._settled = result, True
-            try:
-                if self.callback is not None:
+            if self.callback is not None:
+                try:
                     self.callback(record, result)
-            except Exception:
-                _logger.exception("Completion observer failed")
+                except Exception:
+                    _logger.exception("Completion observer failed")
         if self._exception is not None:
             raise self._exception
         return result
@@ -333,8 +332,8 @@ class Run:
             if self.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled before preprocessing")
             if self._preprocess is not None:
-                self._preprocess()
-                self._preprocess = None
+                preprocess, self._preprocess = self._preprocess, None
+                preprocess()
             if self.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled during preprocessing")
             # The active submission owns output handles from the first file use.
@@ -456,7 +455,7 @@ class Run:
 
     def run(self, *, validate_inputs=None, on_submitted=None):
         """Execute and wait in the calling thread."""
-        if self._settled or self._spec is None or self.backend_id is not None:
+        if self._spec is None or self.backend_id is not None:
             return self.wait()
         return self._submit_impl(validate_inputs, on_submitted=on_submitted)
 
