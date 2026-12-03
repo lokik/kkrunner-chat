@@ -6,7 +6,6 @@ from tests._helpers import execution_configuration, configured_run
 
 import kkrunner.client.file_session as file_session_module
 import sys
-from pathlib import Path
 
 import pytest
 
