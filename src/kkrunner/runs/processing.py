@@ -131,8 +131,7 @@ def finish_files(record, *, commit=None, close_error=None, collect=True, retriev
 
     error, observed = close_error, None
     files, target = record.files, record.execution.target
-    producer_error = record.file_message if record.file_failure_phase == FailurePhase.OUTPUT else None
-    skip = error is None and producer_error is None and record.failure_phase == FailurePhase.LAUNCH
+    producer_error, skip = record.collection_preflight(error)
     if (error is None and producer_error is None and not skip
             and files.outputs.captured_at is None and not files.outputs.first_failed_file):
         if not collect or not target.available or (
@@ -156,7 +155,7 @@ def finish_files(record, *, commit=None, close_error=None, collect=True, retriev
             record = commit(RunRecord.update_files, files=files)
             files = record.files
 
-        skip = error is None and record.failure_phase == FailurePhase.LAUNCH
+        _, skip = record.collection_preflight(error)
         if error is None and not skip:
             files, error = collect_results(
                 target, files, sync=record.durable,

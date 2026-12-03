@@ -219,13 +219,11 @@ class RunRecord:
                 # The producer supplied its final decision, not a file plan.
                 # Discovery and collection retain the same file reservation.
                 error = status.file_error
-                if native.is_terminal:
-                    if status.publication_observed or (recover_unobserved and status.output_pending is None):
-                        changes["file_state"] = RunFileState.FINALIZING
-                    elif status.output_pending is not False:
-                        error = None
-                    else:
-                        return _changed_record(latest, **changes)
+                if native.is_terminal and (status.publication_observed
+                        or recover_unobserved and status.output_pending is None):
+                    changes["file_state"] = RunFileState.FINALIZING
+                elif status.output_pending is not False:
+                    error = None
                 elif error is None and not (
                     native in (RunState.QUEUED, RunState.RUNNING) and latest.file_failure_phase == FailurePhase.OUTPUT
                 ):
@@ -286,12 +284,18 @@ class RunRecord:
             raise ValueError("File collection requires a confirmed exit")
         raise ValueError("Backend output has not been confirmed ready for collection")
 
+    def collection_preflight(self, error):
+        """Use the native and producer facts of this snapshot before file I/O."""
+        producer_error = self.file_message if self.file_failure_phase == FailurePhase.OUTPUT else None
+        return producer_error, error is None and producer_error is None and self.failure_phase == FailurePhase.LAUNCH
+
     def _collection_fields(self, *, files=None, collection_error=None, skip=False):
         """Classify collection evidence; skip confirms that no producer was started."""
-        producer_error = self.file_message if not skip and self.file_failure_phase == FailurePhase.OUTPUT else None
+        producer_error, no_producer = self.collection_preflight(collection_error)
         files = self.files if files is None else files
-        skip = skip or (producer_error is None and collection_error is None and self.failure_phase == FailurePhase.LAUNCH)
+        skip = skip or no_producer
         if skip:
+            producer_error = None
             files = files.with_outputs(files.outputs.publish_results(pending=("skipped", None)))
             collection_error = collection_error if self.state == RunState.NEW else None
         phase = message = None
@@ -371,12 +375,6 @@ class RunRecord:
             file_state = RunFileState.DONE
         return _changed_record(self, files=files, file_state=file_state,
                                file_failure_phase=file_failure_phase, file_message=file_message)
-
-    def recover_preprocessing(self):
-        """Settle an abandoned preprocessing reservation under file ownership."""
-        return self._update(lambda latest: latest._with_files(**latest._collection_fields(
-            skip=True, collection_error="Client preprocessing was interrupted before submission",
-        )) if latest.file_state == RunFileState.PREPROCESSING else latest)
 
     def publish_restored_files(self, updates):
         """Publish restored availability without replacing captured identities."""

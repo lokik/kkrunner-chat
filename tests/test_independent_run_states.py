@@ -211,9 +211,9 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
             assert (tmp_path / "out").read_text() == "stale output"
         # Confirmed native facts never require another file reservation after settlement.
         monkeypatch.setattr(run_observation, "file_ownership", unexpected)
-        assert run_observation.apply_file_observation(
-            confirmed, status=ExecutionStatus(confirmed.state, confirmed.return_code)
-        ) == confirmed
+        for pending in (False, None):
+            assert run_observation.apply_file_observation(confirmed, status=ExecutionStatus(
+                confirmed.state, confirmed.return_code, output_pending=pending)) == confirmed
 
 
 @pytest.mark.parametrize("mode", ["raw", "tracked", "durable", "processor", "validator", "mutated"])
