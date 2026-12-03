@@ -13,30 +13,75 @@ import pytest
 
 from kkrunner import ExecutionSpec, RunState
 from kkrunner.backends import DirectBackend
-@pytest.mark.parametrize("operation, detached, store_stdout, store_stderr", [
-    ("run", True, True, True), ("submit", True, True, True), ("exited", True, True, True),
-    *(("run", False, out, err) for out in (False, True) for err in (False, True)),
+@pytest.mark.parametrize("operation, detached, store_stdout, store_stderr, borrowed_role", [
+    ("run", True, True, True, None), ("submit", True, True, True, None), ("exited", True, True, True, None),
+    *(("run", False, out, err, None) for out in (False, True) for err in (False, True)),
+    *(("merged", detached, True, True, role) for detached, role in
+      ((False, None), (True, None), (False, "out"), (True, "err"), (False, "symlink"))),
 ])
-def test_direct_accepts_owned_input_streams(tmp_path, monkeypatch, operation, detached, store_stdout, store_stderr):
+def test_direct_accepts_owned_input_streams(tmp_path, monkeypatch, operation, detached, store_stdout, store_stderr, borrowed_role):
     from contextlib import ExitStack
 
     if operation in ("submit", "exited") and not sys.platform.startswith("linux"):
         pytest.skip("This test requires a verifiable Linux process identity")
-    data = b"input bytes" if detached else b"x" * (256 * 1024)
+    merged = operation == "merged"
+    data = b"out" if merged else b"input bytes" if detached else b"x" * (256 * 1024)
     source = tmp_path / "input"
     source.write_bytes(data)
     stdout, stderr = tmp_path / "out", tmp_path / "err"
     observed = {"out": [], "err": []}
+    primary = None
+    if merged:
+        from kkrunner.files.streams import open_new_output
+
+        primary = tmp_path / "input.pot"
+        primary.write_text("potential")
+        stdout = tmp_path / "nested/out"
+        stdout.parent.mkdir()
+        stdout.write_bytes(b"old\n")
+        original, alias = stdout, tmp_path / "previous"
+        alias.hardlink_to(stdout)
+        if borrowed_role == "symlink":
+            stdout = original.with_name("link")
+            stdout.symlink_to(original)
+
+            def fail(*args):
+                raise PermissionError("cannot publish new output")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(os, "replace", fail)
+                with pytest.raises(PermissionError, match="cannot publish new output"):
+                    open_new_output(stdout)
+            assert set(stdout.parent.iterdir()) == {original, stdout}
+            assert original.read_bytes() == alias.read_bytes() == b"old\n"
+        stderr = stdout
     with ExitStack() as stack:
-        stdin = stack.enter_context(source.open("rb") if detached else io.BytesIO(data))
-        out = stack.enter_context(stdout.open("wb")) if store_stdout else None
-        err = stack.enter_context(stderr.open("wb")) if store_stderr else None
-        spec = ExecutionSpec.from_declarations(
-            (sys.executable, "-c",
-             "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read()); print('error', file=sys.stderr)"),
-            directory=tmp_path, stdin=stdin, output_file=out, error_file=err)
+        if merged:
+            stdin = source
+            handle = stack.enter_context(stdout.open("wb")) if borrowed_role in ("out", "err") else None
+            previous = stack.enter_context(alias.open("rb"))
+            out = handle if borrowed_role == "out" else stdout
+            err = handle if borrowed_role == "err" else str(stdout.relative_to(tmp_path))
+        else:
+            stdin = stack.enter_context(source.open("rb") if detached else io.BytesIO(data))
+            out = stack.enter_context(stdout.open("wb")) if store_stdout else None
+            err = stack.enter_context(stderr.open("wb")) if store_stderr else None
+        program = ("import sys; from pathlib import Path; assert Path('input.pot').read_text() == 'potential'; "
+                   "print(sys.stdin.read()); print('err', file=sys.stderr)" if merged else
+                   "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read()); print('error', file=sys.stderr)")
+        spec = ExecutionSpec.from_declarations((sys.executable, "-c", program), directory=tmp_path,
+            input_file=primary, stdin=stdin, output_file=out, error_file=err)
+        if merged and not detached and borrowed_role is None:
+            from kkrunner.files import FileMapping
+            from .transfer_helpers import LoopbackSshTransport
+
+            remote_spec = ExecutionSpec.from_declarations(spec.argv, directory=tmp_path,
+                output_file=stdout, error_file=stdout, mapping=FileMapping(tmp_path, tmp_path / "remote"))
+            with pytest.raises(ValueError, match="distinct output files"):
+                configured_run(execution_configuration(DirectBackend, target=LoopbackSshTransport()), remote_spec).run()
+            assert stdout.read_bytes() == b"old\n" and not (tmp_path / "remote").exists()
         run = configured_run(execution_configuration(DirectBackend), spec, detached=detached)
-        if not detached:
+        if not detached and not merged:
             run.add_output_listener(lambda chunk, kind: observed[kind].append(chunk))
         if operation in ("submit", "exited"):
             children = []
@@ -64,6 +109,17 @@ def test_direct_accepts_owned_input_streams(tmp_path, monkeypatch, operation, de
         else:
             assert run.run().return_code == 0
         assert run.state == RunState.FINISHED
+        if merged:
+            assert sorted(stdout.read_bytes().splitlines()) == [b"err", b"out"]
+            assert primary.read_text() == "potential" and source.read_bytes() == data
+            if handle is not None:
+                assert handle.closed and stdout.samefile(alias)
+            else:
+                assert previous.read() == alias.read_bytes() == b"old\n"
+                assert not stdout.samefile(alias)
+            if borrowed_role == "symlink":
+                assert stdout.is_symlink() and original.read_bytes() == stdout.read_bytes()
+            return
         for path, handle, expected in ((stdout, out, data), (stderr, err, b"error\n")):
             assert path.exists() is (handle is not None)
             if handle is not None:

@@ -14,63 +14,6 @@ from kkrunner.backends import DirectBackend, SupervisedBackend
 from kkrunner.targets import SshTarget
 
 
-@pytest.mark.parametrize("detached, borrowed_role", [
-    (False, None), (True, None), (False, "out"), (True, "err"), (False, "symlink"),
-])
-def test_direct_merged_named_output(tmp_path, monkeypatch, detached, borrowed_role):
-    from contextlib import nullcontext
-
-    path = tmp_path / "nested" / "out"
-    path.parent.mkdir()
-    path.write_bytes(b"old\n")
-    alias = tmp_path / "previous"
-    alias.hardlink_to(path)
-    symlink = borrowed_role == "symlink"
-    original = path
-    if symlink:
-        import os
-        from kkrunner.files.streams import open_new_output
-
-        path = path.with_name("link")
-        path.symlink_to(original)
-        def fail(*args):
-            raise PermissionError("cannot publish new output")
-
-        with monkeypatch.context() as patch:
-            patch.setattr(os, "replace", fail)
-            with pytest.raises(PermissionError, match="cannot publish new output"):
-                open_new_output(path)
-        assert set(path.parent.iterdir()) == {original, path}
-        assert original.read_bytes() == alias.read_bytes() == b"old\n"
-    primary, stdin = tmp_path / "input.pot", tmp_path / "input.txt"
-    primary.write_text("potential")
-    stdin.write_text("out")
-    with path.open("wb") if borrowed_role in ("out", "err") else nullcontext() as handle, alias.open("rb") as previous:
-        spec = ExecutionSpec.from_declarations(
-            (sys.executable, "-c", "import sys; from pathlib import Path; "
-             "assert Path('input.pot').read_text() == 'potential'; print(sys.stdin.read()); print('err', file=sys.stderr)"),
-            directory=tmp_path, input_file=primary, stdin=stdin, output_file=handle if borrowed_role == "out" else path,
-            error_file=handle if borrowed_role == "err" else str(path.relative_to(tmp_path)))
-        if not detached and borrowed_role is None:
-            from .transfer_helpers import LoopbackSshTransport
-            remote_spec = ExecutionSpec.from_declarations(spec.argv, directory=tmp_path,
-                output_file=path, error_file=path, mapping=FileMapping(tmp_path, tmp_path / "remote"))
-            with pytest.raises(ValueError, match="distinct output files"):
-                configured_run(execution_configuration(DirectBackend, target=LoopbackSshTransport()), remote_spec).run()
-            assert path.read_bytes() == b"old\n" and not (tmp_path / "remote").exists()
-        run = configured_run(execution_configuration(DirectBackend), spec, detached=detached)
-        assert run.run().return_code == 0
-        assert sorted(path.read_bytes().splitlines()) == [b"err", b"out"]
-        assert primary.read_text() == "potential" and stdin.read_text() == "out"
-        if handle is not None:
-            assert handle.closed and path.samefile(alias)
-        else:
-            assert previous.read() == alias.read_bytes() == b"old\n"
-            assert not path.samefile(alias)
-        if symlink:
-            assert path.is_symlink() and original.read_bytes() == path.read_bytes()
-
-
 @pytest.mark.parametrize("remote,backend,detached,subscription", [
     (False, SupervisedBackend, False, "never"),
     (True, SupervisedBackend, False, "during"),
