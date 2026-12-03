@@ -88,14 +88,6 @@ def _recorded(local, remote, name, *, source=None, digest=True):
     return FileEntry(path, target, version=version)
 
 
-def _one_result_history(tmp_path, manager=None, *, filesystem_id=None):
-    local, remote = paired_directories(tmp_path)
-    entry = _recorded(local, remote, "result.out")
-    files = FileManifest(mapping=FileMapping(local, remote, filesystem_id=filesystem_id),
-        outputs=named_outputs(stdout=entry, concrete=True, captured_at="2026-10-13T08:00:00+00:00"))
-    return _history(tmp_path, files, manager=manager, return_code=0)
-
-
 def test_fetch_rejects_local_symlink_escape(tmp_path, monkeypatch):
     local, remote, outside = (tmp_path / name for name in ("local", "remote", "outside"))
     local.mkdir()
@@ -237,8 +229,8 @@ def test_historical_batch_preserves_confirmed_versions_and_independent_member_fa
     assert retried.files.outputs.versions_by_path() == restored.files.outputs.versions_by_path()
 
 
-@pytest.mark.parametrize("collision", [False, True])
-def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatch, collision):
+@pytest.mark.parametrize("failure", [None, "collision", "transfer", "history"])
+def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatch, failure):
     """The same temporary reservation protects all paths without holding submission locks."""
     from kkrunner import MemoryRunStore
     from kkrunner.runs import DuplicateSubmissionError
@@ -247,11 +239,15 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
     disk, memory = RunStore(tmp_path / "runs"), MemoryRunStore()
     manager = RunManager(disk, conflict_stores=(memory,))
     other = RunManager(memory, conflict_stores=(disk,))
-    manager, record = _one_result_history(tmp_path, manager, filesystem_id="cluster-fs")
-    entry = record.files.outputs.stdout
+    work, remote = paired_directories(tmp_path)
+    entry, second = (_recorded(work, remote, name) for name in ("result[1].dat", "result[2].dat"))
+    files = FileManifest(mapping=FileMapping(work, remote, filesystem_id="cluster-fs"),
+        outputs=named_outputs((second,), stdout=entry, concrete=True, captured_at="2026-10-13T08:00:00+00:00"))
+    manager, record = _history(tmp_path, files, manager=manager, backend=BackendConfig("removed-backend"), return_code=0)
     path, source = Path(entry.local_path), Path(entry.remote_path)
-    work, remote, version = path.parent, source.parent, entry.version
     target = record.execution.target
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions",
+                        lambda *_: pytest.fail("File retrieval must not reconstruct a backend"))
     directory_reader = RunRecord.new(directory=work, files=FileManifest(
         input_declarations=(FileEntry(work, kind="directory"),)))
     _, input_history = _history(tmp_path, FileManifest(
@@ -293,7 +289,7 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
         downloading.set()
         assert release.wait(5)
         result = original_stream(target, operation, *args, **kwargs)
-        if collision:
+        if failure == "collision":
             path.write_text("another producer")
         return result
 
@@ -321,7 +317,25 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
                              outputs=named_outputs(stdout=FileEntry(work / "unrelated.out"))))):
             assert reserve_submitting(other, proposed).state == RunState.SUBMITTING
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    published = []
+    publish = transfer._publish_staged_file
+
+    def interrupt_second(temporary, destination, **kwargs):
+        if published:
+            raise KeyboardInterrupt
+        result = publish(temporary, destination, **kwargs)
+        published.append(str(destination))
+        return result
+
+    def fail_history_write(candidate, updater):
+        assert all(member.availability_state == "available" for member in updater(candidate).files.outputs.entries)
+        raise OSError("history is read-only")
+
+    with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=2) as pool:
+        if failure == "transfer":
+            patch.setattr(transfer, "_publish_staged_file", interrupt_second)
+        elif failure == "history":
+            patch.setattr(disk, "_update", fail_history_write)
         future = pool.submit(manager.retrieve_result_files, record)
         try:
             assert downloading.wait(5)
@@ -336,11 +350,35 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
             pool.submit(submit).result(timeout=3)
         finally:
             release.set()
-        restored = future.result(timeout=5)
-    assert restored.state == RunState.FINISHED
-    assert path.read_text() == ("another producer" if collision else "result.out")
-    assert restored.files.outputs.stdout.availability_state == ("failed" if collision else "available")
-    assert restored.files.outputs.stdout.version == version
+        if failure in ("transfer", "history"):
+            with pytest.raises(KeyboardInterrupt if failure == "transfer" else OSError,
+                               match="history is read-only" if failure == "history" else None):
+                future.result(timeout=5)
+        else:
+            assert future.result(timeout=5) == disk.get(record.id)
+    restored = disk.get(record.id)
+    if failure == "history":
+        assert restored == record
+        for member in (entry, second):
+            destination = Path(member.local_path)
+            assert destination.read_text() == destination.name
+            destination.unlink()
+    elif failure == "transfer":
+        assert len(published) == 1
+        for member in restored.files.outputs.entries:
+            destination = Path(member.local_path)
+            assert (member.availability_state == "available") == destination.exists() == (member.local_path in published)
+    if failure in ("transfer", "history"):
+        restored = RunManager().retrieve_result_files(restored)
+    assert restored.state == RunState.FINISHED and restored == disk.get(record.id)
+    assert path.read_text() == ("another producer" if failure == "collision" else path.name)
+    assert Path(second.local_path).read_text() == Path(second.local_path).name
+    assert restored.files.outputs.stdout.availability_state == ("failed" if failure == "collision" else "available")
+    assert restored.files.outputs.entries == tuple(replace(member,
+        availability_state="failed" if failure == "collision" and member == entry else "available",
+        **({"availability_message": restored.files.outputs.stdout.availability_message}
+           if failure == "collision" and member == entry else {})) for member in record.files.outputs.entries)
+    assert restored.files.outputs.versions_by_path() == record.files.outputs.versions_by_path()
     assert not tuple(work.glob(".*.tmp"))
     assert {r.id for r in disk.runs()} == {r.id for r in previous_history}
     assert reservation not in independent.conflicts(writer)
@@ -727,56 +765,3 @@ def test_collection_preserves_previous_identity(tmp_path, case):
             assert first.read_text() == content
         else:
             assert not first.exists()
-
-
-@pytest.mark.parametrize("failure", ["transfer", "history"])
-def test_historical_publication_preserves_completed_members(tmp_path, monkeypatch, failure):
-    local, remote = paired_directories(tmp_path)
-    entries = tuple(_recorded(local, remote, name) for name in ("result[1].dat", "result[2].dat"))
-    files = FileManifest(mapping=FileMapping(local, remote),
-        outputs=OutputFiles(declarations=None, members=entries, captured_at="2026-10-13T08:00:00+00:00"))
-    manager, record = _history(tmp_path, files, backend=BackendConfig("removed-backend"), return_code=0)
-    reader = RunManager()
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions",
-                        lambda *_: pytest.fail("File retrieval must not reconstruct a backend"))
-    publish = transfer._publish_staged_file
-    published = []
-
-    def interrupt_second(temporary, destination, **kwargs):
-        if published:
-            raise KeyboardInterrupt
-        result = publish(temporary, destination, **kwargs)
-        published.append(str(destination))
-        return result
-
-    def fail_history_write(candidate, updater):
-        assert all(entry.availability_state == "available" for entry in updater(candidate).files.outputs.entries)
-        raise OSError("history is read-only")
-
-    with monkeypatch.context() as patch:
-        if failure == "transfer":
-            patch.setattr(transfer, "_publish_staged_file", interrupt_second)
-        else:
-            patch.setattr(manager.store, "_update", fail_history_write)
-        with pytest.raises(KeyboardInterrupt if failure == "transfer" else OSError,
-                           match=None if failure == "transfer" else "history is read-only"):
-            reader.retrieve_result_files(record)
-    current = manager.store.get(record.id)
-    if failure == "history":
-        assert current == record
-        for entry in entries:
-            path = Path(entry.local_path)
-            assert path.read_text() == path.name
-            path.unlink()
-    else:
-        assert len(published) == 1
-        for entry in current.files.outputs.entries:
-            path = Path(entry.local_path)
-            complete = entry.local_path in published
-            assert (entry.availability_state == "available") == path.exists() == complete
-            if complete:
-                assert path.read_text() == path.name
-    restored = reader.retrieve_result_files(current)
-    assert manager.store.get(record.id) == restored
-    assert restored.files.outputs.members == tuple(replace(entry, availability_state="available") for entry in entries)
-    assert all(Path(entry.local_path).read_text() == Path(entry.local_path).name for entry in entries)
