@@ -409,11 +409,13 @@ def test_collection_keeps_native_outcome_and_existing_file_diagnostics(
     elif route == "missing":
         assert stdout.availability_state == ("failed" if code == 0 else "skipped")
     else:
-        assert saved.file_state == RunFileState.FAILED and saved.files.outputs.captured_at is None
+        assert saved.file_state == RunFileState.FAILED
+        assert (saved.files.outputs.captured_at is not None) == tracked
+        assert stdout.availability_state == "failed"
         expected_phase, message = {
             "sync_failure": (FailurePhase.FILES, "cannot synchronize diagnostic"),
-            "shared_failure": (FailurePhase.DISCOVERY, "file observation failed"),
-            "remote_failure": (FailurePhase.DISCOVERY, "file observation failed"),
+            "shared_failure": (FailurePhase.FILES, "file observation failed"),
+            "remote_failure": (FailurePhase.FILES, "file observation failed"),
             "cleanup": (FailurePhase.DISCOVERY, "close failed"),
             "output_error": (FailurePhase.OUTPUT, producer_error),
         }[route]
@@ -421,7 +423,6 @@ def test_collection_keeps_native_outcome_and_existing_file_diagnostics(
         if tracked:
             assert message in saved.file_message
         else:
-            assert stdout.availability_state == "failed"
             assert str(error) == saved.file_message == message
             if producer_error is None:
                 assert error is close_error
