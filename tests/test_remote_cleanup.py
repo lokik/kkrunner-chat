@@ -156,6 +156,38 @@ def test_directory_cleanup_rejects_unconfirmed_members(tmp_path, monkeypatch):
     (other / "data").touch()
     (root / "alias").symlink_to(other, target_is_directory=True)
     (root / "z").touch()
+    from kkrunner.files.fingerprints import file_fingerprint
+
+    first, second = other / "data", nested / "original"
+    # Both files are already members of the directory preview. Exercise
+    # exact-file approval against changes not detectable from size/mtime.
+    for change in ("contents", "mode", "unchanged"):
+        for require_all in ((True,) if change == "unchanged" else (True, False)):
+            first.write_text("first")
+            second.write_text("before")
+            files = dict.fromkeys(map(str, (first, second)), "file")
+            preview = remote_file_cleanup(files)
+            assert preview[1]["fingerprint"] == list(file_fingerprint(second))
+            if change == "unchanged":
+                for fingerprint_type in (list, tuple):
+                    reply, = remote_file_cleanup({str(second): "file"},
+                        expected={str(second): fingerprint_type(preview[1]["fingerprint"])})
+                    assert reply["status"] == "changed" and second.read_text() == "before"
+            elif change == "contents":
+                info = second.stat()
+                second.write_text("after!")
+                os.utime(second, ns=(info.st_atime_ns, info.st_mtime_ns))
+            else:
+                second.chmod(second.stat().st_mode ^ 0o100)
+            result = remote_file_cleanup(files, expected=dict(zip(files, preview)), require_all=require_all)
+            changed = change != "unchanged"
+            assert [item["status"] for item in result] == [
+                "skipped" if changed and require_all else "deleted", "changed" if changed else "deleted"]
+            assert first.exists() is (changed and require_all) and second.exists() is changed
+            if not first.exists():
+                assert remote_file_cleanup({str(first): "file"})[0]["status"] == "missing"
+    first.touch()
+    second.write_text("data")
     paths = (str(nested / "original"), str(other), "/" + str(root), str(nested), str(root))
     kinds = dict(zip(paths, ("file", "directory", "directory", "directory", "directory")))
     for changed in ("root", "nested", PermissionError, FileNotFoundError, None):
@@ -188,37 +220,3 @@ def test_directory_cleanup_rejects_unconfirmed_members(tmp_path, monkeypatch):
             added.unlink()
         assert (nested / "original").read_text() == "data"
         assert (other / "data").exists()
-
-
-@pytest.mark.parametrize("change, require_all", [
-    ("contents", True), ("contents", False), ("mode", True), ("mode", False), ("unchanged", True),
-])
-def test_cleanup_checks_complete_fingerprints(tmp_path, change, require_all):
-    from kkrunner.files.fingerprints import file_fingerprint
-
-    first, second = tmp_path / "first", tmp_path / "second"
-    first.write_text("first")
-    second.write_text("before")
-    paths = tuple(map(str, (first, second)))
-    preview = remote_file_cleanup(dict.fromkeys(paths, "file"))
-    assert preview[1]["fingerprint"] == list(file_fingerprint(second))
-    if change == "unchanged":
-        for fingerprint_type in (list, tuple):
-            reply, = remote_file_cleanup({str(second): "file"},
-                expected={str(second): fingerprint_type(preview[1]["fingerprint"])})
-            assert reply["status"] == "changed" and second.read_text() == "before"
-    if change == "contents":
-        info = second.stat()
-        second.write_text("after!")
-        os.utime(second, ns=(info.st_atime_ns, info.st_mtime_ns))
-    elif change == "mode":
-        second.chmod(second.stat().st_mode ^ 0o100)
-    result = remote_file_cleanup(dict.fromkeys(paths, "file"), expected=dict(zip(paths, preview)), require_all=require_all)
-    changed = change != "unchanged"
-    assert [item["status"] for item in result] == [
-        "skipped" if changed and require_all else "deleted", "changed" if changed else "deleted",
-    ]
-    assert first.exists() is (changed and require_all)
-    assert second.exists() is changed
-    if not first.exists():
-        assert remote_file_cleanup({str(first): "file"})[0]["status"] == "missing"

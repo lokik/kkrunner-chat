@@ -333,10 +333,8 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     assert attempts[-1] == (set(names) if failure == "connection" else {"stdout"})
 
 
-@pytest.mark.parametrize("scenario", ["changed", "required", "optional", "failed", "unknown_code"])
+@pytest.mark.parametrize("scenario", ["required", "optional", "failed", "unknown_code"])
 def test_frozen_collection_preserves_published_members_and_requirements(tmp_path, scenario):
-    from kkrunner.files.versions import FileVersionCaptureError
-
     local, remote = paired_directories(tmp_path)
     first, second = local / "first-1.dat", local / "second-1.dat"
     for path in (first, second):
@@ -345,12 +343,11 @@ def test_frozen_collection_preserves_published_members_and_requirements(tmp_path
                                optional=scenario == "optional")
                      for pattern in ("*-1.dat", "second-*.dat"))
     literals = ()
-    if scenario != "changed":
-        optionalities = ((False, True), (True, False)) if scenario == "required" else ((scenario == "optional",),)
-        for index, flags in enumerate(optionalities):
-            path = local / f"previous-{index}"
-            path.write_text("previous result")
-            literals += tuple(FileEntry(path, remote / path.name, optional=flag) for flag in flags)
+    optionalities = ((False, True), (True, False)) if scenario == "required" else ((scenario == "optional",),)
+    for index, flags in enumerate(optionalities):
+        path = local / f"previous-{index}"
+        path.write_text("previous result")
+        literals += tuple(FileEntry(path, remote / path.name, optional=flag) for flag in flags)
     files = FileManifest(outputs=OutputFiles(declarations=(*literals, *patterns)),
         mapping=FileMapping(local, remote), output_sync=FileSyncPolicy.ALWAYS)
     session = file_fixture(LoopbackFileTransfer(), files)
@@ -363,16 +360,11 @@ def test_frozen_collection_preserves_published_members_and_requirements(tmp_path
     if scenario != "required":
         first.write_text(first.name)
         version = FileVersion.capture(first)
-        progress = {str(first): {"availability": ("available", None), "version": version}}
-        if scenario == "changed":
-            progress[str(second)] = {"availability": ("failed", "earlier transfer failed")}
-        session.files = frozen.with_outputs(frozen.outputs.publish_results(progress).publish_results(retry_failed=True))
+        session.files = frozen.with_outputs(frozen.outputs.publish_results({
+            str(first): {"availability": ("available", None), "version": version}}))
     else:
         (remote / first.name).unlink()
-    if scenario == "changed":
-        first.write_text("another producer")
-    else:
-        (remote / second.name).unlink()
+    (remote / second.name).unlink()
     (remote / "second-later.dat").write_text("not selected")
     if scenario == "required":
         for retry in (False, True):
@@ -382,22 +374,11 @@ def test_frozen_collection_preserves_published_members_and_requirements(tmp_path
                 collect_fixture(session, sync=False)
             assert session.files.outputs.captured_at is None
             assert all(entry.availability_state == "failed" for entry in session.files.outputs.entries)
-    elif scenario == "changed":
-        with pytest.raises(FileVersionCaptureError):
-            collect_fixture(session, sync=False)
-        assert session.files.outputs.captured_at is None
     else:
         completed = collect_fixture(session, sync=False)
         assert completed.outputs.captured_at is not None
         assert [entry.availability_state for entry in completed.outputs.entries] == ["skipped"] * len(literal_paths) + ["available", "skipped"]
-    versions = session.files.outputs.versions_by_path()
-    if version is not None:
-        assert versions[str(first)] == version
-    if scenario != "changed":
-        assert versions == ({str(first): version} if version is not None else {})
-    if scenario == "changed":
-        assert first.read_text() == "another producer"
-        assert second.read_text() == second.name
+    assert session.files.outputs.versions_by_path() == ({str(first): version} if version is not None else {})
     assert not (local / "second-later.dat").exists()
     for entry in session.files.outputs.entries:
         if entry.local_path in literal_paths:

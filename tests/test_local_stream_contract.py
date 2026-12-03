@@ -13,34 +13,47 @@ import pytest
 from kkrunner.backends import DirectBackend
 
 
-@pytest.mark.parametrize("exit_code, interruption", [(0, "cancel"), (7, "delivery_failure"), (7, "retire")])
+@pytest.mark.parametrize("stop, exit_code", [
+    ("late-cancel", 0), ("delivery_failure", 7), ("retire", 7),
+    *((stop, None) for stop in ("cancel", "eof", "acceptance_failure", "descendant", "short_write")),
+])
 @async_test
-async def test_direct_late_cancel_during_output_drain_preserves_native_exit(tmp_path, monkeypatch, exit_code, interruption):
+async def test_attached_direct_retires_owned_process_and_preserves_exit(tmp_path, monkeypatch, stop, exit_code):
     from io import BytesIO
     from kkrunner.backends.implementations.direct import backend
 
+    draining = exit_code is not None
     path = tmp_path / "out"
     before = (os.getcwd(), sys.stdout, sys.stderr, os.get_blocking(1), os.get_blocking(2))
-    entered, release, cancel_read = asyncio.Event(), asyncio.Event(), asyncio.Event()
-    confirmed = asyncio.Event()
-    original = backend.collect_piped_process
+    ready, release, cancel_read, confirmed = (asyncio.Event() for _ in range(4))
+    children = []
+    spawn, collect = backend.start_piped_process, backend.collect_piped_process
 
-    async def collect(*args, on_exit, **kwargs):
+    async def record_spawn(*args, **kwargs):
+        child, exited = await spawn(*args, **kwargs)
+        children.append((child, exited))
+        if stop == "descendant":
+            ready.set()
+        return child, exited
+
+    async def record_exit(*args, on_exit, **kwargs):
         def observed(facts):
             on_exit(facts)
             confirmed.set()
+        return await collect(*args, on_exit=observed, **kwargs)
 
-        return await original(*args, on_exit=observed, **kwargs)
-
-    monkeypatch.setattr(backend, "collect_piped_process", collect)
+    monkeypatch.setattr(backend, "start_piped_process", record_spawn)
+    monkeypatch.setattr(backend, "collect_piped_process", record_exit)
 
     class Sink(BytesIO):
         async def write(self, data):
-            assert path.read_bytes() == self.getvalue() + data
-            entered.set()
-            await release.wait()
-            if interruption == "delivery_failure":
-                raise OSError("receiver unavailable")
+            if draining:
+                assert path.read_bytes() == self.getvalue() + data
+            ready.set()
+            if draining:
+                await release.wait()
+                if stop == "delivery_failure":
+                    raise OSError("receiver unavailable")
             return super().write(data)
 
     class Control(asyncio.StreamReader):
@@ -50,114 +63,76 @@ async def test_direct_late_cancel_during_output_drain_preserves_native_exit(tmp_
                 cancel_read.set()
             return line
 
-    sink, control = Sink(), Control()
-    task = asyncio.create_task(capture_stream(DirectBackend.stream,
-        {"directory": str(tmp_path), "argv": [sys.executable, "-c",
-         f"print('output'); raise SystemExit({exit_code})"], "detached": False,
-         "output_file": str(path)},
-        stdout=sink, stderr=BytesIO(), control=control,
-    ))
-    try:
-        await asyncio.wait_for(entered.wait(), 5)
-        await asyncio.wait_for(confirmed.wait(), 5)
-        if interruption == "retire":
-            task.cancel()
-        else:
-            control.feed_data(b"cancel\n")
-            await asyncio.wait_for(cancel_read.wait(), 5)
-            release.set()
-        facts = await asyncio.wait_for(task, 5)
-        assert facts["state"] == ("finished" if exit_code == 0 else "failed")
-        assert facts["return_code"] == exit_code
-        assert sink.getvalue() == (b"output\n" if interruption == "cancel" else b"")
-        if interruption == "retire":
-            assert facts["file_error"]
-            assert facts["output_error"]
-            assert not facts.get("output_pending")
-        else:
-            assert "file_error" not in facts
-            assert facts.get("output_error") == ("receiver unavailable" if interruption == "delivery_failure" else None)
-        assert path.read_bytes() == b"output\n"
-    finally:
-        release.set()
-        await retire_task(task)
-    assert (os.getcwd(), sys.stdout, sys.stderr, os.get_blocking(1), os.get_blocking(2)) == before
-
-
-@pytest.mark.parametrize("stop", ["cancel", "eof", "acceptance_failure", "descendant", "short_write"])
-@async_test
-async def test_attached_direct_retires_owned_process_on_stop(tmp_path, monkeypatch, stop):
-    from io import BytesIO
-    from kkrunner.backends.implementations.direct import backend
-
-    ready = asyncio.Event()
-    control = asyncio.StreamReader()
-    children = []
-    original = backend.start_piped_process
-
-    async def record_spawn(*args, **kwargs):
-        child, exited = await original(*args, **kwargs)
-        children.append((child, exited))
-        if stop == "descendant":
-            ready.set()
-        return child, exited
-
-    monkeypatch.setattr(backend, "start_piped_process", record_spawn)
-
-    class Sink(BytesIO):
+    class ShortSink(BytesIO):
         def write(self, data):
-            ready.set()
-            return super().write(data)
+            return super().write(data[:1])
 
     def accepted(facts):
         if stop == "acceptance_failure":
             raise OSError("acceptance failed")
 
-    class ShortSink(BytesIO):
-        def write(self, data):
-            return super().write(data[:1])
-
+    sink, control = Sink(), Control()
     producer = ShortSink() if stop == "short_write" else None
-    sink = Sink()
-    program = ("import subprocess, sys; subprocess.Popen([sys.executable, '-c', "
-               "'import time; time.sleep(30)'])" if stop == "descendant"
-               else "print('output')" if producer is not None
-               else "import time; print('ready'); time.sleep(30)")
-    task = asyncio.create_task(capture_stream(DirectBackend.stream,
-        {"directory": str(tmp_path), "argv": [sys.executable, "-u", "-c", program], "detached": False},
+    program = (f"print('output'); raise SystemExit({exit_code})" if draining else
+               "import subprocess, sys; subprocess.Popen([sys.executable, '-c', "
+               "'import time; time.sleep(30)'])" if stop == "descendant" else
+               "print('output')" if producer is not None else
+               "import time; print('ready'); time.sleep(30)")
+    request = {"directory": str(tmp_path), "argv": [sys.executable, "-u", "-c", program], "detached": False}
+    if draining:
+        request["output_file"] = str(path)
+    task = asyncio.create_task(capture_stream(DirectBackend.stream, request,
         stdout=sink, stderr=BytesIO(), control=control, started=accepted,
-        files={"out": producer} if producer is not None else None,
-    ))
+        files={"out": producer} if producer is not None else None))
     try:
         if stop not in ("acceptance_failure", "short_write"):
             await asyncio.wait_for(ready.wait(), 5)
+            if draining:
+                await asyncio.wait_for(confirmed.wait(), 5)
             if stop == "descendant":
                 await asyncio.wait_for(asyncio.shield(children[0][1]), 5)
                 assert children[0][0].returncode == 0
-            if stop == "cancel":
+            if stop == "retire":
+                task.cancel()
+            elif stop in ("cancel", "late-cancel", "delivery_failure"):
                 control.feed_data(b"cancel\n")
+                if draining:
+                    await asyncio.wait_for(cancel_read.wait(), 5)
+                    release.set()
             else:
                 control.feed_eof()
         facts = await asyncio.wait_for(task, 5)
         child, exited = children[0]
         assert exited.done() and child.returncode is not None
-        if producer is not None:
+        if draining:
+            assert facts["state"] == ("finished" if exit_code == 0 else "failed")
+            assert facts["return_code"] == exit_code
+            assert sink.getvalue() == (b"output\n" if stop == "late-cancel" else b"")
+            if stop == "retire":
+                assert facts["file_error"] and facts["output_error"] and not facts.get("output_pending")
+            else:
+                assert "file_error" not in facts
+                assert facts.get("output_error") == ("receiver unavailable" if stop == "delivery_failure" else None)
+            assert path.read_bytes() == b"output\n"
+        elif producer is not None:
             assert facts["state"] in ("finished", "failed") and facts["return_code"] is not None
             assert facts["file_error"] == "Failed to write process output: Incomplete process output write"
             assert "output_error" not in facts
             assert producer.getvalue() == b"o" and sink.getvalue() == b""
         else:
             assert facts["state"] == {"cancel": "cancelled", "descendant": "finished"}.get(stop, "failed")
-        if stop == "acceptance_failure":
-            assert facts["error"] == "acceptance failed" and facts["remote_id"]
-        elif producer is None:
-            assert facts["return_code"] == (0 if stop == "descendant" else -signal.SIGTERM)
-        if stop == "descendant":
-            assert not facts.get("output_pending")
+            if stop == "acceptance_failure":
+                assert facts["error"] == "acceptance failed" and facts["remote_id"]
+            else:
+                assert facts["return_code"] == (0 if stop == "descendant" else -signal.SIGTERM)
+            if stop == "descendant":
+                assert not facts.get("output_pending")
         with pytest.raises(ProcessLookupError):
             os.kill(child.pid, 0)
     finally:
+        release.set()
         await retire_task(task)
+    assert (os.getcwd(), sys.stdout, sys.stderr, os.get_blocking(1), os.get_blocking(2)) == before
 
 
 @pytest.mark.parametrize("detached, borrowed", [(False, False), (True, False), (True, True)])
@@ -253,11 +228,12 @@ async def test_direct_retires_only_owned_launch_descriptors(tmp_path, monkeypatc
     assert output_path.read_bytes() == (b"payload" if detached else b"payloadsecond\nthird\n")
 
 
-@pytest.mark.parametrize("retire, failure", [
-    ("eof", None), ("cancel", None), (None, "running"), (None, "exited"),
+@pytest.mark.parametrize("retire, failure, pidfd", [
+    ("eof", None, None), ("cancel", None, None), (None, "running", None),
+    (None, "exited", False), (None, "exited", True),
 ])
 @async_test
-async def test_detached_direct_explicit_stop_settlement(tmp_path, monkeypatch, retire, failure):
+async def test_detached_direct_explicit_stop_settlement(tmp_path, monkeypatch, retire, failure, pidfd):
     from io import BytesIO
     from kkrunner.backends.implementations.direct import backend
 
@@ -269,6 +245,24 @@ async def test_detached_direct_explicit_stop_settlement(tmp_path, monkeypatch, r
     children = []
     control = asyncio.StreamReader()
     pid = None
+    readers = []
+    if pidfd is False:
+        monkeypatch.delattr(os, "pidfd_open", raising=False)
+    elif pidfd:
+        if not sys.platform.startswith("linux") or not hasattr(os, "pidfd_open"):
+            pytest.skip("pidfd is Linux-specific")
+        try:
+            os.close(os.pidfd_open(os.getpid()))
+        except OSError:
+            pytest.skip("pidfd unavailable on this kernel")
+        open_pidfd = os.pidfd_open
+
+        def register(pid):
+            fd = open_pidfd(pid)
+            readers.append(fd)
+            return fd
+
+        monkeypatch.setattr(os, "pidfd_open", register)
 
     async def stop(pid):
         stopping.set()
@@ -323,8 +317,23 @@ async def test_detached_direct_explicit_stop_settlement(tmp_path, monkeypatch, r
         if retire is not None:
             await asyncio.wait_for(retired.wait(), 5)
         if failure == "exited":
+            child, = children
+            # A second waiter may be cancelled without stopping the producer.
+            waiter = asyncio.create_task(original_wait(child))
+            await asyncio.sleep(0)
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiter
+            assert child.poll() is None
+            if pidfd:
+                with pytest.raises(OSError):
+                    os.fstat(readers[-1])
             exit_file.touch()
             await asyncio.wait_for(exited.wait(), 5)
+            if pidfd:
+                assert len(readers) == 2
+                with pytest.raises(OSError):
+                    os.fstat(readers[0])
         release.set()
         facts = await asyncio.wait_for(asyncio.shield(task), 5)
         assert len(children) == 1
