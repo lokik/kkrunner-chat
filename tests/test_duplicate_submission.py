@@ -16,11 +16,8 @@ def test_concurrent_client_processes_reserve_outputs_atomically(tmp_path, monkey
     script = """
 import sys, time
 from pathlib import Path
-from kkrunner import ExecutionSpec, Run, RunStore
-from kkrunner.backends import SupervisedBackend
 
 from kkrunner.runs import DuplicateSubmissionError
-from kkrunner.runs.manager import RunManager
 
 root, name, output = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 overlap = sys.argv[4] == "True"

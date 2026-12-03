@@ -40,7 +40,6 @@ print('finished')
 """
     submit = """
 import gc, os, sys
-from pathlib import Path
 from kkrunner import ExecutionSpec, Run, RunManager, RunStore
 root, mode, command = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 manager = False if mode == "direct" else RunManager(RunStore(root / 'runs'))
@@ -71,8 +70,7 @@ else:
 """
     reconnect = """
 import sys, time
-from pathlib import Path
-from kkrunner import RunManager, RunState, RunStore, RunFileState, ProcessingPending
+from kkrunner import RunState, RunFileState, ProcessingPending
 from kkrunner.backends import SupervisedBackend
 root, mode = Path(sys.argv[1]), sys.argv[2]
 manager = RunManager(RunStore(root / 'runs'))
@@ -169,7 +167,6 @@ def recover_processing_after_owner_death(tmp_path, monkeypatch):
     assert ready.file_state == RunFileState.READY
     script = """
 import os, sys
-from kkrunner import RunStore
 from kkrunner.runs.manager import RunManager
 def process(outcome):
     print("claimed", flush=True)

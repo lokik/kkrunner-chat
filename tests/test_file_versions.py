@@ -1,5 +1,5 @@
 from __future__ import annotations
-from tests._helpers import named_outputs, ordinary_outputs
+from tests._helpers import named_outputs
 
 from kkrunner.files import OutputFiles
 from kkrunner.files.fingerprints import FileFingerprint
