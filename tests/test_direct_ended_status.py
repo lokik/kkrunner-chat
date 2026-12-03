@@ -227,6 +227,10 @@ def test_direct_process_group_liveness_follow_and_cancellation(tmp_path, ssh_loo
     assert (local / "result.dat").read_text() == "partial result"
     if remote:
         assert (local / "out.log").read_text() == "remote output"
+    with pytest.raises(DuplicateSubmissionError):
+        reserve_submitting(manager, competing)
+    processed, outcome = manager.retry_postprocessing(completed, lambda result: result)
+    assert processed.file_state == RunFileState.POSTPROCESSED and outcome.return_code is None
     assert reserve_submitting(manager, competing).state == RunState.SUBMITTING
 
 

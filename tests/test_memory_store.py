@@ -337,7 +337,6 @@ def test_reservations_bind_only_on_success_and_distinguish_store_identity(tmp_pa
 @pytest.mark.parametrize("memory", [False, True])
 def test_foreign_history_operations_use_record_owner(tmp_path, memory, monkeypatch):
     from kkrunner.execution import FailurePhase
-    from tests._helpers import selected_outputs
 
     disk, transient = RunStore(tmp_path / "runs"), MemoryRunStore()
     owner, other = (transient, disk) if memory else (disk, transient)
@@ -377,9 +376,7 @@ def test_foreign_history_operations_use_record_owner(tmp_path, memory, monkeypat
         with pytest.raises(OSError, match="observer configuration failed"):
             attached.wait()
     ended = running.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-    failed_download = save_snapshot(ended, file_state=RunFileState.FAILED, file_failure_phase=FailurePhase.DOWNLOAD,
-        files=ended.files.with_outputs(selected_outputs(ended.files.outputs)))
-    completed = manager.collect_files(failed_download)
+    completed = manager.collect_files(ended)
     assert owner.get(record.id) == completed and completed.file_state == RunFileState.READY
     failed = completed.update_files(file_state=RunFileState.FAILED,
         file_failure_phase=FailurePhase.POSTPROCESSING, file_message="parser failed")

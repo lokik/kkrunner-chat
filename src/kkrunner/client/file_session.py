@@ -155,7 +155,7 @@ def collect_files(target, files, *, phase="output", require_outputs=True, local_
     input_keys = set() if external else None
     prior_inputs = {entry.remote_path: entry for entry in files.input_members} if source_remote else {}
     primary = (reference_projector(files, remote=False)(entry)
-               if upload and (entry := files.input) is not None else None)
+               if upload and separate and (entry := files.input) is not None else None)
     exclude_output = None
     map_local = None if mapping is None else cache(partial(mapping.map_local, resolve=False))
     map_remote = None if mapping is None else cache(mapping.map_remote)
