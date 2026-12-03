@@ -23,27 +23,6 @@ from kkrunner.backends import SupervisedBackend
 import sys
 
 
-def test_invalid_project_membership_is_rejected_before_backend_submit(tmp_path, monkeypatch):
-    projects = ProjectRepository(tmp_path / "projects")
-    first = projects.create("First")
-    with pytest.raises(ValueError, match="same run store"):
-        RunManager(RunStore(tmp_path / "other"), project_repository=projects)
-    manager = RunManager(project_repository=projects)
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
-    with pytest.raises(ValueError, match="existing project"):
-        reserve_submitting(manager, RunRecord.new(directory=tmp_path))
-    with pytest.raises(KeyError):
-        reserve_submitting(manager, RunRecord.new(directory=tmp_path, project_id="0" * 32))
-    deleted = projects.create("Deleted", parent_id=first.id)
-    invalid = Run.create(ExecutionSpec.from_declarations((sys.executable, "-c", "pass"), directory=tmp_path),
-                         backend=SupervisedBackend, tracked=manager, project_id=deleted.id)
-    ProjectRepository(projects.directory).delete(deleted.id, expected_generation=deleted.generation)
-    monkeypatch.setattr(invalid, "_submit_native", lambda *a, **k: pytest.fail("Deleted project reached native submission"))
-    with pytest.raises(KeyError):
-        invalid.submit()
-    assert not manager.store.runs()
-
-
 @pytest.mark.parametrize("custom, unknown, blocked", [(False, False, "owner"), (True, True, "filesystem")])
 def test_projects_share_file_reservations_and_delete_only_owned_history(tmp_path, monkeypatch, custom, unknown, blocked):
     store = RunStore(tmp_path / "custom-runs") if custom else None
@@ -54,6 +33,22 @@ def test_projects_share_file_reservations_and_delete_only_owned_history(tmp_path
     manager = RunManager(project_repository=projects)
     if custom:
         assert manager.store is store
+    else:
+        with pytest.raises(ValueError, match="same run store"):
+            RunManager(RunStore(tmp_path / "other"), project_repository=projects)
+        monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
+        with pytest.raises(ValueError, match="existing project"):
+            reserve_submitting(manager, RunRecord.new(directory=tmp_path))
+        with pytest.raises(KeyError):
+            reserve_submitting(manager, RunRecord.new(directory=tmp_path, project_id="0" * 32))
+        deleted = projects.create("Deleted", parent_id=first.id)
+        invalid = Run.create(ExecutionSpec.from_declarations((sys.executable, "-c", "pass"), directory=tmp_path),
+                             backend=SupervisedBackend, tracked=manager, project_id=deleted.id)
+        ProjectRepository(projects.directory, run_store=manager.store).delete(deleted.id, expected_generation=deleted.generation)
+        monkeypatch.setattr(invalid, "_submit_native", lambda *a, **k: pytest.fail("Deleted project reached native submission"))
+        with pytest.raises(KeyError):
+            invalid.submit()
+        assert not manager.store.runs()
     path = tmp_path / "shared.out"
     producer = RunRecord.new(store=manager.store, project_id=first.id, directory=tmp_path,
         files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(path),), stdout_index=0)))
