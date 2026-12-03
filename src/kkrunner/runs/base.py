@@ -33,12 +33,12 @@ class ExecutionOutcome:
     @property
     def output_file(self):
         entry = self.files.outputs.stdout if self.files is not None else None
-        return entry.local_path if entry is not None and entry.version is not None else None
+        return entry.local_path if entry is not None and entry.version is not None and entry.availability_state == "available" else None
 
     @property
     def error_file(self):
         entry = self.files.outputs.stderr if self.files is not None and self.include_error else None
-        return entry.local_path if entry is not None and entry.version is not None else None
+        return entry.local_path if entry is not None and entry.version is not None and entry.availability_state == "available" else None
 
 
 @dataclass(frozen=True)

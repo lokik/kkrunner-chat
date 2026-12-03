@@ -356,8 +356,6 @@ def test_collection_consumes_native_facts_at_publication(tmp_path, monkeypatch, 
 
 
 @pytest.mark.parametrize("stage, historical, error_type, committed", [
-    ("checkpoint", True, KeyboardInterrupt, False),
-    ("checkpoint", True, KeyboardInterrupt, True),
     ("partial", False, OSError, True),
     ("partial", True, KeyboardInterrupt, False),
     *(("interrupted_" + progress, True, KeyboardInterrupt, False) for progress in ("unchanged", "changed", "available")),
@@ -378,7 +376,7 @@ def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "out"
     retry = stage == "retry_claim"
-    processing = stage in ("checkpoint", "capture", "claim", "retry_claim", "result")
+    processing = stage in ("capture", "claim", "retry_claim", "result")
     phase = {
         "release": RunFileState.DONE, "capture": RunFileState.READY, "claim": RunFileState.POSTPROCESSING,
         "retry_claim": RunFileState.POSTPROCESSING,
@@ -414,26 +412,28 @@ def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
         run = manager.attach(record, process_result=process if processing else None)
         complete = run.wait
 
-    if stage == "checkpoint":
-        monkeypatch.setattr(file_session_module, "collect_results",
-                            lambda *a, **k: pytest.fail("No collection before a confirmed checkpoint"))
-    elif stage == "partial" or stage.startswith("interrupted_"):
+    if stage == "partial" or stage.startswith("interrupted_"):
         import asyncio
 
         def interrupted(target, files, **kwargs):
+            from dataclasses import replace
+            outputs = files.outputs
+            files = kwargs["checkpoint"](files.with_outputs(replace(outputs, declarations=None,
+                members=tuple(entry.with_availability("available") for entry in outputs.entries))))
             if stage == "interrupted_unchanged":
                 monkeypatch.setattr(RunRecord, "update_files",
                                     lambda *a, **k: pytest.fail("No changed progress to publish"))
                 return files, failure
             availability = ("available", None) if stage == "interrupted_available" else ("failed", "partial transfer diagnostic")
-            progress = files.with_outputs(files.outputs.publish_results({str(output): {"availability": availability}}))
+            progress = files.with_outputs(files.outputs.publish_results(
+                lambda entry: entry.with_availability(*availability) if entry.local_path == str(output) else entry))
             return progress, asyncio.CancelledError("collection interrupted") if stage == "partial" else failure
 
         monkeypatch.setattr(file_session_module, "collect_results", interrupted)
     elif phase == RunFileState.FAILED:
         def fail(*args, **kwargs):
             raise collection_error
-        monkeypatch.setattr("kkrunner.files.availability.snapshot_result_files"
+        monkeypatch.setattr("kkrunner.client.file_session.collect_files"
                             if stage == "collect_results" else "kkrunner.client.file_session.validate_collection", fail)
 
     write = records.durable_write_json
@@ -488,7 +488,7 @@ def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
     saved = RunStore(manager.store.directory).get(run_id)
     assert (saved.state, saved.return_code) == (RunState.FINISHED, 0)
     assert saved.file_state == (phase if committed else previous)
-    assert (saved.files.outputs.declarations is not None) == (stage in ("checkpoint", "validate_collection") and not committed)
+    assert (saved.files.outputs.declarations is not None) == (stage in ("capture", "validate_collection", "collect_results") and not committed)
     if stage == "partial" or stage.startswith("interrupted_"):
         changed = stage == "interrupted_changed" or stage == "partial" and committed
         assert saved.files.outputs.stdout.availability_state == ("failed" if changed else "available")

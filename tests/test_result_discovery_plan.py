@@ -6,6 +6,9 @@ from tests._helpers import ordinary_outputs
 from kkrunner.files import OutputFiles
 
 from kkrunner.files.manifest import FileEntry, FileManifest
+from kkrunner.client import file_session
+from kkrunner.client.file_session import collect_files
+from kkrunner.targets import LocalTarget
 
 
 @pytest.mark.parametrize("remote", [False, True])
@@ -23,28 +26,36 @@ def test_result_plan_classifies_missing_declarations(tmp_path, monkeypatch, remo
                     for name, kind, optional in (("missing*.dat", "pattern", False),
                         ("missing-tree", "tree", False), ("optional*.dat", "pattern", True)))
     mapping = FileMapping(local, target) if remote else None
-    transport = LoopbackFileTransfer() if remote else None
+    transport = LoopbackFileTransfer() if remote else LocalTarget()
     files = FileManifest(outputs=OutputFiles(declarations=(first, *missing)), mapping=mapping)
-    for require_outputs in ((False,) if remote else (True, False)):
-        found, _ = availability.discover_result_files(files, remote_target=transport, require_outputs=require_outputs)
+    for require_outputs in (True, False):
+        found, _ = collect_files(transport, files, require_outputs=require_outputs, sync=False)
         result = found.outputs
         assert result.declarations is None
         member = next(entry for entry in ordinary_outputs(result) if entry.local_path == str(local / "first-one.dat"))
         assert member.availability_state == ("pending" if remote else "available")
         assert [entry.kind for entry in ordinary_outputs(result) if entry is not member] == (
             ["directory"] if not require_outputs else [])
+        if not remote:
+            literal = FileEntry(local / "missing.dat", optional=True)
+            duplicate = FileEntry(literal.local_path, availability_state="skipped")
+            combined, _ = collect_files(transport, files.with_outputs(OutputFiles(declarations=(literal, duplicate))),
+                                     require_outputs=require_outputs, sync=False)
+            entry, = combined.outputs.entries
+            assert entry.optional == (not require_outputs)
+            assert entry.availability_state == ("failed" if require_outputs else "skipped")
         if require_outputs:
-            assert result.first_failed_file is result.failed_declarations[0]
-            assert [(entry.local_path, entry.kind) for entry in result.failed_declarations] == [
+            assert result.first_failed_file is result.failed_declarations[0][1]
+            assert [(entry.local_path, entry.kind) for _, entry in result.failed_declarations] == [
                 (entry.local_path, entry.kind) for entry in missing[:2]]
             assert all(entry.availability_state == "failed" and entry.availability_message
-                       for entry in result.failed_declarations)
+                       for _, entry in result.failed_declarations)
             assert not any(entry.kind in ("pattern", "tree") for entry in found.namespace_entries())
-            assert found.with_outputs(result.publish_results(retry_failed=True)) is found
             with monkeypatch.context() as patch:
-                patch.setattr(availability, "discover_members",
+                patch.setattr(file_session, "discover_members",
                               lambda *a, **k: pytest.fail("A failed expansion is not a new discovery request"))
-                assert availability.discover_result_files(found)[0] is found
+                with pytest.raises(ValueError, match="already been collected"):
+                    collect_files(transport, found, sync=False)
         else:
             assert result.first_failed_file is None
 
@@ -68,5 +79,5 @@ def test_result_plan_classifies_missing_declarations(tmp_path, monkeypatch, remo
                               caches=(declaration,) if cache else ())
         invalid = FileManifest(outputs=outputs, mapping=mapping)
         with pytest.raises(ValueError, match="Conflicting result roles" if cache else "Conflicting concrete member identity"):
-            availability.discover_result_files(invalid, remote_target=transport)
+            collect_files(transport, invalid, sync=False)
         assert invalid.outputs is outputs and not outputs.members

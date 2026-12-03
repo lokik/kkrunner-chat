@@ -131,7 +131,7 @@ def test_store_preserves_captured_identity_and_timestamps_on_restore(tmp_path, m
         FileEntry(path, availability_state="available", version=version),
     ), stdout_index=0))
     record = store.save(RunRecord.new(directory=tmp_path, files=files))
-    requested = files.with_outputs(files.outputs.publish_results({str(path): {"version": updated}}))
+    requested = files.with_outputs(files.outputs.publish_results(lambda entry: replace(entry, version=updated)))
     refreshed = record.update_files(files=requested)
     assert store.get(record.id).files.outputs.stdout.version.fingerprint == updated.fingerprint
     captured = refreshed.update_files(files=replace(refreshed.files,

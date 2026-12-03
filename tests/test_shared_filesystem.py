@@ -70,6 +70,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path, monkeypatch, polic
     with pytest.raises(FileNotFoundError, match="Shared input file does not exist"):
         file_session_module.prepare_submission(session.record, spec=spec)
     (local / "in").write_text("input")
+    (local / "cache-old").write_text("before")
     request, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
     session = attached_file_fixture(session.target, staged_files)
     assert request["directory"] == str(remote)
@@ -79,6 +80,10 @@ def test_shared_filesystem_staging_and_finalization(tmp_path, monkeypatch, polic
     assert input_version(session.files, local / "in").is_current(local / "in")
     assert input_version(session.files, local / "tree" / "data").is_current(local / "tree" / "data")
     assert not (local / "stdout").exists()
+    from kkrunner.files.fingerprints import file_fingerprint
+    cache, = (entry for entry in staged_files.input_members if entry.cache_only)
+    assert cache.local_path == str(local / "cache-old")
+    assert cache.version.digest is None and cache.version.fingerprint == file_fingerprint(local / "cache-old")
 
     from kkrunner.files.availability import prepare_target_outputs
 

@@ -122,7 +122,10 @@ def test_snapshot_growing_output_preserves_canonical_files_and_record(tmp_path, 
             return FileEntry(local / filename, source_root / filename, **kwargs)
 
         stream = mapped("stdout[1].log")
-        tree, inputs = mapped("tree[1]", kind="directory"), mapped("TAUDIR", kind="directory")
+        tree = FileEntry(local / "tree[1]", source_root / "renamed-tree", kind="tree")
+        inputs = mapped("TAUDIR", kind="directory")
+        (source_root / "renamed-tree").mkdir()
+        (source_root / "renamed-tree/child[2].dat").write_bytes(b"tree member")
         actual = local / "actual.bin"
         actual.write_bytes(b"local original")
         local_source.symlink_to(actual)
@@ -150,6 +153,11 @@ def test_snapshot_growing_output_preserves_canonical_files_and_record(tmp_path, 
                 snapshot_file(run, entry, destination=forbidden)
         for allowed in (local / "stdout1.log", local / "tree1/data", local / "tree[2]/data", local / "other"):
             assert check_destination(run.files, local_source, allowed) == allowed
+        assert snapshot_file(run, "tree[1]/child[2].dat") == b"tree member"
+        frozen = replace(run, files=run.files.with_outputs(OutputFiles(declarations=None,
+            members=(replace(tree, kind="directory"),))))
+        with pytest.raises(ValueError, match="not a wildcard|not a declared"):
+            snapshot_file(frozen, "tree[1]/child[2].dat")
         assert actual.read_bytes() == b"local original"
         local_source.unlink()
     if not tracked:

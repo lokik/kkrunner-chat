@@ -164,7 +164,7 @@ def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path
         alias = tmp_path / "remote alias"
         alias.symlink_to(remote, target_is_directory=True)
         groups = target.call(Operation.standalone(discover_members), [("*.dat", "pattern")], root=str(alias))
-        assert str(alias / "literal[1].dat") in {path for group in groups for path, _ in group}
+        assert str(alias / "literal[1].dat") in {path for group, error in groups for path, _ in group if error is None}
     versions = file_transport.get_files(target, download, alias if compression is None else remote, returned)
     expected = {"first": b"content", "nested/back.dat": b"content", "copy": b"content",
                 second: b"other content"}
@@ -177,8 +177,11 @@ def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path
         if name != second:
             assert path.stat().st_mtime_ns == timestamp
             assert stat.S_IMODE(path.stat().st_mode) == 0o640
-    assert sent == {str(remote / name): hashlib.sha256(b"content").hexdigest()
-                    for name in ("literal[1].dat", long_name)} | {str(remote / second): None}
+    from kkrunner.files.versions import FileVersion
+    for name in ("literal[1].dat", long_name, second):
+        expected = FileVersion.capture(remote / name, digest=name != second)
+        assert sent[str(remote / name)] == expected
+        assert sent[str(remote / name)].fingerprint == expected.fingerprint
     if compression == "in_process":
         with pytest.raises(FileNotFoundError):
             file_transport.get_files(target, [("missing", "missing", False)], remote, returned)
@@ -204,9 +207,11 @@ def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path
         source_alias.symlink_to(remote / "literal[1].dat")
         assert _download_one(target, source_alias, confined, source_directory=remote, overwrite=False).is_current(confined)
         assert confined.read_bytes() == b"content"
-        for policy, receipt in ((True, {}), (True, {"first": "bad digest"}),
-                (True, {"first": ["0" * 64, []]}), ("1" * 64, {"first": "0" * 64}),
-                (False, {"first": "0" * 64})):
+        fingerprint = sent[str(remote / "literal[1].dat")].fingerprint
+        for policy, receipt in ((True, {}), (True, {"first": "bad receipt"}),
+                (True, {"first": {"fingerprint": [], "digest": "0" * 64}}),
+                ("1" * 64, {"first": {"fingerprint": fingerprint, "digest": "0" * 64}}),
+                (False, {"first": {"fingerprint": fingerprint, "digest": "0" * 64}})):
             with monkeypatch.context() as patch:
                 patch.setattr(_LoopbackSshTransport, "_exchange_stream", lambda *a, **k: receipt)
                 with pytest.raises(OSError, match="file transfer"):
@@ -381,13 +386,12 @@ def test_archive_members_mixed_root_path_types():
     source = PureWindowsPath("C:/calculation")
     target = PurePosixPath("/remote/job")
     members = archive_members(
-        [(source / "same.dat", "same.dat", False), ("same.dat", target / "same.dat", True),
-         (source / "nested" / "data.dat", target / "renamed.dat", "expected"),
-         ("nested/data.dat", "renamed.dat", False), ("nested/data.dat", "renamed.dat", True)],
+        [(source / "same.dat", "same.dat", True),
+         (source / "nested" / "data.dat", target / "renamed.dat", "expected")],
         source, target,
     )
     assert list(members.items()) == [("same.dat", ("same.dat", True)), ("renamed.dat", ("nested/data.dat", "expected"))]
-    with pytest.raises(ValueError, match="Conflicting expected digests"):
+    with pytest.raises(ValueError, match="Duplicate transfer destination"):
         archive_members([("same.dat", "same.dat", "first"),
                            ("same.dat", "same.dat", "second")],
                           source, target)

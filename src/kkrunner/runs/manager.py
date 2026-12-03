@@ -198,14 +198,14 @@ class RunManager:
         """Finish confirmed output collection, including an explicit download retry.
 
         Only the filesystem target is required for collection. Native execution
-        is never restarted or observed. A captured snapshot is final for
+        is never restarted or observed. A settled snapshot is final for
         collection; restoration and postprocessing are separate operations.
         """
         with ExitStack() as ownership:
             store, _ = ownership.enter_context(file_ownership(run, self.store))
             current = resolve_record(run, store)
             if not current.collection_pending():
-                if current.file_state == RunFileState.DONE or current.files.outputs.captured_at is not None:
+                if current.file_state == RunFileState.DONE or current.files.outputs.settled:
                     return current
                 current = self._claim_file_phase(current, RunFileState.FINALIZING)
             current = run_observation.finish_observed_files(current, ownership, retrieve_ended=True)

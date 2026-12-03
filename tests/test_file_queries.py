@@ -25,7 +25,7 @@ def _matching_paths(target, sources, root):
     sources = (sources,) if isinstance(sources, str) else sources
     groups = target.call(Operation.standalone(queries.discover_members),
                          [(source, "pattern") for source in sources], root=str(root))
-    return tuple(sorted({path for group in groups for path, _ in group}))
+    return tuple(sorted({path for group, error in groups for path, _ in group if error is None}))
 
 
 @pytest.mark.parametrize("operation", ["resize", "replace", "disappear", "redirect", "fifo"])
@@ -87,18 +87,18 @@ def test_file_observation_rejects_changed_or_substituted_source(tmp_path, monkey
             queries.file_digest(path)
         assert exc.value.errno == errno.EAGAIN
     reply = queries.query_files([str(path)], digest=True)[str(path)]
-    assert "digest" not in reply
     if operation == "disappear":
-        assert reply["status"] == "missing"
+        assert reply is None
     else:
-        assert reply["status"] == "error"
-        with pytest.raises(OSError, match="changed while observing" if mutation else None) as error:
-            queries.checked_files({str(path): reply})
-        assert error.value.errno == (errno.EINVAL if fifo else errno.EAGAIN)
+        assert "digest" not in reply
+        error = queries.decode_files({str(path): reply})[str(path)]
+        assert isinstance(error, OSError) and error.errno == (errno.EINVAL if fifo else errno.EAGAIN)
+        if mutation:
+            assert "changed while observing" in str(error)
     if fifo:
         item = queries.query_files([path], digest=True)[str(path)]
         assert stat.S_ISFIFO(item["fingerprint"][2]) and "digest" not in item
-        for observe in (lambda: send_archive(tmp_path, stream=BytesIO(), files={"source": "source"}),
+        for observe in (lambda: send_archive(tmp_path, stream=BytesIO(), files={"source": ("source", False)}),
                         lambda: stream_snapshot(path, stream=BytesIO())):
             path.unlink()
             path.write_bytes(b"old")
@@ -140,8 +140,10 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory, m
     ]
     target = factory()
     operation = Operation.standalone(queries.discover_members)
-    reply, evidence = target.call(operation, requests, root=str(root), digest={str(tree / "a.dat"): 4, str(tree / ".hidden.dat"): 4})
-    groups = [list(map(tuple, members)) for members in reply]
+    reply = target.call(operation, requests, root=str(root), digest=[("TAU[1]/a.dat", "file")], compare_sizes={str(tree / ".hidden.dat"): 4})
+    assert all(error is None for _, error in reply)
+    groups = [[(path, kind) for path, kind, _ in members] for members, _ in reply]
+    evidence = {path: item for members, _ in reply for path, _, item in members}
     member, empty = [(str(tree / "a.dat"), "file")], [(str(tree / "empty"), "directory")]
     whole_tree = [(str(tree), "directory"), (str(tree / ".hidden.dat"), "file"), *member, *empty]
     assert groups == [
@@ -158,6 +160,8 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory, m
     if factory is LocalTarget:
         from unittest.mock import call, patch
 
+        independent = tmp_path / "independent"
+        independent.mkdir()
         for owner, method, failed_path in ((Path, "lstat", root), (os, "scandir", tree)):
             original = getattr(owner, method)
             for error_number in (errno.EACCES, errno.EIO):
@@ -166,9 +170,17 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory, m
                         raise OSError(error_number, "cannot inspect directory", str(failed_path))
                     return original(path, *args, **kwargs)
 
-                with patch.object(owner, method, fail), pytest.raises(OSError) as error:
-                    queries.discover_members([(str(root), "tree")])
-                assert error.value.errno == error_number
+                good = independent if owner is Path else root / ".hidden"
+                with patch.object(owner, method, fail):
+                    failed, child, retained, literal = queries.discover_members(
+                        [(str(path), "tree") for path in (root, tree / "empty", good)]
+                        + [(str(tree), "directory")])
+                assert failed[1]["errno"] == child[1]["errno"] == error_number
+                assert child[0] == []
+                assert (str(good), "directory") in retained[0] and retained[1] is None
+                if owner is os:
+                    assert (str(good), "directory") in failed[0]
+                assert literal == ([(str(tree), "directory")], None)
 
         empty, missing = tree / "empty", tree / "missing"
         for paths in ((root, tree, empty, missing, tree), (tree, root, empty, missing, tree)):
@@ -179,7 +191,8 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory, m
             assert not {os.fspath(c.args[0]) for c in stat_calls.call_args_list} & {
                 str(tree / ".hidden.dat"), str(tree / "a.dat")}
             assert len(paths) == len(observed)
-            selected = dict(zip(paths, observed))
+            assert all(error is None for _, error in observed)
+            selected = dict(zip(paths, (members for members, _ in observed)))
             assert selected[tree] == groups[2] and selected[empty] == groups[4] and not selected[missing]
             assert set(selected[root]) == set(groups[2]) | {
                 (str(root), "directory"), (str(root / ".hidden"), "directory"),
@@ -199,12 +212,15 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory, m
     selected = query_target_files(target, iter((*paths, paths[0], absent)),
                                   digest={a: 4, b: 5, d: None, absent: None})
     assert list(selected) == [*map(str, paths), absent]
-    assert all(selected[str(path)]["status"] == "ok" and selected[str(path)]["fingerprint"].size == 4 for path in paths)
-    assert query_target_files(target, os.fsencode(paths[0])) == {
-        a: {"status": "ok", "fingerprint": selected[a]["fingerprint"]}}
-    assert {path for path, item in selected.items() if "digest" in item} == {a, d}
-    assert selected[a]["digest"] == selected[d]["digest"] == hashlib.sha256(b"data").hexdigest()
-    assert selected[absent]["status"] == "missing"
+    from kkrunner.files.versions import FileVersion
+
+    assert all(selected[str(path)].fingerprint.size == 4 for path in paths)
+    assert query_target_files(target, os.fsencode(paths[0])) == {a: FileVersion(selected[a].fingerprint)}
+    assert query_target_files(target, [a], digest=True,
+                              fingerprints={a: selected[a].fingerprint}) == {a: selected[a]}
+    assert {path for path, item in selected.items() if item is not None and item.digest is not None} == {a, d}
+    assert selected[a].digest == selected[d].digest == hashlib.sha256(b"data").hexdigest()
+    assert selected[absent] is None
     (root / "alias").symlink_to(outside)
     for pattern in ("../work1/outside.dat", str(outside), "a/../../work1/outside.dat", "alias", "ali*", str(root / "ali*")):
         with pytest.raises(ValueError, match="outside source root"):
@@ -216,19 +232,21 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory, m
     for kinds in (("directory", "file"), ("file", "directory")):
         typed = [(str(root / name), kind) for kind in kinds
                  for name in ("literal[1].dat", "TAU[1]", "file-link", "dir-link", "missing-link")]
-        observed, metadata = target.call(operation, typed, digest={})
+        observed = target.call(operation, typed, digest=False)
+        metadata = {path: item for members, _ in observed for path, _, item in members}
         assert len(typed) == len(observed)
-        for (path, kind), members in zip(typed, observed):
+        for (path, kind), (members, error) in zip(typed, observed):
+            assert error is None
             name = os.path.basename(path)
             present = (kind == "file" and name in ("literal[1].dat", "file-link")
                        or kind == "directory" and name == "TAU[1]")
-            assert list(map(tuple, members)) == ([(path, kind)] if present else [])
+            assert [(name, concrete) for name, concrete, _ in members] == ([(path, kind)] if present else [])
         assert tuple(metadata[str(root / "file-link")]["fingerprint"]) == queries.stat_identity((tree / "a.dat").stat())
     linked, directory, dangling = query_target_files(
         target, [root / "file-link", tree, root / "missing-link"], digest=True).values()
     assert dangling == selected[absent]
-    assert stat.S_ISDIR(directory["fingerprint"].mode) and "digest" not in directory
-    assert selected[a]["fingerprint"] == FileFingerprint.from_stat(paths[0].stat())
+    assert stat.S_ISDIR(directory.fingerprint.mode) and directory.digest is None
+    assert selected[a].fingerprint == FileFingerprint.from_stat(paths[0].stat())
     assert linked == selected[a]
     assert query_target_files(target, []) == {}
     if factory is LocalTarget:
@@ -245,54 +263,55 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory, m
                 patch.setattr(queries.os, "stat", inspect)
                 results = queries.query_files(iter(requested), digest=True)
             assert list(results) == list(dict.fromkeys(requested))
-            assert results[absent] == {"status": "missing"}
-            assert results[denied]["status"] == "error" and results[denied]["error"]["errno"] == error_number
-            with pytest.raises(OSError) as error:
-                queries.checked_files(results)
-            assert error.value.errno == error_number
-            assert results[str(paths[-1])]["digest"] == selected[a]["digest"]
+            assert results[absent] is None
+            assert results[denied]["errno"] == error_number
+            error = queries.decode_files(results)[denied]
+            assert isinstance(error, OSError) and error.errno == error_number
+            assert results[str(paths[-1])]["digest"] == selected[a].digest
         from kkrunner.files.manifest import FileEntry
         from kkrunner.files.paths import discovered_paths
 
         for pattern, member in (("file-*", root / "file-link"), ("dir-*/a.dat", root / "dir-link/a.dat")):
-            assert queries.discover_members([(pattern, "pattern")], root=root) == [[(str(member), "file")]]
+            assert queries.discover_members([(pattern, "pattern")], root=root) == [([(str(member), "file")], None)]
             with pytest.raises(ValueError, match="symbolic-link alias"):
                 queries.discover_members([(pattern, "pattern")], root=root, reject_file_aliases=True)
         assert queries.discover_members([("TAU*/a.dat", "pattern")], root=root,
-            reject_file_aliases=True) == [[(str(tree / "a.dat"), "file")]]
+            reject_file_aliases=True) == [([(str(tree / "a.dat"), "file")], None)]
         declaration = FileEntry(local_path=str(root / "*.dat"), remote_path="/remote/*.dat", kind="pattern")
         assert discovered_paths(declaration, str(root / "literal[1].dat"),
             map_other=FileMapping(root, "/remote").map_local) == (str(root / "literal[1].dat"), "/remote/literal[1].dat")
 
-        selected_dir, retained_dir = root / "selected", root / "absent"
-        with pytest.raises(ValueError, match="not a directory"):
-            queries.ensure_directories([selected_dir, retained_dir, tree / "a.dat"], root=root, create=[selected_dir])
-        assert not selected_dir.exists() and not retained_dir.exists()
-        assert queries.ensure_directories([selected_dir, retained_dir], root=root, create=[selected_dir]) == {
-            selected_dir: True, retained_dir: False,
-        }
-        assert selected_dir.is_dir() and not retained_dir.exists()
-
-        for invalid in (root / "dir-link", tree / "a.dat", root / "missing-link"):
-            with pytest.raises(ValueError, match="not a directory"):
-                queries.discover_members([(str(invalid), "tree")])
-        with pytest.raises(ValueError, match="not a directory"):
-            queries.discover_members([(str(tree / "a.dat"), "tree"), (str(tree), "tree")])
-        with pytest.raises(NotADirectoryError):
-            queries.discover_members([(str(tree / "a.dat/child"), "tree"), (str(tree), "tree")])
+        for invalid in (root / "dir-link", tree / "a.dat", root / "missing-link", tree / "a.dat/child"):
+            failed, good, literal = queries.discover_members([
+                (str(invalid), "tree"), (str(tree), "tree"), (str(invalid), "file")])
+            assert failed[1]["errno"] == (errno.ENOTDIR if invalid.name == "child" else None)
+            assert good == (groups[2], None)
+            assert literal == ([(str(invalid), "file")] if invalid == tree / "a.dat" else [], None)
+        blocked = tree / "blocked.dat"
+        blocked.touch()
+        original_lstat = os.lstat
+        def fail_member(path, *args, **kwargs):
+            if os.fspath(path) == str(blocked):
+                raise PermissionError(errno.EACCES, "cannot inspect member", path)
+            return original_lstat(path, *args, **kwargs)
+        with patch("os.lstat", side_effect=fail_member):
+            (members, error), = queries.discover_members([(str(tree / "*.dat"), "pattern")])
+        assert members == [(str(tree / "a.dat"), "file")] and error["errno"] == errno.EACCES
+        blocked.unlink()
         alias = tree / "alias"
         for create in (lambda: alias.symlink_to(tree / "a.dat"),
                        *((lambda: os.mkfifo(alias),) if hasattr(os, "mkfifo") else ())):
             create()
-            with pytest.raises(ValueError, match="Invalid directory member"):
-                queries.discover_members([(str(tree), "tree")])
+            failed, = queries.discover_members([(str(tree), "tree")])
+            assert "Invalid directory member" in failed[1]["message"]
+            assert failed[0] == groups[2]
             alias.unlink()
         walk = queries.directory_entries(tree, metadata=False)
         assert any(path == str(tree / "empty") and kind == "directory" for path, kind, _ in walk)
         moved = (tree / "empty").rename(tmp_path / "moved-empty")
         (tree / "empty").symlink_to(moved, target_is_directory=True)
-        with pytest.raises(ValueError, match="Directory changed during traversal"):
-            list(walk)
+        assert any(kind is None and "Directory changed during traversal" in str(info)
+                   for _, kind, info in walk)
         (tree / "empty").unlink()
         moved.rename(tree / "empty")
 
@@ -304,3 +323,19 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory, m
             return info
         with patch("os.lstat", side_effect=redirect), pytest.raises(ValueError, match="symbolic-link alias"):
             queries.discover_members([("TAU*/a.dat", "pattern")], root=root, reject_file_aliases=True)
+
+
+def test_ensure_directories_validates_all_paths_before_creation(tmp_path):
+    selected, retained, invalid = (tmp_path / name for name in ("selected", "retained", "invalid"))
+    invalid.write_bytes(b"not a directory")
+    with pytest.raises(ValueError, match="not a directory"):
+        queries.ensure_directories([selected, retained, invalid], root=tmp_path)
+    assert not selected.exists() and not retained.exists()
+    result = queries.ensure_directories([selected, invalid], root=tmp_path, best_effort=True)
+    assert result[selected] is True and "not a directory" in result[invalid]
+    selected.rmdir()
+    invalid.unlink()
+    assert queries.ensure_directories([selected, retained], root=tmp_path, create=False) == dict.fromkeys((selected, retained), False)
+    assert not selected.exists() and not retained.exists()
+    assert queries.ensure_directories([selected, retained], root=tmp_path) == dict.fromkeys((selected, retained), True)
+    assert selected.is_dir() and retained.is_dir()

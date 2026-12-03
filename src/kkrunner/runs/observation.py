@@ -48,7 +48,7 @@ def follow_record(record, on_output, *, from_start=False):
     Historical replay is limited to captured versions still current on the
     local filesystem; confirmed uncaptured output uses named-file replay.
     """
-    if record.state.is_terminal and (record.files.outputs.captured_at is not None or not record.is_active):
+    if record.state.is_terminal and (record.files.outputs.settled or not record.is_active):
         if from_start:
             paths, sources, limits = {}, {}, {}
             try:

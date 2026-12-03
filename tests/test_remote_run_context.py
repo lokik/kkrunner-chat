@@ -10,7 +10,6 @@ import pytest
 from kkrunner import ExecutionSpec
 from kkrunner.client.file_session import map_submission, prepare_submission, validate_collection
 from kkrunner.files import FileEntry, FileManifest, FileMapping, OutputFiles
-from kkrunner.files.fingerprints import FileFingerprint
 from kkrunner.runs import RunRecord, WorkingDirectory
 from kkrunner.targets import SshTarget
 
@@ -118,23 +117,21 @@ def test_mapping_protects_root_and_preserves_internal_aliases(tmp_path, monkeypa
                         caches=(FileEntry(remote_path="/remote/cache"),))):
         validate_collection(target, FileManifest(outputs=outputs))
     for outputs in (OutputFiles(declarations=(entry,)), OutputFiles(caches=(entry,)),
-                    OutputFiles(failed_declarations=(FileEntry(root / "*.dat", kind="pattern", availability_state="failed"),))):
+                    OutputFiles(failed_declarations=(("output", FileEntry(root / "*.dat", kind="pattern", availability_state="failed")),))):
         with pytest.raises(ValueError, match="requires a committed file mapping"):
             validate_collection(target, FileManifest(outputs=outputs))
     cache = FileEntry(remote_path="/remote/remote-only")
-    baselines = ((cache.remote_path, FileFingerprint(1, 2, 3, 4, 5, 6)),)
     first, second, alias = root / "value", actual / "value", root / "input-alias"
     alias.symlink_to(first)
     primary = FileEntry(local_path=str(alias))
     declared = FileManifest(input_path=primary.local_path, input_declarations=(primary,), stdin_path=primary.local_path,
-                            outputs=OutputFiles(caches=(cache,), cache_baselines=baselines))
+                            outputs=OutputFiles(caches=(cache,)))
     with pytest.raises(ValueError, match="committed file mapping"):
         prepare_submission(RunRecord.new(directory=root, target=target, files=declared),
                            spec=ExecutionSpec.from_declarations(("unused",), directory=root))
     directory, files = map_submission(target, declared, WorkingDirectory(str(root)), mapping)
     assert files.mapping == mapping and declared.mapping is None
     assert files.outputs.caches == (cache,)
-    assert files.outputs.cache_baselines == baselines
     assert files.input is files.stdin is files.inputs[0]
     assert files.input.remote_path == "/remote/value"
     alias.unlink()

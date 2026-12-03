@@ -19,22 +19,24 @@ def relative_transfer_name(value, directory):
 
 
 def archive_members(files, source_directory, destination_directory):
-    """Normalize exact members to destination: (source, digest policy)."""
+    """Encode the already selected transfers, without merging or changing their identity."""
+    from kkrunner.files.versions import FileVersion
+
     members = {}
-    for source, destination, digest in files:
+    for source, destination, identity in files:
         source = relative_transfer_name(source, source_directory)
         destination = relative_transfer_name(destination, destination_directory)
-        previous_source, previous = members.get(destination, (source, False))
-        if previous_source != source:
-            raise ValueError(f"Different sources map to {destination}")
-        if isinstance(digest, str):
-            if isinstance(previous, str) and previous != digest:
-                raise ValueError(f"Conflicting expected digests for {destination}")
-        elif type(digest) is not bool:
-            raise TypeError("Transfer digest policy must be bool or an expected digest")
-        elif isinstance(previous, str) or not digest:
-            digest = previous
-        members[destination] = source, digest
+        if destination in members:
+            raise ValueError(f"Duplicate transfer destination: {destination}")
+        if isinstance(identity, FileVersion):
+            identity = identity.digest or identity.fingerprint
+        if isinstance(identity, (list, tuple)):
+            identity = tuple(identity)
+            if len(identity) != 6:
+                raise ValueError(f"Invalid source fingerprint for {destination}")
+        elif type(identity) not in (bool, str):
+            raise TypeError("Transfer identity must be bool, digest or fingerprint")
+        members[destination] = source, identity
     return members
 
 
@@ -107,6 +109,7 @@ def send_archive(directory, compression="", *, stream, files, allow_member_error
     outside an in-progress TAR member are reported at the completion marker.
     """
     import json
+    import os
     import stat
     import tarfile
     from pathlib import Path
@@ -115,12 +118,20 @@ def send_archive(directory, compression="", *, stream, files, allow_member_error
     failures = {}
     with tarfile.open(fileobj=stream, mode="w|" + compression,
                       format=tarfile.PAX_FORMAT) as archive:
-        for destination, (source, _) in files.items():
+        for destination, (source, identity) in files.items():
             writing = False
             try:
                 path = transfer_path(root, source, source=True)
-                source_stream, before = open_regular_file(path)
+                try:
+                    source_stream, before = open_regular_file(
+                        path, observed_mode=identity[2] if isinstance(identity, (list, tuple)) else None)
+                except ValueError as exc:
+                    if not allow_member_errors:
+                        raise
+                    raise OSError(str(exc)) from exc
                 with source_stream:
+                    if isinstance(identity, (list, tuple)) and stat_identity(before) != tuple(identity):
+                        raise OSError(f"File differs from captured fingerprint: {path}")
                     # The receiver preserves content, permissions and mtime,
                     # not source ownership. Use the already verified descriptor.
                     info = tarfile.TarInfo(destination)
@@ -131,7 +142,7 @@ def send_archive(directory, compression="", *, stream, files, allow_member_error
                     writing = True
                     archive.addfile(info, source_stream)
                     writing = False
-                    after = path.stat()
+                    after = os.fstat(source_stream.fileno())
                     if stat_identity(before) != stat_identity(after):
                         raise RuntimeError(f"File changed while transferring: {path}")
             except (OSError, RuntimeError) as exc:
@@ -159,7 +170,7 @@ def discard_archive(receipts):
 
 @portable
 @depends_on(transfer_path, _temporary_path, _discard_temporary, discard_archive, archive_reader, stat_identity)
-def receive_archive(directory, compression="", *, stream, files, best_effort=False):
+def receive_archive(directory, compression="", *, stream, files, best_effort=False, sync=False):
     """Receive and verify an archive, returning private staged files.
 
     No destination is replaced here. On success the caller owns the returned
@@ -227,7 +238,8 @@ def receive_archive(directory, compression="", *, stream, files, best_effort=Fal
                         destination = transfer_path(root, name, source=False)
                         destination.parent.mkdir(parents=True, exist_ok=True)
                         path = _temporary_path(destination)
-                        hasher = hashlib.sha256() if files[name][1] is not False else None
+                        identity = files[name][1]
+                        hasher = hashlib.sha256() if identity is True or isinstance(identity, str) else None
                         with path.open("xb") as output:
                             temporary = path
                             reading = True
@@ -241,13 +253,16 @@ def receive_archive(directory, compression="", *, stream, files, best_effort=Fal
                                     output.write(chunk)
                                     if hasher is not None:
                                         hasher.update(chunk)
-                        timestamp = int(member.pax_headers["kkrunner.mtime_ns"])
-                        os.utime(temporary, ns=(temporary.stat().st_atime_ns, timestamp))
-                        os.chmod(temporary, member.mode & 0o777)
-                        receipts[name] = (
-                            temporary, destination, stat_identity(temporary.stat()),
-                            hasher.hexdigest() if hasher is not None else None,
-                        )
+                            output.flush()
+                            timestamp = int(member.pax_headers["kkrunner.mtime_ns"])
+                            os.utime(temporary, ns=(os.fstat(output.fileno()).st_atime_ns, timestamp))
+                            os.chmod(temporary, member.mode & 0o777)
+                            if sync:
+                                os.fsync(output.fileno())
+                            receipts[name] = (
+                                temporary, destination, stat_identity(os.fstat(output.fileno())),
+                                hasher.hexdigest() if hasher is not None else None,
+                            )
                     except BaseException as exc:
                         if temporary is not None:
                             _discard_temporary(temporary)
@@ -305,4 +320,4 @@ def receive_and_publish_archive(directory, compression="", *, stream, files, ove
     """Remote upload orchestration: receive and publish within one RPC."""
     receipts = receive_archive(directory, compression, stream=stream, files=files)
     publish_archive(receipts, files, overwrite=overwrite)
-    return {name: receipt[3] for name, receipt in receipts.items()}
+    return {name: {"fingerprint": receipt[2], "digest": receipt[3]} for name, receipt in receipts.items()}

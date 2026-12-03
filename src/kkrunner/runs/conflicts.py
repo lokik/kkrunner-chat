@@ -73,7 +73,7 @@ def _accesses(files, directory, *, phase, include_target):
         # selection used by collection, including their shared target names.
         selected = chain(
             (entry for entry in files.input_members
-             if entry.local_path is not None and (
+             if not entry.cache_only and entry.local_path is not None and (
                  entry.version is not None
                  or entry.kind == "directory" and entry.availability_state == "available"
              )),

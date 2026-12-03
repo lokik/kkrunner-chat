@@ -26,7 +26,7 @@ from kkrunner.support.durability import (
 )
 from kkrunner.support.file_locks import FileLock
 
-_RUN_RECORD_SCHEMA_VERSION = 30
+_RUN_RECORD_SCHEMA_VERSION = 31
 
 
 class ActiveRunDeletionError(RuntimeError):
@@ -322,17 +322,16 @@ class RunRecord:
         phase = message = None
         if producer_error is not None:
             phase, message = FailurePhase.OUTPUT, producer_error
-        elif collection_error is not None or (failed := files.outputs.first_failed_file):
-            from kkrunner.files.transport import requires_file_transfer
-
+        elif collection_error is not None or (failed := files.outputs.first_failure(role="output")):
             phase = (FailurePhase.FILES if skip
-                     else FailurePhase.DISCOVERY if self.files.outputs.declarations is not None
-                     else FailurePhase.DOWNLOAD if requires_file_transfer(self.execution.target, shared_filesystem=files.shared_filesystem)
+                     else FailurePhase.DOWNLOAD if files.outputs.pending_downloads and not isinstance(collection_error, ValueError)
+                     else FailurePhase.DISCOVERY if files.outputs.declarations is not None
+                         or any(role == "output" for role, _ in files.outputs.failed_declarations)
                      else FailurePhase.FILES)
             message = str(collection_error) if collection_error is not None else (failed.availability_message or "File collection failed")
-        elif not skip and files.outputs.captured_at is None:
+        elif not skip and not files.outputs.settled:
             raise RuntimeError("Successful file collection did not capture its files")
-        if phase is not None and not skip:
+        if phase is not None and not skip and files.outputs.captured_at is None:
             files = files.with_outputs(files.outputs.publish_results(pending=("failed", message)))
         state = RunFileState.FAILED if phase is not None else RunFileState.DONE if skip else RunFileState.READY
         return dict(files=files, file_state=state, file_failure_phase=phase, file_message=message)
@@ -377,14 +376,17 @@ class RunRecord:
             if self.file_failure_phase == FailurePhase.DISCOVERY:
                 raise ValueError("Result discovery failed; there is no download plan to retry")
             if (self.file_failure_phase != FailurePhase.DOWNLOAD
-                    or self.files.outputs.captured_at is not None):
+                    or not self.files.outputs.pending_downloads):
                 raise ValueError("Only failed downloads of ended jobs can be retried")
-            files = self.files.with_outputs(self.files.outputs.publish_results(retry_failed=True))
-        if files is None or self.files.outputs.captured_at is not None:
+        if files is None or self.files.outputs.settled:
             files = self.files
         elif self.store is not None and (files.mapping, files.input_sync, files.output_sync) != (
                 self.files.mapping, self.files.input_sync, self.files.output_sync):
             raise ValueError("Reserved filesystem namespace and synchronization policy cannot change")
+        elif self.files.outputs.captured_at is not None and (
+                files.outputs.captured_at != self.files.outputs.captured_at
+                or not set(files.outputs.pending_downloads) <= set(self.files.outputs.pending_downloads)):
+            raise ValueError("A captured transfer selection cannot change")
         if file_state is None:
             return _changed_record(self, files=files)
         if file_state == RunFileState.POSTPROCESSING:
@@ -394,8 +396,8 @@ class RunRecord:
                     or (self.file_state == RunFileState.FAILED
                         and self.file_failure_phase == FailurePhase.POSTPROCESSING)):
                 raise ValueError("Only ready, failed or interrupted postprocessing can be retried")
-            if self.files.outputs.captured_at is None:
-                raise ValueError("Postprocessing requires captured files")
+            if not self.files.outputs.settled:
+                raise ValueError("Postprocessing requires captured and delivered files")
         if (file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
                 and (not self.processing_required or self.state == RunState.CANCELLED)):
             # Decide cancellation against the latest native facts.
@@ -407,9 +409,10 @@ class RunRecord:
         """Publish only restored availability; captured identities remain immutable."""
         if not availability:
             return self
-        updates = {path: {"availability": facts} for path, facts in availability.items()}
         return self._update(lambda latest: _changed_record(
-            latest, files=latest.files.with_outputs(latest.files.outputs.publish_results(updates)),
+            latest, files=latest.files.with_outputs(latest.files.outputs.publish_results(
+                lambda entry: entry.with_availability(*availability[entry.local_path])
+                if entry.local_path in availability else entry)),
         ))
 
     def begin_submission(self):

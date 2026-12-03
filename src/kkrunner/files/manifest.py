@@ -11,7 +11,6 @@ import posixpath
 from typing import Literal, Optional
 
 from kkrunner.files.versions import FileState, FileVersion, directory_state
-from kkrunner.files.fingerprints import FileFingerprint
 from kkrunner.files.paths import is_canonical_path, normalized_local_path, relative_local_path
 
 
@@ -26,7 +25,11 @@ class FileEntry:
     optional: bool = False
     kind: Literal["file", "directory", "pattern", "tree"] = "file"
     write: bool = False
+    # Captured source identity until delivery, then the confirmed destination
+    # identity. A failed transfer retains the original source identity.
     version: Optional[FileVersion] = None
+    # Cache members are not scientific input/output provenance.
+    cache_only: bool = False
 
     def __post_init__(self):
         for name in ("local_path", "remote_path"):
@@ -43,6 +46,11 @@ class FileEntry:
             raise ValueError("An availability error belongs to a failed file")
         if self.version is not None and (self.kind != "file" or self.local_path is None):
             raise ValueError("A file version must identify its concrete local file")
+
+    def with_availability(self, state, message=None):
+        if (state, message) == (self.availability_state, self.availability_message):
+            return self
+        return replace(self, availability_state=state, availability_message=message)
 
     def is_pattern(self):
         """Whether the entry itself declares a glob, independently of its role."""
@@ -156,10 +164,15 @@ class OutputFiles:
     # Named members occupy a stable prefix; expansion and publication preserve it.
     stdout_index: Optional[int] = None
     stderr_index: Optional[int] = None
-    failed_declarations: tuple[FileEntry, ...] = ()
-    # Pre-launch target evidence used only for cache synchronization.
-    cache_baselines: tuple[tuple[str, FileFingerprint], ...] = ()
+    failed_declarations: tuple[tuple[str, FileEntry], ...] = ()
+    # Each operation references concrete members; their versions bind delivery.
+    pending_downloads: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    # Time of collection, independent of subsequent delivery.
     captured_at: Optional[str] = None
+
+    @property
+    def settled(self):
+        return self.captured_at is not None and not self.pending_downloads
 
     @property
     def entries(self):
@@ -193,11 +206,14 @@ class OutputFiles:
         return {entry.local_path: entry.version for entry in self.entries
                 if entry.version is not None}
 
+    def first_failure(self, *, role=None):
+        return next((entry for group, entries in self.result_groups() if role is None or group == role
+                     for entry in entries if entry.availability_state == "failed"),
+                    next((entry for group, entry in self.failed_declarations if role is None or group == role), None))
+
     @property
     def first_failed_file(self):
-        return next((entry for _, entries in self.result_groups() for entry in entries
-                     if entry.availability_state == "failed"),
-                    self.failed_declarations[0] if self.failed_declarations else None)
+        return self.first_failure()
 
     @property
     def availability_state(self):
@@ -221,79 +237,39 @@ class OutputFiles:
         failed = self.first_failed_file
         return None if failed is None else failed.availability_message
 
-    def publish_results(self, updates=None, *, captured_at=None, pending=None, retry_failed=False):
-        """Apply changed local facts and lifecycle decisions in one reconstruction.
-
-        Reopening a failed member precedes explicit updates; settlement applies
-        only to members still pending afterward. Final capture clears unselected
-        output identities and retires cache baselines. Cache members never
-        acquire an output version. Settling pending declarations consumes the
-        expansion rules even when discovery could not start or complete.
-        """
-        if captured_at is not None and self.declarations is not None:
-            raise ValueError("Final capture requires materialized outputs and versions")
-        if not updates and captured_at is None and pending is None and not retry_failed:
-            return self
-        updates = updates or {}
-        unmatched = {path for path, facts in updates.items() if "version" in facts}
+    def publish_results(self, transform=None, *, pending=None, downloads=None):
+        """Update availability and delivery progress, not the capture timestamp."""
         settling = pending is not None and self.declarations is not None
         diagnostics = []
 
-        def mapped_collection(entries, role):
-            transformed = []
-            changed = False
-            for original in entries:
-                entry = original
+        def mapped(entries, role):
+            result = []
+            for entry in entries:
                 if entry.local_path is not None:
-                    facts = {} if entry.kind in ("pattern", "tree") else updates.get(entry.local_path, {})
-                    state, message = entry.availability_state, entry.availability_message
-                    if retry_failed and state == "failed":
-                        state, message = "pending", None
-                    state, message = facts.get("availability", (state, message))
-                    version = entry.version
-                    if role == "output" and entry.kind == "file":
-                        if "version" in facts:
-                            version = facts["version"]
-                            if version is not None:
-                                unmatched.discard(entry.local_path)
-                        elif captured_at is not None:
-                            version = None
-                    if pending is not None and state == "pending":
-                        state, message = pending
-                    if (state, message) != (entry.availability_state, entry.availability_message) or version is not entry.version:
-                        entry = replace(entry, availability_state=state, availability_message=message, version=version)
+                    if transform is not None and entry.kind in ("file", "directory"):
+                        entry = transform(entry)
+                    if pending is not None and entry.availability_state == "pending":
+                        entry = entry.with_availability(*pending)
                 if settling and entry.kind in ("pattern", "tree"):
                     if entry.availability_state == "failed":
-                        diagnostics.append(entry)
-                    entry = None
-                changed |= entry is not original
-                if entry is not None:
-                    transformed.append(entry)
-            return tuple(transformed) if changed else entries
+                        diagnostics.append((role, entry))
+                else:
+                    result.append(entry)
+            return entries if len(result) == len(entries) and all(a is b for a, b in zip(entries, result)) else tuple(result)
 
-        entries = mapped_collection(self.entries, "output")
-        caches = mapped_collection(self.caches, "cache")
-        if unmatched:
-            raise ValueError("An output version requires a concrete collected file")
-        if (captured_at is None and not settling and not diagnostics and entries is self.entries
-                and caches is self.caches):
+        entries, caches = mapped(self.entries, "output"), mapped(self.caches, "cache")
+        if (not settling and entries is self.entries and caches is self.caches
+                and (downloads is None or downloads == self.pending_downloads)):
             return self
-        changes = dict(caches=caches)
-        if self.declarations is None or settling:
-            changes.update(declarations=None, members=entries)
-        else:
-            changes["declarations"] = entries
-        if settling or captured_at is not None:
-            changes["cache_baselines"] = ()
-        if captured_at is not None:
-            changes["captured_at"] = captured_at
-        return replace(self, **changes,
-                       failed_declarations=(*self.failed_declarations, *diagnostics)
-                       if diagnostics else self.failed_declarations)
+        frozen = self.declarations is None or settling
+        return replace(self, caches=caches, declarations=None if frozen else entries,
+                       members=entries if frozen else self.members,
+                       pending_downloads=self.pending_downloads if downloads is None else downloads,
+                       failed_declarations=(*self.failed_declarations, *diagnostics) if diagnostics else self.failed_declarations)
 
     @property
     def state(self):
-        if self.captured_at is None:
+        if not self.settled:
             return FileState.CURRENT
         directories = (entry.local_path for entry in self.entries
                        if entry.kind == "directory" and entry.availability_state in ("available", "pending", "failed")
@@ -461,7 +437,7 @@ class FileManifest:
         def entry(value):
             fields = dict(value)
             check_paths(fields, "local_path", "remote_path")
-            for name in ("optional", "write"):
+            for name in ("optional", "write", "cache_only"):
                 if type(fields.get(name, False)) is not bool:
                     raise TypeError(f"FileEntry.{name} must be a bool")
             if fields.get("kind", "file") not in ("file", "directory", "pattern", "tree"):
@@ -484,21 +460,33 @@ class FileManifest:
                 fields[name] = _sync_policy(name, fields[name])
         if "outputs" in fields:
             outputs = dict(fields["outputs"])
-            for name in ("declarations", "members", "caches",
-                         "uncollected", "failed_declarations"):
+            for name in ("declarations", "members", "caches", "uncollected"):
                 if name in outputs and (name != "declarations" or outputs[name] is not None):
                     outputs[name] = entries(outputs[name])
-            if "cache_baselines" in outputs:
-                observations = outputs["cache_baselines"]
-                if not isinstance(observations, (list, tuple)) or any(
-                        not isinstance(item, (list, tuple)) or len(item) != 2
-                        or not isinstance(item[0], str)
-                        or not isinstance(item[1], (list, tuple)) for item in observations):
-                    raise TypeError("Recorded cache baselines must be pathname/fingerprint arrays")
-                outputs["cache_baselines"] = tuple((path, FileFingerprint(*fingerprint)) for path, fingerprint in observations)
+            if "failed_declarations" in outputs:
+                outputs["failed_declarations"] = tuple((role, entry(value))
+                                                        for role, value in outputs["failed_declarations"])
+            if "pending_downloads" in outputs:
+                downloads = outputs["pending_downloads"]
+                if not isinstance(downloads, (list, tuple)) or any(
+                        not isinstance(aliases, (tuple, list)) or not aliases or
+                        not is_canonical_path(path) or any(not is_canonical_path(name) for name in aliases)
+                        for path, aliases in downloads):
+                    raise ValueError("Pending downloads require frozen mapped members")
+                outputs["pending_downloads"] = tuple((path, tuple(aliases)) for path, aliases in downloads)
             result = OutputFiles(**outputs)
-            if any(entry.kind not in ("pattern", "tree") or entry.availability_state != "failed"
-                   for entry in result.failed_declarations):
+            if result.pending_downloads:
+                members = {e.local_path: e for _, entries in result.result_groups(remote=True) for e in entries}
+                names = [name for _, aliases in result.pending_downloads for name in aliases]
+                if (result.declarations is not None or result.captured_at is None
+                        or len(dict(result.pending_downloads)) != len(result.pending_downloads)
+                        or len(set(names)) != len(names) or not set(names) <= members.keys()
+                        or any(members[name].kind == "file" and (
+                            (identity := members[name].version) is None or
+                            identity.fingerprint is None and identity.digest is None) for name in names)):
+                    raise ValueError("Pending downloads require frozen mapped members and identities")
+            if any(role not in ("output", "cache") or entry.kind not in ("pattern", "tree")
+                   or entry.availability_state != "failed" for role, entry in result.failed_declarations):
                 raise ValueError("Failed declarations require failed collectable expansions")
             if result.declarations is None:
                 if any(entry.kind not in ("file", "directory")
@@ -534,8 +522,11 @@ class FileManifest:
 
     @property
     def inputs(self):
-        """Current input namespace, without copying declarations or members."""
-        return self.input_members if self.input_declarations is None else self.input_declarations
+        """Scientific inputs, excluding cache-only members of the input snapshot."""
+        if self.input_declarations is not None:
+            return self.input_declarations
+        return (tuple(entry for entry in self.input_members if not entry.cache_only)
+                if any(entry.cache_only for entry in self.input_members) else self.input_members)
 
     @property
     def shared_filesystem(self):
@@ -565,9 +556,8 @@ class FileManifest:
         Output receipts supersede original inputs.
         Original-input reads deliberately exclude all output receipts.
         """
-        entries = self.input_members if original_input else chain(
-            self.outputs.entries, self.input_members,
-        )
+        inputs = (entry for entry in self.input_members if not entry.cache_only)
+        entries = inputs if original_input else chain(self.outputs.entries, inputs)
         return (entry for entry in entries if entry.version is not None)
 
     def namespace_entries(self):

@@ -60,5 +60,5 @@ def download_one(target, source, destination, *, source_directory=None,
     return version
 
 
-def local_query_files(target, sources, *, digest=False):
-    return query_target_files(LocalTarget(), sources, digest=digest)
+def local_query_files(target, sources, **options):
+    return query_target_files(LocalTarget(), sources, **options)
