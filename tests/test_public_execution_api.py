@@ -408,7 +408,7 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
         assert run.manager is manager
     if projects:
         assert store.directory == tmp_path / "projects_runs"
-        submit = run._submit_native
+        submit = run._send_submission
         key = run.record.execution.submission_key
 
         def observe(record, request, **options):
@@ -417,7 +417,7 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
             assert saved.execution.submission_key == key != run.id
             return submit(record, request, **options)
 
-        monkeypatch.setattr(run, "_submit_native", observe)
+        monkeypatch.setattr(run, "_send_submission", observe)
 
     def on_submitted(current):
         accepted.append((current, snapshot(), run.backend_id,

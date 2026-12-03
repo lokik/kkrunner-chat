@@ -67,7 +67,7 @@ def test_run_releases_acquired_output_handles_once_even_on_failure(tmp_path, bac
     async def observe(*args, **kwargs):
         return ExecutionStatus(RunState.FINISHED, return_code=0), {}
 
-    monkeypatch.setattr(run, "_submit_native", submit)
+    monkeypatch.setattr(run, "_send_submission", submit)
     monkeypatch.setattr("kkrunner.client.backend_execution.follow_native", observe)
     if submit_only:
         if remote:

@@ -14,7 +14,7 @@ def test_client_loop_is_reused_across_caller_threads(monkeypatch):
     from tests._helpers import native_run
 
     job = native_run(backend_id="existing", detached=True)
-    monkeypatch.setattr(job, "_cancel_native", lambda *a: pytest.fail("Cancellation cannot reach native I/O"))
+    monkeypatch.setattr(job, "_request_cancel", lambda *a: pytest.fail("Cancellation cannot reach native I/O"))
     barrier = Barrier(2)
     value = ContextVar("value")
 
