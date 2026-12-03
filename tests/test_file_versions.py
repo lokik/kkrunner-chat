@@ -103,6 +103,8 @@ def test_file_identity_io_failure_is_not_retried(tmp_path, monkeypatch, operatio
 @pytest.mark.parametrize("digest, change", [
     *((digest, change) for digest in (False, True) for change in ("unchanged", "metadata", "content")),
     (True, "transfer"), (True, "new-receipt"),
+    *(pytest.param(True, change, marks=pytest.mark.skipif(os.name != "posix",
+        reason="POSIX file synchronization")) for change in ("before", "during", "fifo")),
 ])
 def test_final_capture_verifies_published_version_and_retires_cache_baselines(tmp_path, monkeypatch, digest, change):
     from kkrunner.files import FileEntry, FileManifest, queries
@@ -129,10 +131,37 @@ def test_final_capture_verifies_published_version_and_retires_cache_baselines(tm
     elif change == "transfer":
         files = files.with_outputs(files.outputs.publish_results({cache.local_path: {"availability": ("failed", "download failed")}}))
     current = FileFingerprint.from_stat(path.stat())
-    opened = Mock(wraps=queries.open_regular_file)
+    open_file = queries.open_regular_file
+    opened = Mock(wraps=open_file)
     monkeypatch.setattr(queries, "open_regular_file", opened)
     sync = change == "metadata" and digest
-    if change == "transfer":
+    if change in ("before", "during", "fifo"):
+        replacement = tmp_path / "replacement"
+        if change == "fifo":
+            if not hasattr(os, "mkfifo"):
+                pytest.skip("FIFO unavailable")
+            os.mkfifo(replacement)
+        else:
+            replacement.write_bytes(b"published")
+        real_fsync, synced = os.fsync, []
+
+        def replace_before_open(path, **kwargs):
+            if change in ("before", "fifo"):
+                replacement.replace(path)
+            return open_file(path, **kwargs)
+
+        def replace_during_sync(fd):
+            synced.append(fd)
+            real_fsync(fd)
+            if change == "during":
+                replacement.replace(path)
+
+        opened.side_effect = replace_before_open
+        monkeypatch.setattr(os, "fsync", replace_during_sync)
+        with pytest.raises((OSError, ValueError), match="changed|regular file"):
+            snapshot_result_files(files, sync=True)
+        assert len(synced) == int(change == "during")
+    elif change == "transfer":
         with pytest.raises(OSError, match="download failed"):
             snapshot_result_files(files, sync=False)
         assert not opened.called
