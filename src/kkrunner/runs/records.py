@@ -206,12 +206,45 @@ class RunRecord:
         observed = self if before is None else before
 
         def update(latest):
-            changes = _native_changes(observed, latest, status, backend_id=backend_id)
-            if "state" not in changes:
-                # Identity-only or stale replies cannot decide producer publication.
+            changes = {}
+            if backend_id is not None:
+                # Acceptance changes only the identity on the authoritative binding.
+                changes["execution"] = latest.execution.submitted(backend_id)
+            if status is None:
                 return _changed_record(latest, **changes)
-            native = changes["state"]
-            if latest.can_submit and native == RunState.CANCELLED and backend_id is None:
+            requested = status.state
+            if not requested.is_terminal and (
+                latest.execution.backend_id != observed.execution.backend_id
+                or latest.state != observed.state
+                or latest.return_code != observed.return_code
+                or latest.failure_phase != observed.failure_phase
+                or latest.message != observed.message
+                or (latest.state not in (RunState.NEW, RunState.SUBMITTING)
+                    and requested in (RunState.NEW, RunState.SUBMITTING))
+            ):
+                return _changed_record(latest, **changes)
+
+            if latest.state.is_terminal:
+                native, code = merge_terminal_outcome(
+                    latest.state, latest.return_code, requested, status.return_code,
+                )
+            else:
+                # A scheduler may legitimately requeue a running calculation.
+                native = requested
+                code = latest.return_code if status.return_code is None else status.return_code
+            changes.update(state=native, return_code=code)
+            if native == requested:
+                refined = (not latest.state.is_terminal or native != latest.state
+                           or (latest.return_code is None and status.return_code is not None))
+                if refined or latest.message is None:
+                    changes["message"] = status.message
+                if native == RunState.CANCELLED:
+                    changes["failure_phase"] = None
+                elif refined:
+                    changes["failure_phase"] = status.failure_phase
+
+            # Only admitted native observations can decide producer publication.
+            if native == RunState.CANCELLED and backend_id is None and latest.can_submit:
                 # No producer or staging owner exists. Settle unused declarations
                 # directly rather than pretending output has been published.
                 changes.update(latest._collection_fields(skip=True))
@@ -370,10 +403,11 @@ class RunRecord:
         return _changed_record(self, files=files, file_state=file_state,
                                file_failure_phase=file_failure_phase, file_message=file_message)
 
-    def publish_restored_files(self, updates):
-        """Publish restored availability without replacing captured identities."""
-        if not updates:
+    def publish_restored_files(self, availability):
+        """Publish only restored availability; captured identities remain immutable."""
+        if not availability:
             return self
+        updates = {path: {"availability": facts} for path, facts in availability.items()}
         return self._update(lambda latest: _changed_record(
             latest, files=latest.files.with_outputs(latest.files.outputs.publish_results(updates)),
         ))
@@ -436,47 +470,6 @@ def _changed_record(record, **changes):
     if (state := changes.get("file_state")) is not None and state.is_terminal != record.file_state.is_terminal:
         changes["finished_at"] = now if state.is_terminal else None
     return replace(record, updated_at=now, **changes)
-
-
-def _native_changes(record, latest, status, *, backend_id=None):
-    """Merge a possibly stale observation, independently of file ownership."""
-    changes = {}
-    if backend_id is not None:
-        # Acceptance changes only the identity on the authoritative binding.
-        changes["execution"] = latest.execution.submitted(backend_id)
-    if status is None:
-        return changes
-    requested = status.state
-    if not requested.is_terminal and (
-        latest.execution.backend_id != record.execution.backend_id
-        or latest.state != record.state
-        or latest.return_code != record.return_code
-        or latest.failure_phase != record.failure_phase
-        or latest.message != record.message
-        or (latest.state not in (RunState.NEW, RunState.SUBMITTING)
-            and requested in (RunState.NEW, RunState.SUBMITTING))
-    ):
-        return changes
-
-    if latest.state.is_terminal:
-        native, code = merge_terminal_outcome(
-            latest.state, latest.return_code, requested, status.return_code,
-        )
-    else:
-        # A scheduler may legitimately requeue a running calculation.
-        native = requested
-        code = latest.return_code if status.return_code is None else status.return_code
-    changes.update(state=native, return_code=code)
-    if native == requested:
-        refined = (not latest.state.is_terminal or native != latest.state
-                   or (latest.return_code is None and status.return_code is not None))
-        if refined or latest.message is None:
-            changes["message"] = status.message
-        if refined:
-            changes["failure_phase"] = status.failure_phase
-        if native == RunState.CANCELLED:
-            changes["failure_phase"] = None
-    return changes
 
 
 def validate_record_identity(current, reference):

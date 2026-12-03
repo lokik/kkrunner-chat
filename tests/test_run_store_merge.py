@@ -150,8 +150,8 @@ def test_store_preserves_captured_identity_and_timestamps_on_restore(tmp_path, m
     completed = save_snapshot(captured, state=RunState.FINISHED, return_code=0, file_state=RunFileState.DONE)
     timestamp = "2099-01-01T00:00:00+00:00"
     monkeypatch.setattr(records, "_now", lambda: timestamp)
-    available = {str(path): {"availability": ("available", None)}}
-    unavailable = {str(path): {"availability": ("failed", "unavailable")}}
+    available = {str(path): ("available", None)}
+    unavailable = {str(path): ("failed", "unavailable")}
     assert completed.publish_restored_files(available) == completed
     failed = completed.publish_restored_files(unavailable)
     assert failed.updated_at == timestamp

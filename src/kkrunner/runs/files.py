@@ -114,12 +114,10 @@ def retrieve_result_files(record, *, reserve):
         transfers, errors = {}, dict.fromkeys((entry.local_path for entry, _ in requests), exc)
     for path in directories:
         Path(path).relative_to(mapping.local_root)
-    updates = {path: {"availability": ("failed", str(error))}
-               for path, error in errors.items() if path in result_paths}
+    updates = {path: ("failed", str(error)) for path, error in errors.items() if path in result_paths}
 
     def mark(members, state, message=None, *, version=None):
-        facts = {"availability": (state, message)}
-        updates.update((member.local_path, facts) for member in members if member.local_path in result_paths)
+        updates.update((member.local_path, (state, message)) for member in members if member.local_path in result_paths)
 
     verification = {path: transfers.pop(path) for path in tuple(transfers) if transfers[path][0] is None}
     reservation = FileReservation(
@@ -136,9 +134,9 @@ def retrieve_result_files(record, *, reserve):
                 try:
                     ensure_directories((path,), root=mapping.local_root)
                 except (OSError, ValueError) as exc:
-                    updates[path] = {"availability": ("failed", str(exc))}
+                    updates[path] = "failed", str(exc)
                 else:
-                    updates[path] = {"availability": ("available", None)}
+                    updates[path] = "available", None
             for path, (_, expected, aliases) in verification.items():
                 try:
                     if directory_entry_path(path) != path or expected is None:
