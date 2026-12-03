@@ -86,54 +86,47 @@ def test_durable_write_orders_barriers_and_preserves_last_publication(tmp_path, 
         assert events == [("fsync", "directory")]
 
 
-@pytest.mark.parametrize("failed_parent", [None, "source", "dest"])
-def test_durable_replace_publishes_before_syncing_both_parent_directories(tmp_path, monkeypatch, failed_parent):
-    source_dir, destination_dir = tmp_path / "source", tmp_path / "dest"
-    source_dir.mkdir()
-    destination_dir.mkdir()
+@pytest.mark.parametrize("operation, failure", [
+    ("replace", None), ("replace", "source"), ("replace", "dest"),
+    ("unlink", None), ("unlink_optional", None), ("unlink_optional", "source"),
+])
+def test_namespace_change_precedes_directory_barrier(tmp_path, monkeypatch, operation, failure):
+    from tests._helpers import paired_directories
+
+    replacing = operation == "replace"
+    source_dir, destination_dir = paired_directories(tmp_path, ("source", "dest"))
     source, destination = source_dir / "file", destination_dir / "file"
     source.write_text("new")
     visited = []
 
     def sync(directory):
-        assert destination.read_text() == "new" and not source.exists()
+        assert not source.exists()
+        if replacing:
+            assert destination.read_text() == "new"
         visited.append(Path(directory))
-        if Path(directory).name == failed_parent:
-            raise OSError("directory sync failed")
+        if Path(directory).name == failure:
+            raise OSError("directory sync failed") if replacing else FileNotFoundError("directory disappeared")
 
     monkeypatch.setattr(durability, "fsync_directory", sync)
-    if failed_parent is None:
-        durability.durable_replace(source, destination)
-        assert visited == [destination_dir, source_dir]
+    def change():
+        return (durability.durable_replace(source, destination) if replacing
+                else durability.durable_unlink(source, missing_ok=operation == "unlink_optional"))
+
+    if failure:
+        with pytest.raises(OSError if replacing else FileNotFoundError,
+                           match="directory sync failed" if replacing else "directory disappeared"):
+            change()
+    elif replacing:
+        change()
     else:
-        with pytest.raises(OSError, match="directory sync failed"):
-            durability.durable_replace(source, destination)
-    assert destination.read_text() == "new"
-    assert not source.exists()
-
-
-@pytest.mark.parametrize("case", ["required", "optional", "barrier-failure"])
-def test_durable_unlink_removes_name_before_directory_barrier(tmp_path, monkeypatch, case):
-    path = tmp_path / "receipt.json"
-    path.write_text("receipt")
-    synced = []
-
-    def sync(directory):
-        assert not path.exists()
-        synced.append(directory)
-        if case == "barrier-failure":
-            raise FileNotFoundError("directory disappeared")
-
-    monkeypatch.setattr(durability, "fsync_directory", sync)
-    if case == "barrier-failure":
-        with pytest.raises(FileNotFoundError, match="directory disappeared"):
-            durability.durable_unlink(path, missing_ok=True)
-    else:
-        assert durability.durable_unlink(path, missing_ok=case == "optional")
-        if case == "optional":
-            assert not durability.durable_unlink(path, missing_ok=True)
+        assert change()
+        if operation == "unlink_optional":
+            assert not change()
         else:
             with pytest.raises(FileNotFoundError):
-                durability.durable_unlink(path)
-    assert not path.exists()
-    assert synced == [tmp_path]
+                change()
+    assert not source.exists()
+    if replacing:
+        assert destination.read_text() == "new"
+    assert visited == ([destination_dir] if failure == "dest" else
+                       [destination_dir, source_dir] if replacing else [source_dir])

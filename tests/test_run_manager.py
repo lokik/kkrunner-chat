@@ -1,3 +1,4 @@
+from tests._helpers import assert_observation_available
 from threading import get_ident
 from kkrunner import MemoryRunStore
 from kkrunner.files import FileManifest
@@ -90,9 +91,7 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
         record = next(item for item in records if item.execution.backend_id == identity)
         saved = manager.store.get(record.id)
         assert saved.file_state == RunFileState.DONE and saved.files.outputs.captured_at is not None
-        owner = manager.store.observation_lock(record)
-        assert owner.acquire(blocking=False)
-        owner.release()
+        assert_observation_available(manager.store, record)
         if ack_failure and identity == "first":
             ack_attempts.append(identity)
             if len(ack_attempts) == 1:

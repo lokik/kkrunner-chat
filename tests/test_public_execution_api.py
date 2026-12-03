@@ -1,5 +1,7 @@
 """User-facing construction paths share the same execution contracts."""
 
+from tests._helpers import assert_observation_available
+
 from kkrunner.runs.records import RunRecord
 from kkrunner.files import FileManifest
 from tests._helpers import reserve_submitting
@@ -366,9 +368,7 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
         assert saved.file_state == run.file_state == final_state
         assert args == (saved.execution.backend_id,)
         if manager:
-            owner = manager.store.observation_lock(saved)
-            assert owner.acquire(blocking=False)
-            owner.release()
+            assert_observation_available(manager.store, saved)
         acknowledged.append(args[0])
         result = original(target, operation, *args, **kwargs)
         if ack_error:
