@@ -16,7 +16,7 @@ def private_backend_state(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("exit_mode", ["normal", "abrupt", "observer_crash", "kill_detached", "kill_attached"])
-def test_new_client_process_reopens_store_and_reconnects_to_running_calculation(tmp_path, exit_mode):
+def test_new_client_process_reopens_store_and_reconnects_to_running_calculation(tmp_path, monkeypatch, exit_mode):
     import signal
     import subprocess
 
@@ -43,6 +43,7 @@ run = Run.create(
                                     directory=root, output_file='run.out',
                                     output_files=(root / 'answer.txt',)),
     backend='kkrunner', tracked=manager, detached=mode != "kill_attached",
+    processing_required=mode == "normal",
 )
 (root / 'run-id').write_text(run.id)
 if mode in ('observer_crash', 'kill_detached', 'kill_attached'):
@@ -61,7 +62,7 @@ else:
     reconnect = """
 import sys, time
 from pathlib import Path
-from kkrunner import RunManager, RunState, RunStore
+from kkrunner import RunManager, RunState, RunStore, RunFileState, ProcessingPending
 from kkrunner.backends import SupervisedBackend
 root, mode = Path(sys.argv[1]), sys.argv[2]
 manager = RunManager(RunStore(root / 'runs'))
@@ -83,7 +84,15 @@ if mode == 'kill_attached':
 assert manager.refresh([record])[0].state == RunState.RUNNING
 run = manager.attach(record.id)
 (root / 'resume').touch()
-assert run.wait().return_code == 0
+if mode == "normal":
+    try:
+        run.wait()
+    except ProcessingPending:
+        assert run.file_state == RunFileState.READY
+    else:
+        raise AssertionError("A required processor has not been supplied")
+else:
+    assert run.wait().return_code == 0
 completed = manager.store.get(record.id)
 assert completed.state == RunState.FINISHED
 assert completed.execution.backend_id == record.execution.backend_id
@@ -111,5 +120,68 @@ assert (root / 'answer.txt').read_text() == '42'
         from kkrunner.runs.records import validate_run_id
         validate_run_id((tmp_path / "run-id").read_text())
         subprocess.run([sys.executable, "-c", reconnect, str(tmp_path), exit_mode], check=True, timeout=25)
+        if exit_mode == "normal":
+            recover_processing_after_owner_death(tmp_path, monkeypatch)
     finally:
         (tmp_path / "resume").touch()
+
+
+def recover_processing_after_owner_death(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import subprocess
+    from pathlib import Path
+    from kkrunner import RunFileState, RunState, RunStore, RunManager, ProcessingPending
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    ready = manager.store.get((tmp_path / "run-id").read_text())
+    assert ready.file_state == RunFileState.READY
+    script = """
+import os, sys
+from kkrunner import RunStore
+from kkrunner.runs.manager import RunManager
+def process(outcome):
+    print("claimed", flush=True)
+    sys.stdin.readline()
+    os._exit(17)
+RunManager(RunStore(sys.argv[1])).retry_postprocessing(sys.argv[2], process)
+"""
+    other = RunManager(RunStore(manager.store.directory))
+    with subprocess.Popen([sys.executable, "-c", script, str(manager.store.directory), ready.id],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
+        try:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                reading = pool.submit(child.stdout.readline)
+                try:
+                    assert reading.result(timeout=10).strip() == "claimed"
+                except BaseException:
+                    child.kill()
+                    raise
+            interrupted = other.store.get(ready.id)
+            assert interrupted.state == RunState.FINISHED
+            assert interrupted.file_state == RunFileState.POSTPROCESSING
+            assert interrupted.files == ready.files
+            with pytest.raises(ProcessingPending):
+                other.retry_postprocessing(ready.id, lambda _: pytest.fail("duplicate callback"))
+            with monkeypatch.context() as patch:
+                patch.setattr(ready.store, "get", lambda _: pytest.fail("An owned bound record needs no preliminary read"))
+                with pytest.raises(ProcessingPending):
+                    other.retry_postprocessing(ready, lambda _: pytest.fail("duplicate callback"))
+            child.stdin.write("\n")
+            child.stdin.flush()
+            assert child.wait(timeout=10) == 17
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+
+    def unexpected_backend(*args, **kwargs):
+        pytest.fail("Prepared local files must not require an execution client")
+
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unexpected_backend)
+    completed, result = other.retry_postprocessing(ready, lambda outcome: int((Path(outcome.output_file).parent / "answer.txt").read_text()))
+    assert result == 42 and completed.state == RunState.FINISHED and completed.file_state == RunFileState.POSTPROCESSED
+    assert completed.files == ready.files
+    assert other.refresh((interrupted,)) == (completed,)
+    assert (tmp_path / "run.out").read_text() == "started\nfinished\n"
+
+

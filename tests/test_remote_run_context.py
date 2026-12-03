@@ -49,6 +49,20 @@ def test_mapping_protects_root_and_preserves_internal_aliases(tmp_path, monkeypa
     outside.mkdir()
     (root / "inside").symlink_to(actual, target_is_directory=True)
     (root / "outside").symlink_to(outside, target_is_directory=True)
+    from kkrunner.files import FileVersion
+
+    # Lexical normalization precedes physical resolution, even through a symlink.
+    (actual / "child").mkdir()
+    (root / "nested").symlink_to(actual / "child", target_is_directory=True)
+    (root / "value").write_text("lexical")
+    (actual / "value").write_text("different")
+    monkeypatch.chdir(root)
+    spelling = "nested/../value"
+    assert FileVersion.capture(spelling, strict=True).digest == FileVersion.capture(root / "value", strict=True).digest
+    declared = FileManifest.from_declarations(directory=root, input_file=spelling, input_files=("nested",))
+    assert declared.input.local_path == str(root / "value")
+    assert declared.inputs[1].local_path == str(root / "nested")
+    monkeypatch.chdir(tmp_path)
     mapping = FileMapping(root, "/remote")
     assert mapping.map_remote("/remote") == root
     for path in ("/remote-other/file", "/remote/../file", "/remote/nested/../file"):

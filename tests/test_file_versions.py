@@ -47,28 +47,6 @@ def test_file_version_identity_and_metadata_only_capture(tmp_path):
     assert content_version.state(path) is FileState.MISSING
 
 
-def test_capture_rejects_directory_without_reading_children(tmp_path, monkeypatch):
-    from kkrunner.files import queries
-    from kkrunner.files.versions import FileVersionCaptureError
-
-    directory = tmp_path / "data"
-    directory.mkdir()
-    child = directory / "child"
-    child.write_bytes(b"payload")
-    from kkrunner.files import FileEntry
-    version = FileVersion.capture(child)
-    for fields in ({"local_path": directory, "kind": "directory"}, {"remote_path": "/remote/input"}):
-        with pytest.raises(ValueError, match="concrete local file"):
-            FileEntry(version=version, **fields)
-    monkeypatch.setattr(queries, "open_regular_file", lambda *a, **k: pytest.fail("Directory content is not a file version"))
-    for digest in (False, True):
-        with pytest.raises(FileVersionCaptureError, match="Expected file"):
-            FileVersion.capture(directory, digest=digest, strict=True)
-        version = FileVersion.capture(directory, digest=digest)
-        assert not version.available
-        assert version.state(directory) is FileState.OVERWRITTEN
-
-
 @pytest.mark.parametrize("operation, stage, error, expected", [
     ("state", "before", FileNotFoundError, FileState.MISSING),
     ("state", "digest", PermissionError, FileState.UNAVAILABLE),
@@ -180,23 +158,6 @@ def test_final_capture_verifies_published_version_and_retires_cache_baselines(tm
     assert files.outputs.cache_baselines == baselines
 
 
-def test_file_identity_normalizes_before_observing_symlink_parent(tmp_path, monkeypatch):
-    from kkrunner.files import FileManifest
-
-    (tmp_path / "other" / "child").mkdir(parents=True)
-    (tmp_path / "alias").symlink_to(tmp_path / "other" / "child", target_is_directory=True)
-    path = tmp_path / "value"
-    path.write_text("lexical")
-    (tmp_path / "other" / "value").write_text("different")
-    monkeypatch.chdir(tmp_path)
-    spelling = "alias/../value"
-    version = FileVersion.capture(spelling, strict=True)
-    files = FileManifest.from_declarations(directory=tmp_path, input_file=spelling, input_files=("alias",))
-    assert version.digest == FileVersion.capture(path, strict=True).digest
-    assert files.input.local_path == str(path)
-    assert files.inputs[1].local_path == str(tmp_path / "alias")
-
-
 @pytest.mark.parametrize("sync", [False, True])
 def test_final_capture_synchronizes_materialized_directory_members(tmp_path, monkeypatch, sync):
     from kkrunner.files import FileEntry, FileManifest
@@ -217,6 +178,20 @@ def test_final_capture_synchronizes_materialized_directory_members(tmp_path, mon
                     for path, kind in ((tree, "directory"), (empty, "directory"),
                                        (data, "directory"), (member, "file"), (second, "file")))
     files = FileManifest(outputs=OutputFiles(declarations=None,members=entries))
+    if not sync:
+        from kkrunner.files.versions import FileVersionCaptureError
+
+        version = FileVersion.capture(member)
+        for fields in ({"local_path": tree, "kind": "directory"}, {"remote_path": "/remote/input"}):
+            with pytest.raises(ValueError, match="concrete local file"):
+                FileEntry(version=version, **fields)
+        with monkeypatch.context() as patch:
+            patch.setattr(queries, "open_regular_file", lambda *a, **k: pytest.fail("Directory content is not a file version"))
+            for digest in (False, True):
+                with pytest.raises(FileVersionCaptureError, match="Expected file"):
+                    FileVersion.capture(tree, digest=digest, strict=True)
+                observed = FileVersion.capture(tree, digest=digest)
+                assert not observed.available and observed.state(tree) is FileState.OVERWRITTEN
     synced = []
     names = {path.stat().st_ino: str(path) for path in (member, second)}
     monkeypatch.setattr(os, "fsync", lambda fd: synced.append(("file", names[os.fstat(fd).st_ino])))
