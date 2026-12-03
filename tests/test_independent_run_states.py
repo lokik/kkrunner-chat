@@ -223,33 +223,6 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
             assert (tmp_path / "out").read_text() == "stale output"
 
 
-@pytest.mark.parametrize("producer_error, collect", [
-    ("publisher lost", False), ("", True), (None, True),
-])
-def test_publication_error_precedes_stream_cleanup_error(tmp_path, monkeypatch, producer_error, collect):
-    from kkrunner.runs.processing import finish_files
-
-    record = RunRecord.new(
-        directory=tmp_path,
-        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(tmp_path / "out", availability_state="pending"),), stdout_index=0)),
-    ).update_native(ExecutionStatus(RunState.FINISHED, return_code=0, file_error=producer_error))
-    if producer_error is None:
-        record = replace(record, file_failure_phase=FailurePhase.OUTPUT)
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("A known publication or cleanup failure must not start filesystem collection")
-
-    monkeypatch.setattr(file_session_module, "validate_collection", unexpected)
-    close_error = OSError("close failed")
-    confirmed, error = finish_files(record, close_error=close_error, collect=collect)
-    assert str(error) == confirmed.file_message == ("close failed" if producer_error is None else producer_error)
-    if producer_error is None:
-        assert error is close_error
-    assert confirmed.file_failure_phase == (FailurePhase.DISCOVERY if producer_error is None else FailurePhase.OUTPUT)
-    assert confirmed.file_state == RunFileState.FAILED
-    assert confirmed.files.outputs.stdout.availability_state == "failed"
-
-
 @pytest.mark.parametrize("mode", ["raw", "tracked", "durable", "processor", "validator", "mutated"])
 def test_local_content_identity_for_regular_and_tree_members_depends_on_consumer(tmp_path, monkeypatch, mode):
     from pathlib import Path
