@@ -4,7 +4,7 @@ import sys
 from kkrunner.runs.records import RunRecord
 from kkrunner.execution import ExecutionStatus
 from tests._helpers import named_outputs, ordinary_outputs
-from tests._helpers import execution_configuration, configured_run, capture_output_fixture
+from tests._helpers import capture_output_fixture
 
 from dataclasses import replace
 
@@ -12,10 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from kkrunner import RunFileState, RunState, RunStore
+from kkrunner import RunState, RunStore
 from kkrunner.targets import LocalTarget, SshTarget
 from kkrunner.client.file_access import snapshot_file
-from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.config import BackendConfig
 from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
 from kkrunner.files import transport as file_transport, OutputFiles

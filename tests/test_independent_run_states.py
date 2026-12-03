@@ -1,11 +1,10 @@
 from kkrunner.targets import LocalTarget, SshTarget
 from kkrunner import Run
-from kkrunner.targets import SshTarget
 from tests._helpers import selected_outputs
 from kkrunner.runs import observation as run_observation
 from kkrunner.files import FileEntry, FileManifest, FileMapping
 from tests._helpers import reserve_submitting
-from tests._helpers import named_outputs, ordinary_outputs
+from tests._helpers import named_outputs
 from ._helpers import input_version
 from tests._helpers import execution_configuration, configured_run
 
@@ -24,7 +23,6 @@ import pytest
 from ._helpers import save_snapshot
 
 from kkrunner.execution import ExecutionStatus
-from tests._helpers import capture_output_fixture
 from kkrunner import ExecutionSpec, MemoryRunStore, RunFileState, RunManager, RunState, RunStore
 from kkrunner.backends import DirectBackend, SupervisedBackend
 
