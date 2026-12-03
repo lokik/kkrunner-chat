@@ -32,16 +32,14 @@ def notification_mode(request, monkeypatch):
                             lambda paths: nullcontext())
 
 
-@pytest.mark.parametrize("initial", ["existing", "empty", "missing", "missing_parent", "live_only", "frozen_eof", "append_during_stat", "portable", "borrowed"])
+@pytest.mark.parametrize("initial", ["existing", "missing_parent", "live_only", "frozen_eof", "append_during_stat", "portable", "borrowed"])
 @async_test
 async def test_growing_reader_continues_from_committed_cursor(tmp_path, sources, monkeypatch, initial):
     if initial == "portable":
         monkeypatch.delattr(os, "pread", raising=False)
         initial = "existing"
     path = tmp_path / "not-created/out" if initial == "missing_parent" else tmp_path / "out"
-    if initial == "empty":
-        path.touch()
-    elif initial not in ("missing", "missing_parent"):
+    if initial != "missing_parent":
         path.write_bytes(b"first")
     paths = {"out": path}
     borrowed = initial == "borrowed"
@@ -51,16 +49,16 @@ async def test_growing_reader_continues_from_committed_cursor(tmp_path, sources,
         sources["out"] = path.open("a+b", buffering=0)
         sources["out"].seek(5)
         initial = "existing"
-    if initial in ("missing", "empty"):
-        limits = output_sizes(paths, sources)
-        for offset in (None, 0, 1):
-            cursor = {"out": offset}
-            if offset == 1:
-                with pytest.raises(ValueError, match="Offset is beyond the spool"):
-                    list(read_output_chunks(paths, cursor, sources, max_sizes=limits))
-            else:
+    if initial == "missing_parent":
+        for prepare in (lambda: None, path.parent.mkdir, path.touch):
+            prepare()
+            limits = output_sizes(paths, sources)
+            for offset in (None, 0):
+                cursor = {"out": offset}
                 assert list(read_output_chunks(paths, cursor, sources, max_sizes=limits)) == []
                 assert cursor == {"out": 0}
+            with pytest.raises(ValueError, match="Offset is beyond the spool"):
+                list(read_output_chunks(paths, {"out": 1}, sources, max_sizes=limits))
     offsets = {"out": None if initial in ("live_only", "frozen_eof") else 0}
     with output_notifications(paths) as changed:
         if initial == "append_during_stat":
@@ -85,7 +83,7 @@ async def test_growing_reader_continues_from_committed_cursor(tmp_path, sources,
         else:
             assert list(read_output_chunks(paths, offsets, sources)) == (
                 [("out", 0, b"first")] if initial == "existing" else [])
-            assert offsets == {"out": 0 if initial in ("empty", "missing", "missing_parent") else 5}
+            assert offsets == {"out": 0 if initial == "missing_parent" else 5}
             assert list(read_output_chunks(paths, offsets, sources)) == []
             path.parent.mkdir(exist_ok=True)
             with path.open("ab") as stream:

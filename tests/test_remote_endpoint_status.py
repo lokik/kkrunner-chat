@@ -27,26 +27,23 @@ def test_historical_replay_only_uses_captured_named_streams(tmp_path, monkeypatc
     out_entry, err_entry, other_entry = (FileEntry(path, version=FileVersion.capture(path))
                                           for path in (out, err, other))
     other.write_bytes(b"overwritten non-stream result")
-    original = RunRecord.new(directory=tmp_path, target=SshTarget("cluster"), remote_directory="/work/case",
+    record = RunRecord.new(directory=tmp_path, target=SshTarget("cluster"), remote_directory="/work/case",
         backend=BackendConfig("psij"), processing_required=True)
-    record = replace(original, execution=original.execution.submitted("native"),
+    record = replace(record, execution=record.execution.submitted("native"),
                      state=RunState.FINISHED, return_code=0, file_state=RunFileState.DONE)
     stdout, stderr = (b"stdout", "out"), (b"stderr", "err")
 
     def replay(output, error, expected, *, state=RunFileState.DONE, changed=False, receive=None):
+        from contextlib import nullcontext
+
         saved = replace(record, file_state=state, files=FileManifest(outputs=named_outputs(
             (other_entry,), stdout=output, stderr=error, captured_at="captured", concrete=True)))
         seen = []
-
         def observe(data, kind):
             seen.append((data, kind))
-            if receive is not None:
+            if receive:
                 receive(data, kind)
-
-        if changed:
-            with pytest.raises(ValueError, match="Captured output has changed"):
-                observation.follow_record(saved, observe, from_start=True)
-        else:
+        with pytest.raises(ValueError, match="Captured output has changed") if changed else nullcontext():
             facts = observation.follow_record(saved, observe, from_start=True)
             assert (facts["state"], facts["file_state"]) == ("finished", state.value)
         assert seen == expected

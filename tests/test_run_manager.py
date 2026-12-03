@@ -20,7 +20,7 @@ from kkrunner.backends import SupervisedBackend
 from kkrunner.runs.manager import RunManager
 
 @pytest.mark.parametrize("mode, newer", [
-    ("invalid", None), ("invalid_identity", None), ("missing_state", None), ("terminal", None), ("interrupted", None),
+    ("terminal", None), ("interrupted", None),
     ("unsupported", None), ("connection", RunState.RUNNING), ("connection", RunState.FINISHED),
     ("ack_oserror", None), ("ack_ssh", None),
 ])
@@ -33,6 +33,7 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
     manager = RunManager(RunStore(tmp_path / "runs"))
     single = mode in ("unsupported", "connection")
     ack_failure = mode.startswith("ack_")
+    invalid = None
     ack_attempts = []
     identities = ("native",) if single else ("first", "second", "third") if mode == "interrupted" else ("first", "second")
     records = []
@@ -77,11 +78,11 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
                 assert all(manager.store.get(record.id).file_state == RunFileState.DONE for record in records[:2])
                 raise KeyboardInterrupt("later batch interrupted")
             assert identity == ["first", "second"]
-            if mode == "invalid_identity":
+            if invalid == "identity":
                 raise ValueError("invalid native identity")
-            if mode == "missing_state":
+            if invalid == "state":
                 return [{"state": "finished"}, {}]
-            return [{"state": "finished", "return_code": 0}] * (1 if mode == "invalid" else 2)
+            return [{"state": "finished", "return_code": 0}] * (1 if invalid == "count" else 2)
         assert operation.method == "acknowledge"
         record = next(item for item in records if item.execution.backend_id == identity)
         saved = manager.store.get(record.id)
@@ -109,6 +110,12 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
             for reference in (records[0], records[0].id):
                 assert not manager.reconcile_acknowledgements(reference)
         assert not calls and all(manager.store.get(record.id) == record for record in records)
+        for invalid in ("count", "identity", "state"):
+            with pytest.raises(ValueError):
+                manager.refresh(tuple(records[:2]))
+            assert calls == ["status"] and all(manager.store.get(record.id) == record for record in records)
+            calls.clear()
+        invalid = None
     if single:
         refreshed, = manager.refresh(requested)
         assert refreshed == manager.store.get(records[0].id)
@@ -139,13 +146,11 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
             assert refreshed[3].state == RunState.RUNNING
         assert all(manager.store.get(record.id) == record for record in refreshed)
     else:
-        with pytest.raises(KeyboardInterrupt if mode == "interrupted" else ValueError):
+        with pytest.raises(KeyboardInterrupt):
             manager.refresh(requested)
-        unchanged = records[-1:] if mode == "interrupted" else records
-        assert all(manager.store.get(record.id) == record for record in unchanged)
-    expected = ["status", "acknowledge", "acknowledge"] if mode in ("terminal", "interrupted") or ack_failure else ["status"]
-    assert calls == expected + (["acknowledge"] * 2 if ack_failure else
-                               ["status"] * (2 if mode == "terminal" else 1 if mode == "interrupted" else 0))
+        assert manager.store.get(records[-1].id) == records[-1]
+    assert calls == ["status", "acknowledge", "acknowledge"] + (
+        ["acknowledge"] * 2 if ack_failure else ["status"] * (2 if mode == "terminal" else 1))
 
 
 @pytest.mark.parametrize("memory, phase, operation", [
