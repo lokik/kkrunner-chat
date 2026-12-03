@@ -24,6 +24,10 @@ _TEMPORARY_RESERVATIONS = {}
 _RESERVATION_LOCK = Lock()
 
 
+def _warn_conflict_store(error):
+    warnings.warn(f"Cannot check run store conflicts: {error}", RuntimeWarning)
+
+
 class DuplicateSubmissionError(RuntimeError):
     """A proposed operation conflicts with active file accesses."""
 
@@ -107,9 +111,9 @@ class RunManager:
                 try:
                     locks.enter_context(store.submission_lock())
                 except (CorruptRunRecord, OSError) as exc:
-                    if required_store is not None and store.lock_key == required_store.lock_key:
+                    if store is required_store:
                         raise
-                    warnings.warn(f"Cannot check run store conflicts: {exc}", RuntimeWarning)
+                    _warn_conflict_store(exc)
                 else:
                     stores.append(store)
 
@@ -128,18 +132,13 @@ class RunManager:
 
         def candidates():
             for store in stores:
-                required = required_store is not None and store.lock_key == required_store.lock_key
-                def on_error(error):
-                    if required or locks is None:
-                        unreadable.append(error)
-                    else:
-                        warnings.warn(f"Cannot check run store conflicts: {error}", RuntimeWarning)
-                try:
-                    yield from store.active_records(on_error=on_error)
-                except (CorruptRunRecord, OSError) as exc:
-                    if required or locks is None:
-                        raise
-                    on_error(exc)
+                if locks is None or store is required_store:
+                    yield from store.active_records(on_error=unreadable.append)
+                else:
+                    try:
+                        yield from store.active_records(on_error=_warn_conflict_store)
+                    except (CorruptRunRecord, OSError) as exc:
+                        _warn_conflict_store(exc)
             # Never hold the process-wide lock during tracked history I/O.
             if locks is None:
                 with _RESERVATION_LOCK:
