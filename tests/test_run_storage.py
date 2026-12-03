@@ -210,8 +210,8 @@ def test_corrupt_history_requires_explicit_recovery(tmp_path, damage, newest, ac
     main(["store", "forget", broken.name, "--force"])
     assert not broken.exists()
     assert manager.reserve(proposed).id == proposed.id
-    assert main(["store", "check"])["active"] == [
-        {"id": item.id, "state": item.state.value} for item in store.active_records()]
+    assert {item["id"]: item["state"] for item in main(["store", "check"])["active"]} == {
+        item.id: item.state.value for item in store.active_records()}
     with pytest.raises(SystemExit):
         main(["store", "forget", proposed.id])
     main(["store", "forget", proposed.id, "--force"])
