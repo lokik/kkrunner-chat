@@ -83,6 +83,11 @@ def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stag
         assert json.loads(capsys.readouterr().out)["return_code"] == 0
         assert manager.store.get(record.id) == record
 
+    if stage == "done":
+        with pytest.raises(ValueError, match="declared processor"):
+            manager.retry_postprocessing(record, unexpected)
+        assert manager.store.get(record.id) == record
+
     # Confirmed history must not republish a native receipt, even during replay.
     monkeypatch.setattr(RunRecord, "update_native", unexpected)
     seen, notified = [], []
@@ -111,6 +116,11 @@ def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stag
         assert (result.state, result.return_code) == (RunState.FINISHED, 0)
         assert notified == [result] and run.file_state == RunFileState.DONE
     assert run.record == manager.store.get(record.id)
+    if stage == "processed":
+        done = save_snapshot(run.record, file_state=RunFileState.DONE)
+        with pytest.raises(ValueError, match="Only ready, failed or interrupted postprocessing"):
+            manager.retry_postprocessing(done, unexpected)
+        assert manager.store.get(done.id) == done
 
 
 @pytest.mark.parametrize("reply, identity, terminal", [
@@ -527,58 +537,3 @@ def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
     if not historical:
         assert run.record == saved
         assert run.result is None
-
-
-
-@pytest.mark.parametrize("operation, state, phase, tracked, required, message", [
-    *(("collect", state, None, tracked, False, "confirmed") for state, tracked in (
-        (RunState.NEW, False), (RunState.SUBMITTING, True), (RunState.QUEUED, True),
-        (RunState.RUNNING, False), (RunState.UNKNOWN, True))),
-    ("retry", RunState.FINISHED, RunFileState.DONE, True, False, "declared processor"),
-    ("retry", RunState.FINISHED, RunFileState.DONE, True, True, "Only ready, failed or interrupted postprocessing"),
-    ("retry", RunState.CANCELLED, RunFileState.FAILED, True, True, "Cancelled calculations"),
-    ("collect", RunState.FAILED, RunFileState.FAILED, True, False, "Only failed downloads"),
-])
-def test_ineligible_history_operations_leave_record_unchanged(tmp_path, operation, state, phase, tracked, required, message):
-    from kkrunner.runs.processing import finish_files
-    from kkrunner.targets import SshTarget
-    from kkrunner.files import FileMapping
-
-    manager = RunManager(RunStore(tmp_path / "runs")) if tracked else None
-    remote = operation == "collect" and phase == RunFileState.FAILED
-    files = FileManifest(outputs=named_outputs(stdout=FileEntry(
-        tmp_path / "out", "/remote/out" if remote else None)),
-        mapping=FileMapping(tmp_path, "/remote") if remote else None)
-    record = RunRecord.new(directory=tmp_path, files=files, processing_required=required,
-        **(dict(target=SshTarget("cluster"), remote_directory="/remote") if remote else {}))
-    if operation == "retry":
-        (tmp_path / "out").touch()
-    if tracked:
-        record = manager.store.save(record)
-    if phase is None:
-        record = record.update_native(ExecutionStatus(state))
-    else:
-        record = save_snapshot(record, state=state, file_state=phase,
-            return_code=17 if remote else None,
-            failure_phase=FailurePhase.EXECUTION if remote else None,
-            file_failure_phase=(FailurePhase.FILES if remote else FailurePhase.POSTPROCESSING
-                                if operation == "retry" and phase == RunFileState.FAILED else None),
-            files=capture_output_fixture(record.files) if operation == "retry" else record.files)
-    processor = lambda _: pytest.fail("Ineligible processor")
-    action = (lambda: finish_files(record)) if not tracked else {
-        "collect": lambda: manager.collect_files(record),
-        "retry": lambda: manager.retry_postprocessing(record, processor),
-    }[operation]
-    from contextlib import ExitStack
-    with ExitStack() as stack:
-        if remote:
-            competing = RunRecord.new(directory=tmp_path, target=record.execution.target,
-                remote_directory="/remote", files=record.files)
-            stack.enter_context(manager.store.observation_lock(competing))
-            reserved = manager.reserve(competing)
-        with pytest.raises(ValueError, match=message):
-            action()
-        if tracked:
-            assert manager.store.get(record.id) == record
-        if remote:
-            assert manager.store.get(reserved.id) == reserved

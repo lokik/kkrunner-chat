@@ -46,6 +46,9 @@ def test_default_command_and_unsubmitted_run(tmp_path, capsys):
         unopened.close()
         assert unopened._preprocess is None and not output.closed and not error.closed
         assert unopened.backend_id is None and unopened.state == kkrunner.RunState.NEW
+        from kkrunner.runs.processing import finish_files
+        with pytest.raises(ValueError, match="confirmed"):
+            finish_files(unopened.record)
         with pytest.raises(SubmissionNotStarted, match="observation-only"):
             unopened.submit()
     assert path.read_text() == "previous output"

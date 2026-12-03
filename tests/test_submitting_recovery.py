@@ -112,6 +112,9 @@ def test_submission_recovery_respects_ownership_and_duplicate_protection(tmp_pat
     elif recovery == "unsupported":
         assert "unsupported" in refreshed.message
     assert manager.store.get(submitting.id) == refreshed
+    with pytest.raises(ValueError, match="confirmed"):
+        manager.collect_files(refreshed)
+    assert manager.store.get(submitting.id) == refreshed
     with pytest.raises(DuplicateSubmissionError):
         reserve_submitting(peer, replacement)
     if expected == RunState.SUBMITTING and not accepted:
