@@ -27,13 +27,17 @@ def parser(root):
 
 def _check(store):
     errors = []
-    count = 0
+    active = []
     try:
+        for directory in (store.directory, store.directory / "active"):
+            if directory.exists():
+                # Path.glob may silently skip unreadable directories.
+                next(directory.iterdir(), None)
         for record in store.active_records(on_error=errors.append):
-            count += 1
+            active.append({"id": record.id, "state": record.state.value})
     except (CorruptRunRecord, OSError) as exc:
         errors.append(exc)
-    return {"store": str(store.directory), "active": count, "errors": [str(error) for error in errors]}
+    return {"store": str(store.directory), "active": active, "errors": [str(error) for error in errors]}
 
 
 def _forget(store, identity, force):
