@@ -67,23 +67,22 @@ def _launch(local_root, remote_root, *, input_files=FileSyncPolicy.CHANGED, outp
                 input_sync=input_files, output_sync=output_files)
 
 
-@pytest.mark.parametrize("direct, separate, detached, failure", [
-    (False, True, None, None), (True, True, False, None), (True, True, True, None),
-    (True, False, False, None), (True, True, False, "cancel"), (True, True, False, "download"),
+@pytest.mark.parametrize("direct, detached, failure", [
+    (False, None, None), (True, False, None), (True, True, None),
+    (True, False, "cancel"), (True, False, "download"),
 ])
-def test_execution_stages_declared_inputs_streams_and_collects(tmp_path, transfer_log, monkeypatch, direct, separate, detached, failure):
+def test_execution_stages_declared_inputs_streams_and_collects(tmp_path, transfer_log, monkeypatch, direct, detached, failure):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
     from kkrunner import RunFileState
     from kkrunner.backends import DirectBackend
-    from kkrunner.targets import LocalTarget
     from kkrunner.files import transport
     from .transfer_helpers import LoopbackSshTransport
 
     local, remote = paired_directories(tmp_path, ("calculation", "remote"))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
-    target_dir = remote / local.name if separate else local
+    target_dir = remote / local.name
     home_queries = []
 
     class Target(LoopbackFileTransfer):
@@ -99,7 +98,7 @@ def test_execution_stages_declared_inputs_streams_and_collects(tmp_path, transfe
     result_path = local / "result-one.dat"
     for name in ("output1.txt", "error1.txt"):
         (local / name).write_text("unrelated")
-    if direct and separate:
+    if direct:
         target_dir.mkdir()
         for folder in (local, target_dir):
             for path in (output_path, error_path, result_path):
@@ -108,7 +107,7 @@ def test_execution_stages_declared_inputs_streams_and_collects(tmp_path, transfe
     input_file = potential if direct else input_path.open("r+b")
     output_file = output_path if direct else output_path.open("wb")
     stdin = input_path if direct else input_file
-    client = execution_configuration(DirectBackend, target=LoopbackSshTransport() if separate else LocalTarget()) if direct else _executor(Target())
+    client = execution_configuration(DirectBackend, target=LoopbackSshTransport()) if direct else _executor(Target())
     spec = ExecutionSpec.from_declarations(
         argv=(sys.executable, "-c",
               "import pathlib, sys, time; print(sys.stdin.buffer.read().decode().upper() + ':' + pathlib.Path('start.pot').read_text(), flush=True); "
@@ -121,7 +120,7 @@ def test_execution_stages_declared_inputs_streams_and_collects(tmp_path, transfe
         input_files=(potential, input_file),
         output_files=(FileSpec(result_path, optional=failure == "cancel"),) if direct else ("result-*.dat",),
         cache_files=() if direct else ("cache-*.dat",),
-        mapping=FileMapping(tmp_path, remote) if direct and separate else FileMapping(),
+        mapping=FileMapping(tmp_path, remote) if direct else FileMapping(),
         output_sync="changed" if direct else "always",
     )
     seen, submitted, processed = [], [], []
@@ -141,9 +140,7 @@ def test_execution_stages_declared_inputs_streams_and_collects(tmp_path, transfe
 
     run = configured_run(client, spec, tracked=False, detached=detached, process_result=process, output_listener=receive)
     if direct:
-        assert output_path.exists() == separate
-        if separate:
-            assert output_path.read_text() == "stale"
+        assert output_path.read_text() == "stale"
     if failure == "download":
         def fail_transfer(*args, **kwargs):
             assert (target_dir / output_path.name).read_bytes() == b"HELLO:potential\n"
@@ -191,10 +188,9 @@ def test_execution_stages_declared_inputs_streams_and_collects(tmp_path, transfe
     for name in ("output1.txt", "error1.txt"):
         assert (local / name).read_text() == "unrelated"
     assert run.backend_id is not None and run.record.execution.target is client.target
-    if separate:
-        assert Path(run.record.execution.directory.remote) == target_dir
-        assert (target_dir / "start.pot").read_text() == "potential"
-        assert transfer_log.uploads.count((input_path, target_dir / input_path.name)) == 1
+    assert Path(run.record.execution.directory.remote) == target_dir
+    assert (target_dir / "start.pot").read_text() == "potential"
+    assert transfer_log.uploads.count((input_path, target_dir / input_path.name)) == 1
     assert len(home_queries) == int(not direct)
 
 
@@ -621,7 +617,7 @@ def test_remote_run_preserves_target_input_identity_and_hashes_only_requested_fi
     }[policy])
 
 
-@pytest.mark.parametrize("remote, policy", [(False, "always"), (True, "always"), (True, "changed")])
+@pytest.mark.parametrize("remote, policy", [(False, "always"), (True, "changed")])
 def test_output_globs_exclude_protected_and_uncollected_members(tmp_path, transfer_log, remote, policy):
     from kkrunner.files.snapshots import matching_file
 

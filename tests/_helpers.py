@@ -38,20 +38,6 @@ def configured_command(config, argv, **options):
     return run(argv, backend=config.backend, target=config.target, **options)
 
 
-def native_call_run(backend, target, *, spec=None, submission_key=None, backend_id=None, detached=False):
-    """Use a real Run for native operation tests without staging any files."""
-    from dataclasses import replace
-    from kkrunner import Run, RunState, RunFileState
-    from kkrunner.runs.records import RunRecord
-
-    record = RunRecord.new(directory=".", target=target, backend=backend,
-                           submission_key=submission_key, detached=detached)
-    if backend_id is not None:
-        record = replace(record, execution=record.execution.submitted(backend_id),
-                         state=RunState.RUNNING, file_state=RunFileState.WAITING)
-    return Run(record=record, spec=spec)
-
-
 def live_cancel(function):
     """Test double for a process-owning live cancellation operation."""
     from functools import wraps

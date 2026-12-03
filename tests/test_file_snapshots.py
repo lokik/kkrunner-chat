@@ -3,7 +3,7 @@
 import sys
 from kkrunner.runs.records import RunRecord
 from kkrunner.execution import ExecutionStatus
-from tests._helpers import named_outputs, ordinary_outputs
+from tests._helpers import named_outputs, ordinary_outputs, forbidden as forbidden_operation
 from tests._helpers import capture_output_fixture
 
 from dataclasses import replace
@@ -20,18 +20,15 @@ from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
 from kkrunner.files import transport as file_transport, OutputFiles
 from kkrunner.runs import RunManager
 
-from .transfer_helpers import LoopbackSshTransport as _LoopbackSshTransport
+from .transfer_helpers import LoopbackSshTransport
 
 
 @pytest.fixture(autouse=True)
 def loopback_remote_snapshots(monkeypatch):
     # Exercise the actual SSH snapshot command without an external daemon.
-    monkeypatch.setattr(SshTarget, "_command", _LoopbackSshTransport._command)
+    monkeypatch.setattr(SshTarget, "_command", LoopbackSshTransport._command)
 
-    def unexpected_query(self, *args, **kwargs):
-        pytest.fail("A snapshot must not perform a separate metadata query")
-
-    monkeypatch.setattr(file_transport, "query_target_files", unexpected_query)
+    monkeypatch.setattr(file_transport, "query_target_files", forbidden_operation("A snapshot must not perform a separate metadata query"))
 
 
 def running_run(tmp_path, remote, shared, name, source_name):
@@ -54,8 +51,7 @@ def running_run(tmp_path, remote, shared, name, source_name):
         directory=local, remote_directory=str(target) if remote else None,
         target=transport, backend=BackendConfig("kkrunner"), files=files,
     )
-    record = replace(record, state=RunState.RUNNING, execution=record.execution.submitted("job-123"))
-    manager.store.save(record)
+    record = manager.store.save(replace(record, state=RunState.RUNNING, execution=record.execution.submitted("job-123")))
     return manager, record, local, target if remote else local
 
 
@@ -82,8 +78,7 @@ def test_snapshot_growing_output_preserves_canonical_files_and_record(tmp_path, 
             entry = replace(ordinary_outputs(run.files.outputs)[0], remote_path=None)
             run = replace(run, files=replace(run.files, outputs=OutputFiles(declarations=(entry,))))
 
-    def unexpected(*args, **kwargs):
-        pytest.fail("A snapshot must not resolve or observe the execution again")
+    unexpected = forbidden_operation("A snapshot must not resolve or observe the execution again")
 
     map_local = FileMapping.map_local
     monkeypatch.setattr(FileMapping, "resolve", unexpected)

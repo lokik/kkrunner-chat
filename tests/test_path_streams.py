@@ -43,10 +43,14 @@ def test_direct_merged_named_output(tmp_path, monkeypatch, detached, borrowed_ro
                 open_new_output(path)
         assert set(path.parent.iterdir()) == {original, path}
         assert original.read_bytes() == alias.read_bytes() == b"old\n"
+    primary, stdin = tmp_path / "input.pot", tmp_path / "input.txt"
+    primary.write_text("potential")
+    stdin.write_text("out")
     with path.open("wb") if borrowed_role in ("out", "err") else nullcontext() as handle, alias.open("rb") as previous:
         spec = ExecutionSpec.from_declarations(
-            (sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr)"),
-            directory=tmp_path, output_file=handle if borrowed_role == "out" else path,
+            (sys.executable, "-c", "import sys; from pathlib import Path; "
+             "assert Path('input.pot').read_text() == 'potential'; print(sys.stdin.read()); print('err', file=sys.stderr)"),
+            directory=tmp_path, input_file=primary, stdin=stdin, output_file=handle if borrowed_role == "out" else path,
             error_file=handle if borrowed_role == "err" else str(path.relative_to(tmp_path)))
         if remote:
             from .transfer_helpers import LoopbackSshTransport
@@ -62,6 +66,7 @@ def test_direct_merged_named_output(tmp_path, monkeypatch, detached, borrowed_ro
         run = configured_run(execution_configuration(DirectBackend), spec, detached=detached)
         assert run.run().return_code == 0
         assert sorted(path.read_bytes().splitlines()) == [b"err", b"out"]
+        assert primary.read_text() == "potential" and stdin.read_text() == "out"
         if handle is not None:
             assert handle.closed and path.samefile(alias)
         else:
