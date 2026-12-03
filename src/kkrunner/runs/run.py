@@ -29,7 +29,7 @@ from kkrunner.runs.processing import (
     finish_files,
 )
 from kkrunner.runs.records import RunRecord
-from kkrunner.runs.stores import claim_file_ownership, resolve_record, store_for
+from kkrunner.runs.stores import claim_file_ownership, resolve_record
 from kkrunner.support.client_loop import require_sync_caller, run_on_client_loop_sync, wait_on_client_loop
 from kkrunner.targets.contracts import Operation
 
@@ -102,6 +102,7 @@ class Run:
 
         from kkrunner.runs.base import ExecutionSpec
         from kkrunner.runs.manager import RunManager
+        from kkrunner.runs.model import WorkingDirectory
         from kkrunner.backends import configured_backend
         from kkrunner.targets import configured_target, require_persistable_target
 
@@ -142,7 +143,7 @@ class Run:
         record = RunRecord.new(
             files=spec.files, metadata=metadata,
             processing_required=process_result is not None if processing_required is None else processing_required,
-            directory=spec.directory, target=target, backend=backend,
+            directory=WorkingDirectory(spec.directory), target=target, backend=backend,
             run_id=run_id, project_id=project_id, submission_key=submission_key,
             detached=detached,
         )
@@ -372,12 +373,12 @@ class Run:
             )
         with self._lock:
             record = self._record
+            if self.manager is not None and record.state == RunState.CANCELLED:
+                raise asyncio.CancelledError("Run was cancelled before reservation")
             proposed = replace(record, files=files, execution=replace(record.execution, directory=directory)) if remote else record
             if self.manager is None:
                 self._record = proposed
                 return
-            if record.state == RunState.CANCELLED:
-                raise asyncio.CancelledError("Run was cancelled before reservation")
             # Claim before releasing the cancellation gate; publish only after reserve.
             self._claim_observation()
         reserved = None
@@ -403,13 +404,13 @@ class Run:
 
     def _claim_observation(self):
         with self._lock:
-            record = self._record
+            store = self._record.store
             if self._release_files is None:
-                store = store_for(record, self.manager.store if self.manager is not None else None)
-                self._release_files = claim_file_ownership(record, store)[1].release if store is not None else lambda: None
-            if record.store is not None:
+                default = self.manager.store if store is None and self.manager is not None else store
+                self._release_files = claim_file_ownership(self._record, default)[1].release if default is not None else lambda: None
+            if store is not None:
                 try:
-                    self._record = resolve_record(record, record.store)
+                    self._record = resolve_record(self._record, store)
                 except BaseException as exc:
                     self._exception = exc
                     self._release_observation()
