@@ -280,12 +280,14 @@ def test_untracked_custom_target_needs_no_persistent_representation(tmp_path, me
 
 @pytest.mark.parametrize("backend, submit_only, tracked, ack_error", [
     *((backend, submit_only, "memory", None)
-      for backend in (DirectBackend, SupervisedBackend) for submit_only in (False, True)),
+      for backend in (DirectBackend, SupervisedBackend) for submit_only in (False, True)
+      if not (backend is SupervisedBackend and submit_only)),
+    (SupervisedBackend, True, "default", None),
     (SupervisedBackend, False, "default", OSError),
     (DirectBackend, False, None, None),
     (SupervisedBackend, False, None, ValueError), (SupervisedBackend, True, None, None),
 ])
-def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, monkeypatch, backend, submit_only, tracked, ack_error):
+def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, monkeypatch, capsys, backend, submit_only, tracked, ack_error):
     from threading import get_ident
     from kkrunner import FileSpec, RunFileState, RunState
     from kkrunner.runs import DuplicateSubmissionError, FailurePhase
@@ -406,6 +408,14 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
                     patch.setattr(LocalTarget, "open_call", no_call)
                 run.submit(**options)
             gate.touch()
+            if default:
+                from kkrunner_cli.client import main
+                args = ["--store", str(store.directory), "follow", run.id, "--from-start"]
+                saved = snapshot()
+                assert saved.file_state == RunFileState.WAITING
+                assert main(args)["state"] == "finished"
+                assert capsys.readouterr().out == "42\n"
+                assert snapshot() == saved
             result = run.wait()
         else:
             result = run.run(**options)
@@ -437,6 +447,15 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
             assert not list((tmp_path / "state/remote-outcomes").glob("*.json"))
         if not manager:
             assert run.record.store is None and run.manager is None
+        if default and submit_only:
+            finished = snapshot()
+            (tmp_path / "out").write_text("another calculation\n")
+            with pytest.raises(SystemExit) as exc:
+                main(args)
+            assert exc.value.code == 2
+            captured = capsys.readouterr()
+            assert captured.out == "" and "Captured output has changed" in captured.err
+            assert snapshot() == finished
     finally:
         gate.touch()
         run.close()

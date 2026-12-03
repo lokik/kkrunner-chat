@@ -154,42 +154,6 @@ def test_explicit_handle_cancel_uses_native_result(monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out) == result
 
 
-def test_client_follows_a_stored_run_without_finalizing_it(tmp_path, monkeypatch, capsys):
-    import sys
-
-    from kkrunner import ExecutionSpec, Run, RunFileState, RunManager, RunStore, RunState
-    from kkrunner.backends import SupervisedBackend
-    from kkrunner_cli.client import main
-
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "mailbox"))
-    store = RunStore(tmp_path / "runs")
-    run = Run.create(
-        ExecutionSpec.from_declarations(
-            [sys.executable, "-c", "print('saved output')"],directory=tmp_path, output_file="stdout"),
-        backend=SupervisedBackend, tracked=RunManager(store),
-    )
-    run.submit()
-    before = store.get(run.id)
-    result = main(["--store", str(store.directory), "follow", run.id, "--from-start"])
-    assert result["state"] == RunState.FINISHED
-    assert capsys.readouterr().out == "saved output\n"
-    assert store.get(run.id) == before
-    assert before.file_state == RunFileState.WAITING
-
-    assert run.wait().return_code == 0
-
-    finished = store.get(run.id)
-    assert finished.file_state.is_terminal
-    (tmp_path / "stdout").write_text("another calculation\n")
-    with pytest.raises(SystemExit) as exc:
-        main(["--store", str(store.directory), "follow", run.id, "--from-start"])
-    assert exc.value.code == 2
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert "Captured output has changed" in captured.err
-    assert store.get(run.id) == finished
-
-
 def test_explicit_slurm_status_reuses_shared_polling(monkeypatch, capsys):
     from kkrunner.client import slurm
     from kkrunner.remote.handles import encode_handle
