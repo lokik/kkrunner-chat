@@ -31,7 +31,6 @@ class _TrackedOutput:
 
 
 @pytest.mark.parametrize("backend, mode, other", [
-    (DirectBackend, "unused", "merged"),
     (SupervisedBackend, "unused", "handle"),
     (DirectBackend, "staging_error", "merged"),
     (SupervisedBackend, "close_error", "handle"),

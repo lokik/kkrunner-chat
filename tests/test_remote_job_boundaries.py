@@ -283,8 +283,6 @@ def test_run_publishes_exit_received_during_owned_call_retirement(observation_fa
             assert entered.wait(5)
             if observation_failure is True:
                 run.add_output_listener(lambda *_: None)
-            elif not observation_failure:
-                run.stop_observation()
         finally:
             if not observation_failure:
                 run.stop_observation()

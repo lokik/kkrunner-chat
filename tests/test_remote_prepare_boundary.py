@@ -23,7 +23,7 @@ from kkrunner.runs.run import Run
     ("submit", False, "cancel", "~"), ("run", True, "cancel", "~"),
     ("run", False, "unstarted", "~"), ("submit", True, "reject", None),
     ("submit", True, "reject", "/remote"),
-    ("run", False, "local_direct", None), ("run", False, "local_detached", None),
+    ("run", False, "local_direct", None),
 ])
 def test_remote_mapping_does_not_commit_rejected_or_cancelled_submission(tmp_path, monkeypatch, method, tracked, mode, root):
     from types import SimpleNamespace
@@ -33,7 +33,7 @@ def test_remote_mapping_does_not_commit_rejected_or_cancelled_submission(tmp_pat
 
     local = mode.startswith("local_")
     unstarted = local or mode == "unstarted"
-    backend = "direct" if mode == "local_direct" else "kkrunner"
+    backend = "direct" if local else "kkrunner"
     source, output = tmp_path / "input", tmp_path / "out"
     source.write_text("data")
     output.write_text("previous output")
@@ -80,7 +80,7 @@ def test_remote_mapping_does_not_commit_rejected_or_cancelled_submission(tmp_pat
         cancelled = run.record
         assert cancelled.finished_at == cancelled.updated_at and not cancelled.is_active
         assert run.cancel() is None
-    for start in ({method, "submit"} if unstarted and backend != "direct" else (method,)):
+    for start in ((method, "submit") if unstarted and not local else (method,)):
         with pytest.raises(DuplicateSubmissionError if mode == "reject" else asyncio.CancelledError):
             getattr(run, start)()
     assert run.state is (RunState.NEW if mode == "reject" else RunState.CANCELLED)

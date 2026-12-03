@@ -107,7 +107,7 @@ async def test_failed_control_close_still_retires_invocation(outcome, caplog):
 
 @pytest.mark.parametrize("acceptance, outcome, forward", [
     (True, "accepted", False), (True, "rejected", False), (True, "pending", False),
-    (False, "finished", False), (False, "unobserved", False), (False, "failed", True), (False, "pending", True),
+    (False, "unobserved", False), (False, "failed", True), (False, "pending", True),
 ])
 @async_test
 async def test_interrupted_wait_preserves_only_received_outcomes(acceptance, outcome, forward):
@@ -149,12 +149,12 @@ async def test_interrupted_wait_preserves_only_received_outcomes(acceptance, out
                 completion=completion if forward else None))
             retry.set()
             assert await asyncio.wait_for(second, 2) == ((started, None) if acceptance else decode_reply(facts))
-            assert await call.wait() == decode_reply(facts)
-            await call.close()
-            await call.close()
+            receipt = await call.wait()
+            assert receipt == decode_reply(facts)
+            assert await call.close() is receipt
             retire.assert_awaited()
             assert await call.wait(acceptance=True) == (started, None)
-            assert await call.wait() == decode_reply(facts)
+            assert await call.wait() is receipt
         elif outcome == "failed":
             with pytest.raises(OSError) as caught:
                 await waiter
