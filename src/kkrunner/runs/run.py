@@ -450,81 +450,80 @@ class Run:
         record = self.record
         options = output_options(*record.files.outputs.stream_paths(
             remote=not record.execution.target.is_local), from_start=True, live=starting)
-        with self._control_lock:
-            self._native_scope = "open"
         monitor = False
         try:
-            if starting:
-                accepted, interrupted = self._launch(request, follow_options=options, submit_only=submit_only)
-                _notify(on_submitted, "Submission observer failed", self)
-                if interrupted is not None:
-                    raise interrupted
-            monitor = not submit_only
-        except BaseException as exc:
-            error = exc
-
-        try:
-            before, live = self.record, self._call
-            stoppable = self.detached or live is None
-            reply = failure = interrupted = None
+            with self._control_lock:
+                self._native_scope = "open"
             try:
-                if monitor and live is None and not before.native_observation_pending:
-                    reply = before, {}
-                elif monitor and not (stoppable and self._observation_stopped):
-                    reply, failure, interrupted = wait_on_client_loop(
-                        self._observe, backend_execution.follow_native, before.execution,
-                        self._output_observers.emit_bytes, subscription=self._output_observers,
-                        follow_options=options, call=live)
-            except BaseException as exc:
-                failure = exc
+                if starting:
+                    accepted, interrupted = self._launch(request, follow_options=options, submit_only=submit_only)
+                    _notify(on_submitted, "Submission observer failed", self)
+                    if interrupted is not None:
+                        raise interrupted
+                monitor = not submit_only
             finally:
-                retired, close_interrupt = self._retire()
-
-            # Choose the strongest already received evidence before querying.
-            lost = False
-            if reply is None and retired is not None and self.backend_id is not None:
-                before, reply = self.record, retired
-            if reply is None and monitor and isinstance(failure, Exception) and self.record.native_query == "status":
-                with suppress(Exception):
-                    current = self.record
-                    reply = backend_execution.recover_observation(current.execution, failure, observe_status=live is None)
-                    if reply is not None:
-                        before, lost = current, True
-            stopped = failure is None or (isinstance(failure, asyncio.CancelledError)
-                                          and stoppable and self._observation_stopped)
-            status, delivery = reply or (None, None)
-            if status is not None and status.state.is_terminal:
-                if status is not before and (status is not accepted or status.output_pending is None):
-                    interrupted = _publish_received(self._publish_status, status, before=before, interrupted=interrupted)
-            elif status is not None or (monitor and not self.state.is_terminal):
-                message = "Observation detached" if status is None and stopped else str(failure) if failure is not None else None
-                interrupted = _publish_received(
-                    partial(self._commit_record, RunRecord.observation_lost, message=message),
-                    status, before=before, interrupted=interrupted)
-            if monitor and delivery is not None:
+                before, live = self.record, self._call
+                stoppable = self.detached or live is None
+                reply = failure = interrupted = None
                 try:
-                    backend_execution.complete_output(
-                        before.execution.target, status, delivery, self._output_observers.emit_bytes,
-                        output_pending=False if status is before else status.output_pending,
-                        subscription=self._output_observers, follow_options=options, lost=lost,
-                        replay=interrupted is close_interrupt is None and (failure is None or isinstance(failure, Exception)),
-                        wait=partial(run_on_client_loop_sync, self._observe))
-                except asyncio.CancelledError:
-                    if not self._observation_stopped:
-                        raise
-            if delivery and delivery.get("output_error") is not None:
-                _logger.warning("Output delivery failed: %s", delivery["output_error"])
-            elif monitor and delivery is None:
-                if isinstance(failure, ObservationUnavailable) and failure.output_error:
-                    _logger.warning("Output delivery failed: %s", failure.output_error)
-                elif self.state.is_terminal and isinstance(failure, Exception):
-                    _logger.warning("Output observation interrupted: %s", failure)
-            if monitor and interrupted is not None:
-                raise interrupted from failure
-            if monitor and not stopped and not isinstance(failure, Exception):
-                raise failure
-            if error is None:
-                error = interrupted or close_interrupt
+                    if monitor and live is None and not before.native_observation_pending:
+                        reply = before, {}
+                    elif monitor and not (stoppable and self._observation_stopped):
+                        reply, failure, interrupted = wait_on_client_loop(
+                            self._observe, backend_execution.follow_native, before.execution,
+                            self._output_observers.emit_bytes, subscription=self._output_observers,
+                            follow_options=options, call=live)
+                except BaseException as exc:
+                    failure = exc
+                finally:
+                    retired, close_interrupt = self._retire()
+
+                # Choose the strongest already received evidence before querying.
+                lost = False
+                if reply is None and retired is not None and self.backend_id is not None:
+                    before, reply = self.record, retired
+                if reply is None and monitor and isinstance(failure, Exception) and self.record.native_query == "status":
+                    with suppress(Exception):
+                        current = self.record
+                        reply = backend_execution.recover_observation(current.execution, failure, observe_status=live is None)
+                        if reply is not None:
+                            before, lost = current, True
+                stopped = failure is None or (isinstance(failure, asyncio.CancelledError)
+                                              and stoppable and self._observation_stopped)
+                status, delivery = reply or (None, None)
+                if status is not None and status.state.is_terminal:
+                    if status is not before and (status is not accepted or status.output_pending is None):
+                        interrupted = _publish_received(self._publish_status, status, before=before, interrupted=interrupted)
+                elif status is not None or (monitor and not self.state.is_terminal):
+                    message = "Observation detached" if status is None and stopped else str(failure) if failure is not None else None
+                    interrupted = _publish_received(
+                        partial(self._commit_record, RunRecord.observation_lost, message=message),
+                        status, before=before, interrupted=interrupted)
+                if monitor and delivery is not None:
+                    try:
+                        backend_execution.complete_output(
+                            before.execution.target, status, delivery, self._output_observers.emit_bytes,
+                            output_pending=False if status is before else status.output_pending,
+                            subscription=self._output_observers, follow_options=options, lost=lost,
+                            replay=interrupted is close_interrupt is None and (failure is None or isinstance(failure, Exception)),
+                            wait=partial(run_on_client_loop_sync, self._observe))
+                    except asyncio.CancelledError:
+                        if not self._observation_stopped:
+                            raise
+                if delivery and delivery.get("output_error") is not None:
+                    _logger.warning("Output delivery failed: %s", delivery["output_error"])
+                elif monitor and delivery is None:
+                    if isinstance(failure, ObservationUnavailable) and failure.output_error:
+                        _logger.warning("Output delivery failed: %s", failure.output_error)
+                    elif self.state.is_terminal and isinstance(failure, Exception):
+                        _logger.warning("Output observation interrupted: %s", failure)
+                if monitor and interrupted is not None:
+                    raise interrupted from failure
+                if monitor and not stopped and not isinstance(failure, Exception):
+                    raise failure
+                deferred = interrupted or close_interrupt
+            if deferred is not None:
+                raise deferred
         except BaseException as exc:
             error = exc
         finally:
