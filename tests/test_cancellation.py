@@ -78,10 +78,11 @@ class _ControlledExecution:
         self.cancelled.set()
 
 
-def _controlled_job(*, reply=None, already_running=False):
+def _controlled_job(*, reply=None, already_running=False, **options):
     execution = _ControlledExecution(reply)
     job = native_run(execution, backend_id="job-1" if already_running else None,
-                     initial_status=ExecutionStatus(RunState.RUNNING if already_running else RunState.NEW), detached=True)
+                     initial_status=ExecutionStatus(RunState.RUNNING if already_running else RunState.NEW),
+                     detached=True, **options)
     return job, execution, None if already_running else prepare_native_submission(job, {"argv": ["program"]})
 
 
@@ -246,19 +247,26 @@ def test_concurrent_cancellation_shares_result_and_allows_retry(observe, first_o
             execution.cancelled.set()
 
 
-@pytest.mark.parametrize("idle, cancel_error, interrupt_cleanup", [
-    (True, None, False),
-    (False, None, True),
-    (False, OSError, False),
-    (False, SystemExit, False),
+@pytest.mark.parametrize("mode, cancel_error, interrupt_cleanup", [
+    ("history", None, False), ("late", None, False),
+    ("live", None, True), ("live", OSError, False), ("live", SystemExit, False),
     ("undispatched", None, False),
 ])
-def test_native_cleanup_drains_dispatched_cancellation(idle, cancel_error, interrupt_cleanup, monkeypatch):
-    run, execution, _ = _controlled_job(already_running=True)
-    undispatched = idle == "undispatched"
+def test_completion_drains_dispatched_cancellation(mode, cancel_error, interrupt_cleanup, monkeypatch, tmp_path):
+    from kkrunner import ExecutionSpec, RunFileState
+    from kkrunner.client import backend_execution
+    from tests._helpers import execution_configuration
+
+    finishing = mode in ("history", "late")
+    undispatched = mode == "undispatched"
+    run, execution, _ = _controlled_job(already_running=True,
+        client=execution_configuration("psij" if mode == "late" else "direct"),
+        spec=ExecutionSpec.from_declarations(("unused",), directory=tmp_path),
+        process_result=(lambda _: pytest.fail("Confirmed cancellation forbids processing")) if finishing else None)
     entered, release, observing, draining = Event(), Event(), Event(), Event()
     failure = cancel_error("cancel failed") if cancel_error else None
-    status = ExecutionStatus(RunState.FINISHED, return_code=0) if failure else ExecutionStatus(RunState.CANCELLED)
+    status = (ExecutionStatus(RunState.FINISHED, return_code=0) if failure else
+              ExecutionStatus(RunState.CANCELLED, output_pending=None if mode == "history" else False))
     closed = []
     original_wait = run_module.wait
 
@@ -272,7 +280,7 @@ def test_native_cleanup_drains_dispatched_cancellation(idle, cancel_error, inter
 
     async def observe(*args, **kwargs):
         observing.set()
-        if undispatched:
+        if undispatched or mode == "late":
             return ExecutionStatus(RunState.UNKNOWN), {}
         assert await asyncio.to_thread(entered.wait, 5)
         return status if failure else ExecutionStatus(RunState.RUNNING), {}
@@ -293,15 +301,40 @@ def test_native_cleanup_drains_dispatched_cancellation(idle, cancel_error, inter
 
     if not undispatched:
         execution.cancel = cancel
-    run._call = SimpleNamespace(wait=lambda _: observe(), close=close)
+    if finishing:
+        execution._observe = observe
+        monkeypatch.setattr(backend_execution, "status_executions",
+                            lambda *_: [(0, ExecutionStatus(RunState.FINISHED,
+                                                           output_pending=None if mode == "history" else False))])
+    else:
+        run._call = SimpleNamespace(wait=lambda _: observe(), close=close)
     monkeypatch.setattr(run_module, "wait", wait)
+    cancellation = None
     with ThreadPoolExecutor(max_workers=2) as pool:
-        if idle is True:
+        def confirm_exit_during_cancel():
+            nonlocal cancellation
+            assert run._native_scope is None
             cancellation = pool.submit(run.cancel)
-        with released_call(pool, release.set, drive_native, run) as observation:
-            assert observing.wait(5)
-            if not idle:
-                cancellation = pool.submit(run.cancel)
+            assert entered.wait(5)
+            assert run.refresh() == RunState.FINISHED
+            assert run.file_state == (RunFileState.READY if mode == "history" else RunFileState.FINALIZING)
+
+        finish = run._finish
+
+        def late_finish(**kwargs):
+            confirm_exit_during_cancel()
+            return finish(**kwargs)
+
+        try:
+            if mode == "history":
+                confirm_exit_during_cancel()
+            elif mode == "late":
+                monkeypatch.setattr(run, "_finish", late_finish)
+            observation = pool.submit(run.wait if finishing else lambda: drive_native(run))
+            if not finishing:
+                assert observing.wait(5)
+                if not undispatched:
+                    cancellation = pool.submit(run.cancel)
             assert draining.wait(5)
             pending = run._cancel_future
             assert not observation.done()
@@ -311,6 +344,8 @@ def test_native_cleanup_drains_dispatched_cancellation(idle, cancel_error, inter
                 assert execution.cancel_calls == 0
             else:
                 assert not cancellation.done() and not closed
+        finally:
+            release.set()
         if undispatched:
             observation.result(timeout=5)
             assert run.state == RunState.UNKNOWN
@@ -327,9 +362,13 @@ def test_native_cleanup_drains_dispatched_cancellation(idle, cancel_error, inter
             with pytest.raises(KeyboardInterrupt):
                 observation.result(timeout=5)
         else:
-            observation.result(timeout=5)
-    assert closed == [True]
+            outcome = observation.result(timeout=5)
+    assert closed == ([] if finishing else [True])
     assert (run.state, run.record.return_code) == (status.state, status.return_code)
+    assert run._native_scope is run._cancel_future is None
+    if finishing:
+        assert (outcome.state, outcome.return_code, run.file_state) == (status.state, status.return_code, RunFileState.DONE)
+        assert observing.is_set() == (mode == "late")
 
 
 @pytest.mark.parametrize("stage, error_type, queued", [
