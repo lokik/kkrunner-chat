@@ -171,6 +171,7 @@ _MISSING = object()
     ((), 42, "must be a JSON object"),
     (("file_state",), "new", None),
     (("failure_phase",), "submission", None),
+    (("file_failure_phase",), "preprocessing", None),
     (("processing_attempt",), "old-client-token", "processing_attempt"),
     (("files", "cache_versions"), [{"obsolete": "cache metadata"}], "cache_versions"),
     (("execution",), [], "JSON object"),

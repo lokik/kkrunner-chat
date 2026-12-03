@@ -26,7 +26,7 @@ from kkrunner.support.durability import (
 )
 from kkrunner.support.file_locks import FileLock
 
-_RUN_RECORD_SCHEMA_VERSION = 29
+_RUN_RECORD_SCHEMA_VERSION = 30
 
 
 class ActiveRunDeletionError(RuntimeError):
@@ -325,8 +325,8 @@ class RunRecord:
         elif collection_error is not None or (failed := files.outputs.first_failed_file):
             from kkrunner.files.transport import requires_file_transfer
 
-            phase = (FailurePhase.PREPROCESSING if skip and collection_error is not None
-                     else FailurePhase.DISCOVERY if not skip and self.files.outputs.declarations is not None
+            phase = (FailurePhase.FILES if skip
+                     else FailurePhase.DISCOVERY if self.files.outputs.declarations is not None
                      else FailurePhase.DOWNLOAD if requires_file_transfer(self.execution.target, shared_filesystem=files.shared_filesystem)
                      else FailurePhase.FILES)
             message = str(collection_error) if collection_error is not None else (failed.availability_message or "File collection failed")
