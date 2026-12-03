@@ -74,7 +74,7 @@ class SupervisedBackend(Backend):
             connection = _launch(request, output=output)
         except SubmissionNotStarted as exc:
             send = await message_writer(write)
-            await send("terminal", dict(status_reply(RunState.FAILED, failure_phase=FailurePhase.SUBMISSION,
+            await send("terminal", dict(status_reply(RunState.FAILED, failure_phase=FailurePhase.LAUNCH,
                                                      error=str(exc)), remote_id=None))
             return
         with connection:

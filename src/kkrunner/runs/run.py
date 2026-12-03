@@ -608,7 +608,7 @@ class Run:
             # A definite rejection is a confirmed native fact too. Keep
             # that failure primary even if publishing it was interrupted.
             self._record_received(self._record_native, exc.status or ExecutionStatus(
-                RunState.FAILED, failure_phase=FailurePhase.SUBMISSION, message=str(exc),
+                RunState.FAILED, failure_phase=FailurePhase.LAUNCH, message=str(exc),
             ))
             raise
         except BaseException as exc:

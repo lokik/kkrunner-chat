@@ -127,7 +127,9 @@ Lifecycle and recovery decisions
 
 The native ``state`` and the client ``file_state`` are independent. Native
 execution progresses from ``new`` through submission and running to
-``finished``, ``failed`` or ``cancelled``. The file lifecycle starts in ``waiting``, enters ``preprocessing`` during
+``finished``, ``failed`` or ``cancelled``. Native ``launch`` failure means that the calculation never started;
+the backend identity independently records whether submission was accepted.
+The file lifecycle starts in ``waiting``, enters ``preprocessing`` during
 preparation, then waits for producer publication before ``finalizing`` and ``ready``;
 processing ends in ``postprocessed`` (with a processor) or ``done``
 (without one). File preparation, transfer or processing failures set

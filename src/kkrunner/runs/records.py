@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 from kkrunner.files.manifest import FileManifest
 from kkrunner.files.paths import is_canonical_path
-from kkrunner.execution import ExecutionStatus, FailurePhase, NO_EXECUTION_FAILURES, RunFileState, RunState, merge_terminal_outcome
+from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState, merge_terminal_outcome
 from kkrunner.runs.metadata import freeze_metadata
 from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 from kkrunner.support.durability import (
@@ -290,7 +290,7 @@ class RunRecord:
         """Classify collection evidence; skip confirms that no producer was started."""
         producer_error = self.file_message if not skip and self.file_failure_phase == FailurePhase.OUTPUT else None
         files = self.files if files is None else files
-        skip = skip or (producer_error is None and collection_error is None and self.failure_phase in NO_EXECUTION_FAILURES)
+        skip = skip or (producer_error is None and collection_error is None and self.failure_phase == FailurePhase.LAUNCH)
         if skip:
             files = files.with_outputs(files.outputs.publish_results(pending=("skipped", None)))
             collection_error = collection_error if self.state == RunState.NEW else None

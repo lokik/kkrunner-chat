@@ -106,7 +106,7 @@ async def _run(spec):
             )
     except Exception as exc:
         if remote_id is None:
-            outcome = status_reply(RunState.FAILED, failure_phase=FailurePhase.SUBMISSION,
+            outcome = status_reply(RunState.FAILED, failure_phase=FailurePhase.LAUNCH,
                                    error=_exception_message(exc))
         elif outcome is None:
             outcome = status_reply(
