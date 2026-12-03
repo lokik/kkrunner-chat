@@ -86,8 +86,8 @@ def test_processing_respects_captured_input_and_output_identity(tmp_path, role, 
             dict(input_declarations=None, input_path=str(source),
                  input_members=(FileEntry(source, version=FileVersion.capture(source)),)) if input_change or inspecting else {})))
         assert files.outputs.state is FileState.CURRENT
-        record = manager.store.save(RunRecord.new(directory=tmp_path, files=files, processing_required=not inspecting))
-        record = save_snapshot(record, state=RunState.FINISHED, return_code=None if native else 0,
+        record = save_snapshot(RunRecord.new(directory=tmp_path, files=files, processing_required=not inspecting),
+            store=manager.store, state=RunState.FINISHED, return_code=None if native else 0,
             file_state=RunFileState.DONE if inspecting else RunFileState.READY,
             backend_id="existing-backend" if input_change or inspecting else None)
         run_id = record.id

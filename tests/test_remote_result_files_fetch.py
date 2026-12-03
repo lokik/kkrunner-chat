@@ -68,11 +68,10 @@ def _history(tmp_path, files, *, state=RunState.FINISHED, file_state=RunFileStat
              manager=None, backend=None, return_code=None, **fields):
     mapping = files.mapping
     manager = manager or RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(RunRecord.new(
+    return manager, save_snapshot(RunRecord.new(
         directory=mapping.local_root, remote_directory=mapping.remote_root,
-        target=SshTarget("loopback"), files=files,
-        **({"backend": backend} if backend is not None else {}), **fields))
-    return manager, save_snapshot(record, state=state, file_state=file_state, return_code=return_code, backend_id="historical")
+        target=SshTarget("loopback"), files=files, backend=backend, **fields),
+        store=manager.store, state=state, file_state=file_state, return_code=return_code, backend_id="historical")
 
 
 def _recorded(local, remote, name, *, source=None, digest=True):

@@ -37,19 +37,18 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
     identities = ("native",) if single else ("first", "second", "third") if mode == "interrupted" else ("first", "second")
     records = []
     for identity in identities:
-        record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path,
+        records.append(save_snapshot(RunRecord.new(directory=tmp_path,
             backend=execution_configuration("direct" if identity == "third" else SupervisedBackend).backend,
-            submission_key="b" * 32 if mode == "ack_oserror" and identity == "first" else None))
-        records.append(record.update_native(ExecutionStatus(RunState.QUEUED), backend_id=identity) if single
-                       else save_snapshot(record, state=RunState.QUEUED, backend_id=identity))
+            submission_key="b" * 32 if mode == "ack_oserror" and identity == "first" else None),
+            store=manager.store, state=RunState.QUEUED, backend_id=identity))
     if mode == "terminal":
         for target, backend in ((SshTarget("cluster"), SupervisedBackend), (LocalTarget(), "psij")):
             remote = not target.is_local
-            record = manager.store.save(RunRecord.new(directory=tmp_path, target=target,
+            records.append(save_snapshot(RunRecord.new(directory=tmp_path, target=target,
                 remote_directory="/work" if remote else None,
                 files=FileManifest(mapping=FileMapping(tmp_path, "/work")) if remote else None,
-                backend=execution_configuration(backend, target=target).backend))
-            records.append(save_snapshot(record, state=RunState.QUEUED, backend_id="first"))
+                backend=execution_configuration(backend, target=target).backend),
+                store=manager.store, state=RunState.QUEUED, backend_id="first"))
     calls, caller = [], get_ident()
     update = manager.store._update
 
@@ -256,9 +255,9 @@ def test_refresh_needs_native_publication_not_return_code(tmp_path, monkeypatch,
         run.submit()
         record = run.record
     else:
-        record = manager.store.save(RunRecord.new(directory=tmp_path, target=client.target, backend=client.backend))
-        record = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
-        record = record.update_native(ExecutionStatus(RunState.FINISHED, output_pending=pending))
+        record = manager.store.save(RunRecord.new(directory=tmp_path, target=client.target, backend=client.backend)
+            .update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
+            .update_native(ExecutionStatus(RunState.FINISHED, output_pending=pending)))
         run = Run(record=record)
     assert record.state == RunState.FINISHED and record.return_code is None
     assert record.file_state == (RunFileState.WAITING if pending else RunFileState.FINALIZING)

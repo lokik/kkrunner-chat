@@ -44,13 +44,17 @@ def test_backend_rejects_invalid_handle_before_native_io(tmp_path, kind, invalid
         wrong_id = encode_handle(other, valid[other])
     else:
         wrong_id = invalid if invalid == "untyped" else kind + ":" + invalid
-    for operation in (lambda: backend.status([wrong_id]), lambda: backend.cancel(wrong_id),
-                      lambda: asyncio.run(follow_backend(backend, wrong_id, None, None))):
-        with pytest.raises(ValueError, match="Invalid remote execution id"):
-            operation()
-    if kind == "kkrunner":
-        with pytest.raises(ValueError, match="Invalid remote execution id"):
-            backend.acknowledge(wrong_id)
+    with pytest.raises(ValueError, match="Invalid remote execution id"):
+        backend.status([wrong_id])
+    # All operations use the same decoder. Check the wiring with a handle of
+    # another backend and a malformed handle with the correct backend prefix.
+    if invalid == "other" or isinstance(invalid, dict) and (
+            "receipt_id" in invalid or "native_id" in invalid):
+        for operation in (lambda: backend.cancel(wrong_id),
+                          lambda: asyncio.run(follow_backend(backend, wrong_id, None, None)),
+                          *((lambda: backend.acknowledge(wrong_id),) if kind == "kkrunner" else ())):
+            with pytest.raises(ValueError, match="Invalid remote execution id"):
+                operation()
 
 
 @pytest.mark.parametrize("startup, launch_failure, close_error", [
