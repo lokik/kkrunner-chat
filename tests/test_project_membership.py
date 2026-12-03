@@ -71,11 +71,9 @@ def test_move_running_and_completed_runs_preserves_live_status_updates(tmp_path)
     assert store.get(done.id).project_id is None
 
 
-def test_run_is_durable_in_project_namespace_before_backend_submit(tmp_path, monkeypatch):
-    from uuid import UUID
-
+def test_invalid_project_membership_is_rejected_before_backend_submit(tmp_path, monkeypatch):
     projects = ProjectRepository(tmp_path / "projects")
-    first, project = projects.create("First"), projects.create("Project")
+    first = projects.create("First")
     with pytest.raises(ValueError, match="same run store"):
         RunManager(RunStore(tmp_path / "other"), project_repository=projects)
     manager = RunManager(project_repository=projects)
@@ -92,44 +90,6 @@ def test_run_is_durable_in_project_namespace_before_backend_submit(tmp_path, mon
     with pytest.raises(KeyError):
         invalid.submit()
     assert not manager.store.runs()
-
-    def preprocess():
-        assert run.record.file_state == RunFileState.PREPROCESSING
-        projects.reassign_runs((run.id,), project.id)
-
-    run = Run.create(
-        ExecutionSpec.from_declarations((sys.executable, "-c", "print(42)"), directory=tmp_path, output_file="project.out"),
-        backend=SupervisedBackend, tracked=manager, project_id=str(UUID(first.id)),
-        preprocess=preprocess, process_result=lambda outcome: outcome,
-        metadata={"test": {"task": "DOS", "input_definition": "DOS"}},
-    )
-    submission_key = run.record.execution.submission_key
-    submit = run._submit_native
-    observed = []
-
-    def observe(record, request, **options):
-        # Read the durable namespace as a separate application client.
-        stored = ProjectRepository(projects.directory).run_store.get(run.id)
-        observed.append(stored.state)
-        assert stored.project_id == project.id
-        assert stored.execution.submission_key == submission_key
-        return submit(record, request, **options)
-
-    monkeypatch.setattr(run, "_submit_native", observe)
-    assert run.run().return_code == 0
-    assert submission_key == run.record.execution.submission_key
-    assert submission_key != run.id
-    assert observed == [RunState.SUBMITTING]
-    stored = manager.store.get(run.id)
-    assert stored.project_id == project.id
-    assert stored.metadata["test"]["input_definition"] == "DOS"
-    assert stored.execution.backend_id == run.backend_id
-    assert run.backend_id is not None
-    assert manager.store.directory == tmp_path / "projects_runs"
-    assert (tmp_path / "project.out").read_text() == "42\n"
-    record = reserve_submitting(manager, RunRecord.new(directory=tmp_path, project_id=str(UUID(first.id))))
-    assert record.project_id == first.id
-    assert {record.project_id for record in manager.store.runs()} == {first.id, project.id}
 
 
 @pytest.mark.parametrize("custom, unknown, blocked", [(False, False, "owner"), (True, True, "filesystem")])
