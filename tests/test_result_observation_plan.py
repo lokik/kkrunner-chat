@@ -167,7 +167,7 @@ def test_remote_input_capture_uses_each_target_receipt(tmp_path, monkeypatch, po
 
 @pytest.mark.parametrize("case", [
     "separate", "aliases", "retained", "published", "conflict", "role-conflict", "role-alias",
-    "rewrite-always", "rewrite-missing",
+    "rewrite-always", "rewrite-missing", "late-missing", "late-existing",
     "pending-same", "pending-changed", "pending-metadata", "pending-retained",
 ])
 def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path, monkeypatch, case):
@@ -175,6 +175,7 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
     from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 
     pending = case.startswith("pending-")
+    late = case.startswith("late-")
     local, remote = paired_directories(tmp_path)
     (local / "actual").mkdir()
     second_dir = local / "alias"
@@ -190,6 +191,8 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
     if rewrite or pending or case in ("retained", "published", "conflict", "role-conflict", "role-alias"):
         first.write_text("result")
         inode = first.stat().st_ino
+    if case == "late-existing":
+        first.write_text("different length")
     previous = (FileVersion.capture(first, strict=True, digest=case != "pending-metadata")
                 if pending or case == "published" else None)
     if pending and case != "pending-same":
@@ -207,15 +210,21 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
                FileEntry(second, other_source))
     mixed_roles = case.startswith("role-")
     files = FileManifest(
-        outputs=OutputFiles(declarations=None, members=entries[:1] if mixed_roles else entries,
+        outputs=OutputFiles(declarations=None, members=entries[:1] if mixed_roles or late else entries,
                             caches=entries[1:] if mixed_roles else (),
                             stdout_index=0 if pending else None, stderr_index=1 if pending else None),
         mapping=FileMapping(local, remote),
-        output_sync=(FileSyncPolicy.MISSING if case == "rewrite-missing" else
+        output_sync=(FileSyncPolicy.MISSING if case == "rewrite-missing" or late else
                      FileSyncPolicy.CHANGED if case in ("retained", "conflict", "pending-retained") else FileSyncPolicy.ALWAYS),
     )
-    observe = Mock(wraps=transport.query_target_files)
+    query = transport.query_target_files
 
+    def observe_late(*args, **kwargs):
+        result = query(*args, **kwargs)
+        first.write_text("another producer")
+        return result
+
+    observe = Mock(side_effect=observe_late if late else query)
     downloads = []
     original_download = transport.get_files
 
@@ -272,6 +281,15 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
                     assert first.read_text() == "changed result"
         return
     collected, error = file_session_module.collect_results(target, files, sync=False)
+    if late:
+        absent = case == "late-missing"
+        assert isinstance(error, FileExistsError) if absent else error is None
+        assert [c.kwargs["digest"] for c in observe.call_args_list] == [False if absent else {str(source): len("different length")}]
+        entry, = ordinary_outputs(collected.outputs)
+        assert entry.availability_state == ("failed" if absent else "skipped") and entry.version is None
+        assert downloads == ([str(first)] if absent else [])
+        assert first.read_text() == "another producer"
+        return
     if rewrite:
         assert isinstance(error, OSError) and "File identity changed before capture" in str(error)
         assert collected.outputs.captured_at is None
