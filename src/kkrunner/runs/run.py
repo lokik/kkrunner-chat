@@ -531,13 +531,9 @@ class Run:
 
         return wait_on_client_loop(cancel_call, cancel_on_interrupt=False)
 
-    def _launch(self, request, prelaunch, *, follow_options, submit_only):
+    def _launch(self, request, *, follow_options, submit_only):
         """Own submission from its durable checkpoint through confirmed acceptance."""
         try:
-            # Only a cancellation registered before the native scope owns the
-            # local decision; later requests wait for the accepted identity.
-            if prelaunch is not None:
-                wait((prelaunch,))
             with self._lock:
                 if self.state == RunState.CANCELLED:
                     raise SubmissionNotStarted("Run was cancelled before submission")
@@ -687,12 +683,11 @@ class Run:
             follow_options = output_options(*record.files.outputs.stream_paths(
                 remote=not record.execution.target.is_local), from_start=True, live=starting)
             with self._control_lock:
-                prelaunch = self._cancel_future if starting else None
                 self._native_scope = "open"
             monitor = False
             try:
                 if starting:
-                    accepted, interrupted = self._launch(request, prelaunch, follow_options=follow_options,
+                    accepted, interrupted = self._launch(request, follow_options=follow_options,
                                                          submit_only=submit_only)
                     if on_submitted is not None:
                         try:
@@ -742,32 +737,32 @@ class Run:
                     return None
                 if self._native_scope == "closing":
                     raise RuntimeError("Observation ended before cancellation was dispatched")
-                local = self._native_scope is None and record.state == RunState.NEW
                 self._cancel_future = future = Future()
         if pending is not None:
             return pending.result()
 
         status = interrupted = failure = None
         try:
-            if local:
-                # Submission waits for this local transaction before launch.
+            if self.state == RunState.NEW:
+                # Compete with begin_submission, not with observation setup.
                 with self._lock:
-                    if not self.file_state.is_terminal:
-                        self._publish_status(ExecutionStatus(RunState.CANCELLED))
-            else:
-                with self._control_lock:
-                    before = self._control_lock.wait_for(
-                        lambda: record if ((record := self._record).execution.backend_id is not None
-                            or record.state.is_terminal or self._native_scope != "open") else None
-                    )
-                if not before.state.is_terminal:
-                    if before.execution.backend_id is None:
-                        raise RuntimeError("No execution reference available for cancellation")
-                    status, error, interrupted = self._request_cancel(before)
-                    if error is not None:
-                        raise error
-                    if status is not None:
-                        interrupted = self._record_received(self._apply_observation, status, before=before, interrupted=interrupted)
+                    if self.state == RunState.NEW:
+                        if not self.file_state.is_terminal:
+                            self._publish_status(ExecutionStatus(RunState.CANCELLED))
+                        return None
+            with self._control_lock:
+                before = self._control_lock.wait_for(
+                    lambda: record if ((record := self._record).execution.backend_id is not None
+                        or record.state.is_terminal or self._native_scope != "open") else None
+                )
+            if not before.state.is_terminal:
+                if before.execution.backend_id is None:
+                    raise RuntimeError("No execution reference available for cancellation")
+                status, error, interrupted = self._request_cancel(before)
+                if error is not None:
+                    raise error
+                if status is not None:
+                    interrupted = self._record_received(self._apply_observation, status, before=before, interrupted=interrupted)
         except BaseException as exc:
             failure = exc
             if interrupted is not None:

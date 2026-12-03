@@ -36,7 +36,10 @@ def _cancel_at(pool, job, monkeypatch, owner, method):
 
 
 def _queued_cancel(pool, job, monkeypatch):
-    return _cancel_at(pool, job, monkeypatch, job._control_lock, "wait_for")
+    request = _cancel_at(pool, job, monkeypatch, run_module, "Future")
+    with job._control_lock:
+        assert job._cancel_future is not None
+    return request
 
 
 def _join_cancel(pool, job, monkeypatch):
@@ -358,24 +361,25 @@ def test_native_cleanup_drains_dispatched_cancellation(idle, cancel_error, inter
 
 
 @pytest.mark.parametrize("stage, error_type, queued", [
-    ("before_commit", OSError, True), ("committed", OSError, True),
+    ("before_commit", None, True), ("before_commit", OSError, True), ("committed", OSError, True),
     ("before_commit", KeyboardInterrupt, True), ("committed", KeyboardInterrupt, False),
     ("accepted", KeyboardInterrupt, True),
 ])
-def test_interrupted_submission_publication_drains_queued_cancellation(stage, error_type, queued, monkeypatch):
+def test_submission_checkpoint_races_with_cancellation(stage, error_type, queued, monkeypatch):
     job, execution, request = _controlled_job()
     execution.release.set()
     entered, release = Event(), Event()
     from kkrunner.runs.records import RunRecord
 
     commit_record, publish = job._commit_record, job._publish_status
-    failure = error_type("submission checkpoint failed")
+    failure = error_type("submission checkpoint failed") if error_type is not None else None
     closed, accepted = [], []
 
     def interrupt():
         entered.set()
         assert release.wait(5)
-        raise failure
+        if failure is not None:
+            raise failure
 
     def fail(operation, *args, **kwargs):
         if operation is not RunRecord.begin_submission:
@@ -383,6 +387,8 @@ def test_interrupted_submission_publication_drains_queued_cancellation(stage, er
         if stage == "committed":
             commit_record(operation, *args, **kwargs)
         interrupt()
+        if failure is None:
+            return commit_record(operation, *args, **kwargs)
 
     def commit(status, **kwargs):
         if kwargs.get("backend_id") is not None and not entered.is_set():
@@ -406,22 +412,29 @@ def test_interrupted_submission_publication_drains_queued_cancellation(stage, er
             cancellation = _queued_cancel(pool, job, monkeypatch) if queued else None
             pending = job._cancel_future
             assert (pending is not None and not pending.done()) == queued
+        if failure is None:
+            submission.result(timeout=5)
+            assert cancellation.result(timeout=5) is None
+            assert job.state == RunState.QUEUED and job.backend_id == "job-1"
+            assert execution.cancel_calls == 1 and accepted == ["job-1"]
+            assert job._native_scope is job._cancel_future is None
+            return
         with pytest.raises(error_type) as caught:
             submission.result(timeout=5)
         assert caught.value is failure
-        if error_type is OSError:
+        if error_type is OSError and stage == "committed":
             with pytest.raises(RuntimeError, match="No execution reference"):
                 cancellation.result(timeout=5)
         elif cancellation is not None:
-            cancellation.result(timeout=5)
+            assert cancellation.result(timeout=5) is None
     assert closed == ([True] if stage == "accepted" else []) and job._native_scope is None
     if stage == "accepted":
         assert job.backend_id == "job-1" and accepted == ["job-1"]
         assert execution.cancel_calls == 1 and execution.observation_calls == 0
     else:
         assert not execution.entered.is_set() and not accepted
-        assert job.state == (RunState.CANCELLED if error_type is KeyboardInterrupt else
-                             RunState.SUBMITTING if stage == "committed" else RunState.NEW)
+        assert job.state == (RunState.CANCELLED if error_type is KeyboardInterrupt or queued and stage == "before_commit"
+                             else RunState.SUBMITTING)
 
 
 def test_stop_racing_native_observer_registration_does_not_follow(monkeypatch):
