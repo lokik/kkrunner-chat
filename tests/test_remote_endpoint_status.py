@@ -1,38 +1,14 @@
 """Backend execution status and recovery remain separate from client file transfer."""
 
-from kkrunner.files import FileMapping
-
 from tests._helpers import named_outputs
-from tests._helpers import execution_configuration
-from kkrunner.client.backend_execution import status_executions, recover_submission
-
-import asyncio
-
 import pytest
-
-from ._helpers import dated_id
 
 from kkrunner import RunFileState
 from kkrunner import RunState
 from kkrunner.targets import SshTarget
 from kkrunner.backends.config import BackendConfig
 from kkrunner.files import FileManifest
-from kkrunner.runs import ExecutionMetadata, FailurePhase, RunRecord, WorkingDirectory
-
-
-def _run(native_id, *, backend="psij", submission_key=None):
-    transport = SshTarget("cluster")
-    return RunRecord(
-        id=dated_id(created_at="2026-10-13T08:00:00+00:00"),
-        state=RunState.RUNNING, file_state=RunFileState.WAITING,
-        created_at="2026-10-13T08:00:00+00:00",
-        updated_at="2026-10-13T08:00:00+00:00",
-        execution=ExecutionMetadata(transport, WorkingDirectory("/local/case", "/work/case"), native_id,
-                                    submission_key=submission_key, backend=BackendConfig(backend)),
-        files=FileManifest(mapping=FileMapping("/local/case", "/work/case")),
-        metadata={"test": {"task": "DOS"}},
-        processing_required=True,
-    )
+from kkrunner.runs import RunRecord
 
 
 @pytest.mark.parametrize("streams", ["none", "shared", "uncaptured", "stderr-only", "replace-during-replay", "replace-before-open", "same-content", "metadata-only", "metadata-only-stale"])
@@ -79,8 +55,9 @@ def test_historical_replay_only_uses_captured_named_streams(tmp_path, monkeypatc
             return original(path, **kwargs)
 
         monkeypatch.setattr(observation, "open_regular_file", open_replaced)
-    original = _run("native")
-    record = replace(original, state=RunState.FINISHED, return_code=0,
+    original = RunRecord.new(directory=tmp_path, target=SshTarget("cluster"), remote_directory="/work/case",
+        backend=BackendConfig("psij"), processing_required=True)
+    record = replace(original, execution=original.execution.submitted("native"), state=RunState.FINISHED, return_code=0,
         file_state=RunFileState.READY if streams == "shared" else RunFileState.DONE,
         files=FileManifest(outputs=named_outputs(
             (other_entry,), captured_at="captured", concrete=True,

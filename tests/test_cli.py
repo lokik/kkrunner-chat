@@ -138,7 +138,9 @@ def test_explicit_ssh_follow_delivers_named_output(monkeypatch, capsys, from_sta
     assert captured.out == "output\n" and captured.err == (f"Output delivery failed: {error}\n" if error else "")
 
 
-def test_explicit_handle_cancel_uses_native_result(monkeypatch, capsys):
+@pytest.mark.parametrize("supported", [True, False])
+def test_explicit_handle_cancel_uses_native_result(monkeypatch, capsys, supported):
+    from kkrunner.backends.contracts import UnsupportedCapability
     from kkrunner.backends import DirectBackend
     from kkrunner_cli.client import main
 
@@ -146,9 +148,15 @@ def test_explicit_handle_cancel_uses_native_result(monkeypatch, capsys):
 
     def cancel(identity):
         assert identity == handle
+        if not supported:
+            raise NotImplementedError("native cancellation unavailable")
         return {"state": "cancelled", "return_code": -15}
 
     monkeypatch.setattr(DirectBackend, "cancel", staticmethod(cancel))
+    if not supported:
+        with pytest.raises(UnsupportedCapability, match="native cancellation unavailable"):
+            main(["cancel", "--remote-id", handle])
+        return
     result = main(["cancel", "--remote-id", handle])
     assert result["state"] == "cancelled" and result["return_code"] == -15
     assert json.loads(capsys.readouterr().out) == result

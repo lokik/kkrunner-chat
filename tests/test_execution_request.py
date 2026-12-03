@@ -229,23 +229,6 @@ def test_backend_rejects_invalid_request_before_cleanup(tmp_path, backend, inval
     assert stale.exists()
 
 
-@pytest.mark.parametrize("name", ["reports[1]", "reports*"])
-def test_direct_run_resolves_default_directory_before_exact_output_cleanup(tmp_path, monkeypatch, name):
-    from kkrunner import Run
-
-    monkeypatch.chdir(tmp_path)
-    for folder in (name, "reports1"):
-        (tmp_path / folder).mkdir()
-        (tmp_path / folder / "stale").write_text("old")
-    spec = ExecutionSpec.from_declarations(
-        (sys.executable, "-c", f"from pathlib import Path; Path({name!r}).mkdir()"),
-        output_files=(FileSpec(name, kind="directory"),),
-    )
-    assert Run.create(spec).run().return_code == 0
-    assert not list((tmp_path / name).iterdir())
-    assert (tmp_path / "reports1/stale").read_text() == "old"
-
-
 @pytest.mark.parametrize("field", ["stdin", "output_file", "error_file"])
 @pytest.mark.parametrize("value", [io.StringIO(), io.BytesIO(), 3])
 def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_path, field, value):

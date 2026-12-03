@@ -18,7 +18,7 @@ from kkrunner import (
 )
 
 
-def test_reused_target_and_named_streams(tmp_path, capsys):
+def test_reused_target_and_named_streams(tmp_path, capsys, monkeypatch):
     result = kkrunner.run([sys.executable, "-c", "import sys; print(42); print('err', file=sys.stderr)"])
     assert result.return_code == 0
     captured = capsys.readouterr()
@@ -40,10 +40,18 @@ def test_reused_target_and_named_streams(tmp_path, capsys):
     with pytest.raises(SubmissionNotStarted, match="observation-only"):
         unopened.submit()
     assert path.read_text() == "previous output"
-    result = configured_command(client, 
-        [sys.executable, "-c", "print(42)"], directory=tmp_path, output_file="out",
+    from kkrunner import FileSpec
+    monkeypatch.chdir(tmp_path)
+    for name in ("reports[1]", "reports*", "reports1"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "stale").write_text("old")
+    result = configured_command(client,
+        [sys.executable, "-c", "from pathlib import Path; Path('reports[1]').mkdir(); Path('reports*').mkdir(); print(42)"],
+        output_file="out", output_files=tuple(FileSpec(name, kind="directory") for name in ("reports[1]", "reports*")),
     )
     assert result.return_code == 0
+    assert all(not tuple((tmp_path / name).iterdir()) for name in ("reports[1]", "reports*"))
+    assert (tmp_path / "reports1/stale").read_text() == "old"
     assert (tmp_path / "out").read_text() == "42\n"
     assert capsys.readouterr().out == ""
     run = configured_run(client, [sys.executable, "-c", "pass"])

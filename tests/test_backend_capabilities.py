@@ -1,15 +1,10 @@
 """Backend capabilities belong to immutable configurations, not transport endpoints."""
 
-from tests._helpers import execution_configuration, cancel_execution
-
-
 import pytest
 
 from kkrunner.backends import (
     DirectBackend, PsijBackend, SupervisedBackend, SlurmBackend, available_backend_names, configured_backend,
 )
-from kkrunner.backends.contracts import UnsupportedCapability
-from kkrunner.targets import LocalTarget
 from kkrunner.backends.config import BackendConfig
 
 
@@ -44,16 +39,3 @@ def test_create_backend_from_name_class_or_config():
 def test_backend_configuration_rejects_invalid_options(kind, options, message):
     with pytest.raises(ValueError, match=message):
         BackendConfig(kind, options)
-
-
-def test_unsupported_native_cancellation_is_reported(monkeypatch, tmp_path):
-    from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
-
-    def cancel(identity):
-        raise NotImplementedError("native cancellation unavailable")
-
-    monkeypatch.setattr(DirectBackend, "cancel", staticmethod(cancel))
-    execution = ExecutionMetadata(LocalTarget(), WorkingDirectory(tmp_path),
-                                  backend=BackendConfig("direct"), backend_id="native-id")
-    with pytest.raises(UnsupportedCapability, match="native cancellation unavailable"):
-        cancel_execution(execution)
