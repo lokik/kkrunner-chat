@@ -10,43 +10,6 @@ import pytest
 from kkrunner.files.versions import FileState, FileVersion
 
 
-def test_file_version_identity_and_metadata_only_capture(tmp_path):
-    path = tmp_path / "result.dat"
-    path.write_bytes(b"contents")
-
-    version = FileVersion.capture(path, digest=False)
-
-    assert version.digest is None
-    assert version.available is False
-    content_version = FileVersion.capture(path)
-    assert version.fingerprint == content_version.fingerprint
-    assert len({version, content_version, FileVersion.capture(path, digest=False)}) == 2
-    assert FileVersion.capture(path, expected=version, digest=False, strict=True) == version
-    assert FileVersion.capture(path, expected=version).matches(version) is False
-    assert version.matches(content_version) and not content_version.matches(version)
-    assert not FileVersion(None).matches(FileVersion(None))
-    info = path.stat()
-    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
-    refreshed = FileVersion.capture(path, expected=content_version)
-    assert refreshed == content_version and refreshed.fingerprint != content_version.fingerprint
-
-    replacement = tmp_path / "replacement"
-    replacement.write_bytes(b"contents")
-    os.replace(replacement, path)
-    assert content_version.state(path) is FileState.CURRENT
-
-    prior = path.stat()
-    path.write_bytes(b"modified")
-    os.utime(path, ns=(prior.st_atime_ns, prior.st_mtime_ns))
-    from dataclasses import replace
-    from kkrunner.files.versions import FileVersionCaptureError
-    with pytest.raises(FileVersionCaptureError, match="File identity changed"):
-        FileVersion.capture(path, expected=content_version)
-    assert replace(content_version, fingerprint=None).state(path) is FileState.OVERWRITTEN
-    path.unlink()
-    assert content_version.state(path) is FileState.MISSING
-
-
 @pytest.mark.parametrize("operation, stage, error, expected", [
     ("state", "before", FileNotFoundError, FileState.MISSING),
     ("state", "digest", PermissionError, FileState.UNAVAILABLE),
@@ -115,6 +78,15 @@ def test_final_capture_verifies_published_version_and_retires_cache_baselines(tm
     path = tmp_path / "output.dat"
     path.write_bytes(b"published")
     version = None if change == "new-receipt" else FileVersion.capture(path, digest=digest)
+    if change == "unchanged" and not digest:
+        content = FileVersion.capture(path)
+        assert version.digest is None and not version.available
+        assert version.fingerprint == content.fingerprint
+        assert len({version, content, FileVersion.capture(path, digest=False)}) == 2
+        assert FileVersion.capture(path, expected=version, digest=False, strict=True) == version
+        assert not FileVersion.capture(path, expected=version).matches(version)
+        assert version.matches(content) and not content.matches(version)
+        assert not FileVersion(None).matches(FileVersion(None))
     cache = FileEntry(tmp_path / "cache.dat", "/remote/cache.dat", availability_state="available")
     caches = (cache, FileEntry(remote_path="/remote/old-cache.dat"),
               FileEntry(tmp_path / "tree", "/remote/tree", kind="directory", availability_state="skipped"))
@@ -185,6 +157,22 @@ def test_final_capture_verifies_published_version_and_retires_cache_baselines(tm
             (entry.local_path, entry.remote_path) for entry in files.namespace_entries()]
     assert files.outputs.stdout.version is version and files.outputs.captured_at is None
     assert files.outputs.cache_baselines == baselines
+    if change == "metadata" and digest:
+        from dataclasses import replace
+
+        assert refreshed.fingerprint != version.fingerprint and refreshed == version
+        replacement = tmp_path / "replacement"
+        replacement.write_bytes(b"published")
+        replacement.replace(path)
+        assert version.state(path) is FileState.CURRENT
+        prior = path.stat()
+        path.write_bytes(b"rewritten")
+        os.utime(path, ns=(prior.st_atime_ns, prior.st_mtime_ns))
+        with pytest.raises(FileVersionCaptureError, match="File identity changed"):
+            FileVersion.capture(path, expected=version)
+        assert replace(version, fingerprint=None).state(path) is FileState.OVERWRITTEN
+        path.unlink()
+        assert version.state(path) is FileState.MISSING
 
 
 @pytest.mark.parametrize("sync", [False, True])

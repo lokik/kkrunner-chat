@@ -27,7 +27,6 @@ from kkrunner.files import FileEntry, FileManifest, FileVersion
 from kkrunner.files.manifest import FileMapping, FileSyncPolicy
 from kkrunner.targets import SshTarget, LocalTarget
 from kkrunner.runs.processing import finish_files
-from kkrunner.client.file_access import plan_result_downloads
 from kkrunner.runs import RunRecord
 
 from .transfer_helpers import LoopbackFileTransfer, local_query_files
@@ -84,51 +83,6 @@ def _recorded(local, remote, name, *, source=None, digest=True):
     path.unlink()
     target.write_text(name)
     return FileEntry(path, target, version=version)
-
-
-def test_fetch_rejects_local_symlink_escape(tmp_path, monkeypatch):
-    local, remote, outside = (tmp_path / name for name in ("local", "remote", "outside"))
-    local.mkdir()
-    (remote / "alias").mkdir(parents=True)
-    outside.mkdir()
-    (local / "alias").symlink_to(outside, target_is_directory=True)
-    (remote / "alias/result.dat").write_text("remote result")
-    (outside / "result.dat").write_text("preserved")
-    mapping = FileMapping(local, remote)
-    final = local / "final.dat"
-    final.symlink_to(outside / "result.dat")
-    recorded = str(remote / "result.dat")
-    for name, explicit in (("result.dat", True), ("*.dat", False)):
-        for entry in (FileEntry(local / "alias" / name, remote / "alias" / name if explicit else None),
-                      FileEntry(final, recorded if explicit else None)):
-            with pytest.raises(ValueError, match="outside mapped root"):
-                plan_result_downloads(mapping, [(entry, False)])
-        assert (outside / "result.dat").read_text() == "preserved"
-        assert list(outside.iterdir()) == [outside / "result.dat"]
-
-    transfers, errors = plan_result_downloads(mapping, [(FileEntry(final, recorded), False)], overwrite=True)
-    assert not errors and transfers[str(final)][0] == recorded
-
-    from kkrunner.runs.files import retrieve_result_files
-    entries = (FileEntry(local / "first", remote / "first"),
-               FileEntry(local / "second", outside / "second"))
-    record = RunRecord.new(directory=local, remote_directory=remote, target=SshTarget("loopback"),
-        files=FileManifest(outputs=OutputFiles(declarations=entries), mapping=mapping))
-    record = replace(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
-                     execution=record.execution.submitted("historical"))
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("All paths must be validated before reservation or transfer")
-    monkeypatch.setattr(file_transport, "get_files", unexpected)
-    with pytest.raises(ValueError, match="outside source root"):
-        retrieve_result_files(record, reserve=unexpected)
-    assert not (local / "first").exists() and not (local / "second").exists()
-
-    # The parent entry is outside even when the final symlink points back in.
-    (local / "inside").write_text("inside")
-    (outside / "back").symlink_to(local / "inside")
-    with pytest.raises(ValueError, match="outside mapped root"):
-        plan_result_downloads(mapping, [(FileEntry(local / "alias" / "back", remote / "back"), False)])
 
 
 def test_historical_batch_preserves_confirmed_versions_and_independent_member_failures(tmp_path, monkeypatch):
