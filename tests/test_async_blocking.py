@@ -60,61 +60,49 @@ def test_blocking_work_isolated_from_unrelated_execution(tmp_path, monkeypatch, 
             return original_call(target, operation, *args, **kwargs)
         monkeypatch.setattr(LocalTarget, "call", acknowledge)
     if stage == "files":
-        update = RunRecord.update_files
+        settle = RunRecord.settle_collection
 
         def publish(record, **fields):
-            if record.id == first.id and fields.get("file_state") == RunFileState.DONE:
+            if record.id == first.id:
                 pause()
-            return update(record, **fields)
+            return settle(record, **fields)
 
-        monkeypatch.setattr(RunRecord, "update_files", publish)
+        monkeypatch.setattr(RunRecord, "settle_collection", publish)
 
     if reserving:
-        attempting = Event()
-        publish, reserve = first._record_native, manager.reserve
+        reserve = manager.reserve
 
-        def slow_cancel(status, **kwargs):
-            if status.state == RunState.CANCELLED:
-                pause()
-            return publish(status, **kwargs)
+        def reserve_attempt(record):
+            pause()
+            return reserve(record)
 
-        def reserve_attempt(*args, **kwargs):
-            attempting.set()
-            return reserve(*args, **kwargs)
-
-        monkeypatch.setattr(first, "_record_native", slow_cancel)
         monkeypatch.setattr(manager, "reserve", reserve_attempt)
 
     with ThreadPoolExecutor(max_workers=3) as pool:
-        cancellation = pool.submit(first.cancel) if reserving else None
         owner = None
         try:
-            if reserving:
-                assert entered.wait(5)
             task = pool.submit(first.run, validate_inputs=pause if stage == "validate" else None)
-            assert (attempting if reserving else entered).wait(5)
-            if not reserving and not acknowledging:
+            assert entered.wait(5)
+            if not acknowledging:
                 owner = manager.store.observation_lock(first.record)
                 assert not owner.acquire(blocking=False)
             assert pool.submit(second.run).result(timeout=5).return_code == 0
             if acknowledging:
                 assert manager.store.get(second.id).file_state == RunFileState.DONE
                 assert not task.done()
-            if prelaunch and not reserving:
+            if prelaunch:
                 assert first.state is RunState.NEW
-            if not reserving and (prelaunch or stage == "process"):
+            if prelaunch or stage == "process":
                 pool.submit(first.cancel).result(timeout=5)
-            if prelaunch and not reserving:
+            if prelaunch:
                 assert first.state is RunState.CANCELLED
-                assert first.file_state is RunFileState.PREPROCESSING
+                assert first.file_state is (RunFileState.DONE if reserving else RunFileState.PREPROCESSING)
                 assert source.read_text() == "data"
             assert not task.done()
             if owner is not None:
                 assert not owner.acquire(blocking=False)
         finally:
             release.set()
-        if cancellation is not None:
-            assert cancellation.result(timeout=5) is None
         if prelaunch:
             with pytest.raises(asyncio.CancelledError):
                 task.result(timeout=5)
