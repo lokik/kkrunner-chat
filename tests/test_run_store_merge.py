@@ -98,7 +98,8 @@ def test_native_exit_evidence_is_merged_independently_of_storage(tmp_path, stora
     running = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
     ended = running.update_native(initial)
     # The later reply was requested before the first exit was known.
-    merged = ended.update_native(observed, before=running) if store is None else running.update_native(observed)
+    merged = (ended.update_native(observed, before=ended if initial.output_pending else running)
+              if store is None else running.update_native(observed))
     assert (merged.state, merged.return_code) == expected
     assert merged.execution == ended.execution
     assert merged.files == ended.files
