@@ -260,31 +260,6 @@ def test_run_requires_explicit_refresh_of_conflicting_reservation(
     else:
         assert operations == ["status"]
 
-@pytest.mark.parametrize("memory", [False, True])
-def test_untracked_custom_target_needs_no_persistent_representation(tmp_path, memory):
-    class CustomTarget(LocalTarget):
-        pass
-
-    target = CustomTarget()
-    client = execution_configuration(target=target)
-    spec = ExecutionSpec.from_declarations((sys.executable, "-c", "pass"),directory=tmp_path)
-    identity = dated_id("standalone")
-    run = configured_run(client, spec, run_id=identity, metadata={"test": {"name": "example"}})
-    assert run.record.execution.target is target
-    assert run.id == identity and run.record.metadata["test"]["name"] == "example"
-    assert run.record.store is None and run.manager is None
-    with pytest.raises(ValueError, match="Project membership"):
-        Run.create("program", project_id="project")
-    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
-    with pytest.raises(TypeError, match="Persistent runs require"):
-        store.save(run.record)
-    with pytest.raises(TypeError, match="Persistent runs require"):
-        configured_run(client, spec, tracked=RunManager(store))
-    assert run.run().return_code == 0
-    assert not store.runs()
-    assert run.record.store is None
-
-
 @pytest.mark.parametrize("backend, submit_only, tracked, ack_error", [
     *((backend, submit_only, "memory", None)
       for backend in (DirectBackend, SupervisedBackend) for submit_only in (False, True)
@@ -315,12 +290,10 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
     store = MemoryRunStore() if tracked == "memory" else disk if tracked else None
     manager = RunManager(store, project_repository=projects, conflict_stores=(disk,) if tracked == "memory" else ()) if tracked else None
     peer = RunManager(RunStore(disk.directory), conflict_stores=(store,) if tracked == "memory" else ()) if tracked else None
-    if not tracked:
-        def unexpected(*args, **kwargs):
-            pytest.fail("Untracked execution must not access any store")
-        for cls in (MemoryRunStore, RunStore):
-            monkeypatch.setattr(cls, "save", unexpected)
-        monkeypatch.setattr(RunManager, "get_default", unexpected)
+    custom = not tracked and backend is DirectBackend
+    class CustomTarget(LocalTarget):
+        pass
+    target = CustomTarget() if custom else None
     source = tmp_path / "input"
     processing = not submit_only
 
@@ -389,8 +362,18 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
         assert run.file_state == RunFileState.POSTPROCESSING and run.record.store is store
         assert (tmp_path / "out").read_text() == "42\n"
         return outcome
-    run = Run.create(ExecutionSpec.from_declarations((sys.executable, "-c", code),
-        directory=tmp_path, input_file=FileSpec(source, write=True), output_file="out"),
+    spec = ExecutionSpec.from_declarations((sys.executable, "-c", code),
+        directory=tmp_path, input_file=FileSpec(source, write=True), output_file="out")
+    def forbid_store(patch):
+        def unexpected(*args, **kwargs):
+            pytest.fail("Untracked execution must not access any store")
+        for cls in (MemoryRunStore, RunStore):
+            patch.setattr(cls, "save", unexpected)
+        patch.setattr(RunManager, "get_default", unexpected)
+
+    if not tracked and not custom:
+        forbid_store(monkeypatch)
+    run = Run.create(spec, target=target, run_id=dated_id("standalone") if custom else None,
         backend=backend, tracked=True if default else manager if manager else False,
         detached=backend is SupervisedBackend or bool(tracked),
         preprocess=preprocess, process_result=process if processing else None,
@@ -399,6 +382,19 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
         output_listener=lambda text, kind: received.append((text, kind)))
 
     run_id = run.id
+    if custom:
+        assert run.record.execution.target is target
+        assert run.record.metadata["test"]["task"] == "DOS" and run.manager is None
+        with pytest.raises(ValueError, match="Project membership"):
+            Run.create("program", project_id="project")
+        for candidate in (disk, MemoryRunStore()):
+            with pytest.raises(TypeError, match="Persistent runs require"):
+                candidate.save(run.record)
+            with pytest.raises(TypeError, match="Persistent runs require"):
+                Run.create(spec, target=target, tracked=RunManager(candidate))
+            assert not candidate.runs()
+    if custom:
+        forbid_store(monkeypatch)
     assert run.state == RunState.NEW
     if default:
         assert store.directory == tmp_path / "state-home/kkrunner/runs"
