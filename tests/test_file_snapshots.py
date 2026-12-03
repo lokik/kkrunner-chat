@@ -180,7 +180,7 @@ def test_snapshot_growing_output_preserves_canonical_files_and_record(tmp_path, 
         entry = replace(entry, remote_path=str(outside))
         escaped = replace(run, files=replace(run.files, outputs=OutputFiles(declarations=(entry,))))
         with pytest.raises(OSError, match="outside mapped root"):
-            snapshot_file(escaped, "result.dat", destination=destination)
+            snapshot_file(escaped, name, destination=destination)
         assert destination.read_bytes() == payload
         unmapped = replace(run, files=replace(run.files, mapping=None))
         monkeypatch.setattr(file_transport, "snapshot_file", unexpected)
