@@ -283,10 +283,12 @@ def test_refresh_needs_native_publication_not_return_code(tmp_path, monkeypatch,
     manager = RunManager(RunStore(tmp_path / "runs")) if backend != "psij" else None
     if backend == "psij":
         import sys
+        from kkrunner import ExecutionSpec
         from kkrunner.backends import PsijBackend
         monkeypatch.setattr(PsijBackend, "submit", staticmethod(
             lambda request: {"remote_id": "native", "state": "finished", "return_code": None}))
-        run = Run.create((sys.executable, "-c", "pass"), directory=tmp_path, backend=PsijBackend)
+        run = Run.create(ExecutionSpec.from_declarations((sys.executable, "-c", "pass"),
+                                                        directory=tmp_path), backend=PsijBackend)
         run.submit()
         record = run.record
     else:
