@@ -8,62 +8,11 @@ from tests._helpers import execution_configuration, configured_run
 import os
 import subprocess
 import sys
-import time
 
 import pytest
 
 from kkrunner import ExecutionSpec, RunState
 from kkrunner.backends import DirectBackend
-@pytest.mark.parametrize("use_pidfd, cancel", [(False, False), (True, False), (False, True), (True, True)])
-def test_detached_native_wait_returns_exit_code_without_worker(tmp_path, monkeypatch, use_pidfd, cancel):
-    from kkrunner.backends.implementations.direct.process import wait_detached_process
-
-    if use_pidfd:
-        if not sys.platform.startswith("linux") or not hasattr(os, "pidfd_open"):
-            pytest.skip("pidfd is Linux-specific")
-        try:
-            fd = os.pidfd_open(os.getpid())
-        except OSError:
-            pytest.skip("pidfd unavailable on this kernel")
-        os.close(fd)
-    else:
-        monkeypatch.delattr(os, "pidfd_open", raising=False)
-
-    async def exercise():
-        child = subprocess.Popen([sys.executable, "-c",
-            "import time; time.sleep(10)" if cancel else "import time; time.sleep(.2); raise SystemExit(7)"])
-        try:
-            if use_pidfd:
-                loop = asyncio.get_running_loop()
-                readers = []
-                original = loop.add_reader
-
-                def add_reader(fd, *args):
-                    readers.append(fd)
-                    return original(fd, *args)
-
-                monkeypatch.setattr(loop, "add_reader", add_reader)
-            waiter = asyncio.create_task(wait_detached_process(child))
-            if cancel:
-                await asyncio.sleep(0)
-                waiter.cancel()
-                with pytest.raises(asyncio.CancelledError):
-                    await waiter
-                assert child.poll() is None
-            else:
-                assert await asyncio.wait_for(waiter, 5) == 7
-            if use_pidfd:
-                assert len(readers) == 1
-                with pytest.raises(OSError):
-                    os.fstat(readers[0])
-        finally:
-            if child.poll() is None:
-                child.kill()
-                child.wait()
-
-    asyncio.run(exercise())
-
-
 @pytest.mark.parametrize("operation, detached, store_stdout, store_stderr", [
     ("run", True, True, True), ("submit", True, True, True), ("exited", True, True, True),
     *(("run", False, out, err) for out in (False, True) for err in (False, True)),

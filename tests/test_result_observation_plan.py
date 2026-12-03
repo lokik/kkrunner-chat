@@ -134,7 +134,7 @@ def test_remote_input_capture_uses_each_target_receipt(tmp_path, monkeypatch, po
     assert not any((local / name).exists() for name in ("empty", "absent", "directory"))
 
 @pytest.mark.parametrize("case", [
-    "separate", "aliases", "retained", "published", "conflict", "role-conflict", "role-alias",
+    "separate", "aliases", "retained", "published", "published-changed", "conflict", "role-conflict", "role-alias",
     "rewrite-always", "rewrite-missing", "late-missing",
     "pending-same", "pending-changed", "pending-metadata", "pending-retained",
 ])
@@ -147,7 +147,7 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
     local, remote = paired_directories(tmp_path)
     (local / "actual").mkdir()
     second_dir = local / "alias"
-    if case == "separate" or pending or late:
+    if case in ("separate", "published-changed") or pending or late:
         second_dir.mkdir()
     else:
         second_dir.symlink_to(local / "actual", target_is_directory=True)
@@ -156,13 +156,15 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
     first = local / "actual" / source.name
     second = second_dir / source.name
     rewrite = case.startswith("rewrite-")
-    if rewrite or pending or case in ("retained", "published", "conflict", "role-conflict", "role-alias"):
+    if rewrite or pending or case in ("retained", "published", "published-changed", "conflict", "role-conflict", "role-alias"):
         first.write_text("result")
         inode = first.stat().st_ino
     if late:
         second.write_text("different length")
     previous = (FileVersion.capture(first, strict=True, digest=case != "pending-metadata")
-                if pending or case == "published" else None)
+                if pending or case.startswith("published") else None)
+    if case == "published-changed":
+        first.write_text("another producer")
     if pending and case != "pending-same":
         source.write_text("changed result")
         if case == "pending-retained":
@@ -170,12 +172,13 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
     if pending and case != "pending-retained":
         first.unlink()
     other_source = source
-    if late or pending or case in ("conflict", "role-conflict"):
+    if late or pending or case in ("published-changed", "conflict", "role-conflict"):
         other_source = remote / "other"
         other_source.write_text("result")
     entries = (FileEntry(first, source, version=previous,
-                         availability_state="available" if case == "published" else "pending"),
-               FileEntry(second, other_source))
+                         availability_state="available" if case.startswith("published") else "pending"),
+               FileEntry(second, other_source, availability_state="failed" if case == "published-changed" else "pending",
+                         availability_message="earlier transfer failed" if case == "published-changed" else None))
     mixed_roles = case.startswith("role-")
     files = FileManifest(
         outputs=OutputFiles(declarations=None, members=entries[:1] if mixed_roles else entries,
@@ -185,6 +188,8 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
         output_sync=(FileSyncPolicy.MISSING if case == "rewrite-missing" or late else
                      FileSyncPolicy.CHANGED if case in ("retained", "conflict", "pending-retained") else FileSyncPolicy.ALWAYS),
     )
+    if case == "published-changed":
+        files = files.with_outputs(files.outputs.publish_results(retry_failed=True))
     query = transport.query_target_files
 
     def observe_late(*args, **kwargs):
@@ -257,9 +262,14 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
         assert downloads == [str(first)]
         assert first.read_text() == second.read_text() == "another producer"
         return
-    if rewrite:
-        assert isinstance(error, OSError) and "File identity changed before capture" in str(error)
+    if rewrite or case == "published-changed":
+        assert isinstance(error, FileVersionCaptureError) and "File identity changed before capture" in str(error)
         assert collected.outputs.captured_at is None
+        if case == "published-changed":
+            assert collected.outputs.versions_by_path()[str(first)] == previous
+            assert first.read_text() == "another producer"
+            assert second.read_text() == "result"
+            assert downloads == [str(second)]
         return
     if case == "conflict" or mixed_roles:
         assert isinstance(error, ValueError)
