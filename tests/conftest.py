@@ -47,3 +47,9 @@ def supervisor_spec(tmp_path, monkeypatch):
             **options,
         }
     return make
+
+
+@pytest.fixture(params=["disk", "memory"])
+def store(request, tmp_path):
+    from kkrunner import RunStore, MemoryRunStore
+    return RunStore(tmp_path / "runs") if request.param == "disk" else MemoryRunStore()

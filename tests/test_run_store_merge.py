@@ -13,9 +13,7 @@ from kkrunner.targets import SshTarget
 from ._helpers import save_snapshot, selected_outputs
 
 
-@pytest.mark.parametrize("memory", [False, True])
-def test_stale_native_replies_preserve_latest_evidence(tmp_path, monkeypatch, memory):
-    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+def test_stale_native_replies_preserve_latest_evidence(tmp_path, monkeypatch, store):
     record = store.save(RunRecord.new(store=store, directory=tmp_path))
     submitting = save_snapshot(record, state=RunState.SUBMITTING)
     running = submitting.update_native(ExecutionStatus(RunState.RUNNING), backend_id="123")
@@ -30,7 +28,7 @@ def test_stale_native_replies_preserve_latest_evidence(tmp_path, monkeypatch, me
     assert current.file_message == "producer diagnostic"
     resumed = current.update_native(ExecutionStatus(RunState.RUNNING))
     assert resumed.file_message is None
-    peer = store if memory else RunStore(store.directory)
+    peer = RunStore(store.directory) if store.durable else store
     reference = peer.get(resumed.id)
     with store.observation_lock(resumed):
         released = resumed.update_files(file_state=RunFileState.FAILED, file_message="file lifecycle failed")
@@ -121,8 +119,7 @@ def test_native_exit_evidence_is_merged_independently_of_storage(tmp_path, stora
         assert store.get(record.id) == merged
 
 
-@pytest.mark.parametrize("memory", [False, True])
-def test_store_preserves_captured_identity_and_timestamps_on_restore(tmp_path, monkeypatch, memory):
+def test_store_preserves_captured_identity_and_timestamps_on_restore(tmp_path, monkeypatch, store):
     from kkrunner.runs import records
 
     path = tmp_path / "out"
@@ -134,7 +131,6 @@ def test_store_preserves_captured_identity_and_timestamps_on_restore(tmp_path, m
     files = FileManifest(outputs=OutputFiles(declarations=(
         FileEntry(path, availability_state="available", version=version),
     ), stdout_index=0))
-    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     record = store.save(RunRecord.new(directory=tmp_path, files=files))
     requested = files.with_outputs(files.outputs.publish_results({str(path): {"version": updated}}))
     refreshed = record.update_files(files=requested)
@@ -165,11 +161,9 @@ def test_store_preserves_captured_identity_and_timestamps_on_restore(tmp_path, m
     assert store.get(record.id) == restored
 
 
-@pytest.mark.parametrize("memory", [False, True])
-def test_native_acceptance_binds_identity_on_authoritative_configuration(tmp_path, memory):
+def test_native_acceptance_binds_identity_on_authoritative_configuration(tmp_path, store):
     from kkrunner.runs import WorkingDirectory
 
-    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     record = RunManager(store).reserve(RunRecord.new(directory=tmp_path,
         target=SshTarget("cluster"), remote_directory="/home/user/work",
         files=FileManifest(mapping=FileMapping(tmp_path, "/home/user/work", filesystem_id="fs"))))

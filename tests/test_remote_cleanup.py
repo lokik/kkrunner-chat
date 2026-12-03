@@ -153,8 +153,6 @@ def test_remote_cleanup_respects_selected_manifest_paths_and_kinds(tmp_path, mon
 
 @pytest.mark.parametrize("changed", [None, "root", "nested", PermissionError, FileNotFoundError])
 def test_directory_cleanup_rejects_unconfirmed_members(tmp_path, monkeypatch, changed):
-    import os
-
     root = tmp_path / "tree"
     nested = root / "nested"
     nested.mkdir(parents=True)
@@ -205,7 +203,6 @@ def test_directory_cleanup_rejects_unconfirmed_members(tmp_path, monkeypatch, ch
 @pytest.mark.parametrize("require_all", [True, False])
 @pytest.mark.parametrize("change", ["contents", "mode", "unchanged"])
 def test_cleanup_checks_complete_fingerprints(tmp_path, change, require_all):
-    import os
     from kkrunner.files.fingerprints import file_fingerprint
 
     first, second = tmp_path / "first", tmp_path / "second"

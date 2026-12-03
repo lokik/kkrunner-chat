@@ -157,9 +157,8 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
     from pathlib import Path
     from kkrunner.files.versions import FileVersion
 
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    (local / "actual").mkdir(parents=True)
-    remote.mkdir()
+    local, remote = paired_directories(tmp_path)
+    (local / "actual").mkdir()
     second_dir = local / "alias"
     if case == "separate":
         second_dir.mkdir()

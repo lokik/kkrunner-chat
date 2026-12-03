@@ -77,10 +77,9 @@ def test_mapping_protects_root_and_preserves_internal_aliases(tmp_path, monkeypa
         FileMapping(root, "remote").map_remote("/remote/file")
     assert mapping.map_remote("/remote/inside/output.dat") == root / "inside/output.dat"
     assert mapping.map_local(root / "inside") == "/remote/actual"
-    with pytest.raises(ValueError, match="outside mapped root"):
-        mapping.map_local(root / "outside")
-    with pytest.raises(ValueError, match="outside mapped root"):
-        mapping.map_remote("/remote/outside/output.dat")
+    for mapper, path in ((mapping.map_local, root / "outside"), (mapping.map_remote, "/remote/outside/output.dat")):
+        with pytest.raises(ValueError, match="outside mapped root"):
+            mapper(path)
 
     record = RunRecord.new(directory=root, remote_directory="/remote", target=SshTarget("cluster"),
                            files=FileManifest(mapping=mapping))
