@@ -133,6 +133,7 @@ def test_changed_inputs_do_not_reopen_comparison(tmp_path, monkeypatch, request_
 @pytest.mark.parametrize("case", [
     "separate", "aliases", "retained", "published", "published-changed", "unbound", "conflict", "role-conflict", "role-alias",
     "rewrite-always", "rewrite-missing", "late-missing", "skip-missing", "barrier", "shared-source", "source-changed", "cache-changed",
+    "source-disappeared", "cache-disappeared",
 ])
 def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path, monkeypatch, case):
     from pathlib import Path
@@ -142,7 +143,8 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
     (local / "actual").mkdir(parents=True)
     remote.mkdir()
     second_dir = local / "alias"
-    if case in ("separate", "shared-source", "published-changed"):
+    disappears = case.endswith("-disappeared")
+    if case in ("separate", "shared-source", "published-changed") or disappears:
         second_dir.mkdir()
     else:
         second_dir.symlink_to(local / "actual", target_is_directory=True)
@@ -160,7 +162,7 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
     if case == "published-changed":
         first.write_text("another producer")
     other_source = source
-    if case in ("conflict", "role-conflict"):
+    if case in ("conflict", "role-conflict") or disappears:
         other_source = remote / "other"
         other_source.write_text("result")
     entries = (FileEntry(first, source, version=previous, optional=case == "separate",
@@ -168,7 +170,7 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
                FileEntry(second, other_source, optional=case == "separate"))
     mixed_roles = case.startswith("role-")
     cache = mixed_roles or case == "shared-source"
-    cache_only = case == "cache-changed"
+    cache_only = case.startswith("cache-")
     files = FileManifest(
         outputs=OutputFiles(declarations=() if cache_only else entries[:1] if cache else entries,
                             caches=entries if cache_only else entries[1:] if cache else ()), mapping=FileMapping(local, remote),
@@ -238,6 +240,9 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
             first.write_text("another producer")
         elif case in ("source-changed", "cache-changed"):
             source.write_text("not the captured version")
+        elif disappears:
+            source.unlink()
+            (remote / "late-file").write_text("not selected")
         return selected
 
     if case == "barrier":
@@ -266,6 +271,15 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
         assert collected.outputs.settled and collected.outputs.captured_at == captured_at
     monkeypatch.setattr(FileVersion, "capture", capture)
     monkeypatch.setattr(versions, "observe_file_contents", original_hash)
+    if disappears:
+        assert error is None and collected.outputs.captured_at is not None
+        failed, delivered = collected.outputs.caches if cache_only else collected.outputs.entries
+        assert failed.availability_state == "failed" and "not retrieved" in failed.availability_message
+        assert delivered.availability_state == "available" and delivered.version.is_current(second)
+        assert collected.outputs.settled == cache_only
+        assert collected.outputs.pending_downloads == (() if cache_only else ((str(first), (str(first),)),))
+        assert not first.exists() and not (local / "late-file").exists()
+        return
     if case in ("source-changed", "cache-changed"):
         assert error is None and collected.outputs.captured_at is not None
         assert collected.outputs.settled == cache_only

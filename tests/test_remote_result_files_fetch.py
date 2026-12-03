@@ -376,44 +376,6 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     assert attempts[-1] == (set(names) if failure == "connection" else {failed_name})
 
 
-@pytest.mark.parametrize("scenario", ["required", "optional", "not_required", "cache"])
-def test_frozen_collection_preserves_requirements_and_members(tmp_path, scenario):
-    local, remote = paired_directories(tmp_path)
-    first, second = local / "first-1.dat", local / "second-1.dat"
-    for path in (first, second):
-        (remote / path.name).write_text(path.name)
-    patterns = tuple(FileEntry(local / pattern, remote / pattern, kind="pattern", optional=scenario == "optional")
-                     for pattern in ("*-1.dat", "second-*.dat"))
-    literal = local / "previous"
-    literal.write_text("previous result")
-    declarations = tuple(FileEntry(literal, remote / literal.name, optional=flag)
-                         for flag in ((False, True) if scenario == "required" else (scenario == "optional",)))
-    cache = scenario == "cache"
-    files = FileManifest(outputs=OutputFiles(
-        declarations=() if cache else (*declarations, *patterns), caches=patterns if cache else ()),
-        mapping=FileMapping(local, remote), output_sync=FileSyncPolicy.MISSING if cache else FileSyncPolicy.ALWAYS)
-    session = file_fixture(LoopbackFileTransfer(), files)
-
-    def checkpoint(selected):
-        assert selected.outputs.declarations is None
-        (remote / second.name).unlink()
-        (remote / "second-later.dat").write_text("not selected")
-        return selected
-
-    with pytest.raises(OSError):
-        collect_fixture(session, sync=False, checkpoint=checkpoint, require_outputs=scenario != "not_required")
-    assert first.read_text() == first.name and not second.exists()
-    assert not (local / "second-later.dat").exists()
-    outputs = session.files.outputs
-    assert outputs.captured_at is not None and outputs.settled == cache
-    assert [path for path, _ in outputs.pending_downloads] == ([] if cache else [str(second)])
-    if not cache:
-        entry = next(entry for entry in outputs.entries if entry.local_path == str(literal))
-        assert entry.optional == (scenario != "required")
-        assert entry.availability_state == ("failed" if scenario == "required" else "skipped")
-        assert literal.read_text() == "previous result"
-
-
 @pytest.mark.parametrize("role", ["output", "cache", "directory_only", "batch", "mixed", "tree",
                                   "local", "incomplete", "excess", "outside", "wrong-kind"])
 def test_failed_discovery_preserves_independent_members(tmp_path, monkeypatch, role):
@@ -434,6 +396,20 @@ def test_failed_discovery_preserves_independent_members(tmp_path, monkeypatch, r
                         for name, kind, optional in (("missing*.dat", "pattern", False),
                             ("missing-tree", "tree", False), ("optional*.dat", "pattern", True)))
         probe_files = FileManifest(outputs=OutputFiles(declarations=(first, *missing)), mapping=mapping)
+        if not local_only:
+            previous = local / "previous"
+            previous.write_text("previous result")
+            literal = FileEntry(previous, remote / previous.name)
+            for require_outputs, optionalities in ((True, (False, True)), (True, (True,)), (False, (False,))):
+                declarations = tuple(replace(literal, optional=flag) for flag in optionalities)
+                captured, _ = collect_files(transport, probe_files.with_outputs(OutputFiles(declarations=declarations)),
+                                            require_outputs=require_outputs, sync=False)
+                item, = captured.outputs.entries
+                required = require_outputs and not all(optionalities)
+                assert item.optional == (not required)
+                assert item.availability_state == ("failed" if required else "skipped")
+                assert previous.read_text() == "previous result"
+            previous.unlink()
         for require_outputs in (True, False):
             found, _ = collect_files(transport, probe_files, require_outputs=require_outputs, sync=False)
             result = found.outputs
