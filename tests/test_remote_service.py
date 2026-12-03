@@ -58,12 +58,17 @@ def test_backend_rejects_invalid_handle_before_native_io(tmp_path, kind, invalid
                 operation()
 
 
-@pytest.mark.parametrize("startup, launch_failure, close_error", [
-    *((failure, False, None) for failure in ("identity", "directory", "open", "stream_start", "chmod", "startup_cleanup")),
-    (None, False, OSError), (None, "missing", OSError), (None, False, RuntimeError),
-    (None, False, None), (None, "missing", None), (None, "unexpected", None),
+@pytest.mark.parametrize("startup, launch_failure, close_error, diagnostic", [
+    *((failure, False, None, None) for failure in ("identity", "directory", "open", "stream_start", "chmod", "startup_cleanup")),
+    *((None, launch, close, None) for launch, close in (
+        (False, OSError), ("missing", OSError), (False, RuntimeError),
+        (False, None), ("missing", None), ("unexpected", None))),
+    *((None, False, None, failure) for failure in ("sync", "publish_and_native_receipt", "publish_and_sync",
+         "terminal_receipt", "progress_oserror", "native_runtimeerror")),
 ])
-def test_supervisor_launch_releases_resources_and_preserves_receipt(tmp_path, monkeypatch, supervisor_spec, startup, launch_failure, close_error):
+def test_supervisor_launch_releases_resources_and_preserves_receipt(
+    tmp_path, monkeypatch, supervisor_spec, startup, launch_failure, close_error, diagnostic,
+):
     from builtins import open as builtin_open
     from unittest.mock import Mock, AsyncMock
 
@@ -113,6 +118,33 @@ def test_supervisor_launch_releases_resources_and_preserves_receipt(tmp_path, mo
                     await original_finish(self, outcome)
                     raise OSError("cleanup failed")
                 monkeypatch.setattr(supervisor.SupervisorStreams, "finish", fail_cleanup)
+    elif diagnostic:
+        observed = []
+        original_publish, original_finish = remote_process_worker.publish_state, supervisor.SupervisorStreams.finish
+
+        async def record_finish(self, outcome=None):
+            observed.append(outcome)
+            await original_finish(self, outcome)
+
+        def publish_state(receipt_id, facts, remote_id):
+            if (diagnostic == "progress_oserror" and facts["state"] == "running"
+                    or facts.get("output_pending") and diagnostic in ("publish_and_native_receipt", "progress_oserror", "native_runtimeerror")):
+                error = RuntimeError if diagnostic == "native_runtimeerror" else OSError
+                raise error("cannot publish native state")
+            if diagnostic == "terminal_receipt" and facts["state"] in ("finished", "failed", "cancelled") and not facts.get("output_pending"):
+                raise OSError("mailbox fsync failed")
+            original_publish(receipt_id, facts, remote_id)
+
+        monkeypatch.setattr(remote_process_worker, "publish_state", publish_state)
+        monkeypatch.setattr(supervisor.SupervisorStreams, "finish", record_finish)
+        if diagnostic in ("sync", "publish_and_sync"):
+            monkeypatch.setattr(supervisor.SupervisorStreams, "sync", Mock(side_effect=OSError("cannot fsync output")))
+        if diagnostic.startswith("publish"):
+            monkeypatch.setattr(supervisor.SupervisorStreams, "publish", AsyncMock(side_effect=OSError("disk full during output")))
+        spec["argv"] = [sys.executable, "-c",
+            "raise SystemExit(7)" if diagnostic in ("progress_oserror", "native_runtimeerror") else
+            "import time; print('payload', flush=True); time.sleep(20)" if diagnostic.startswith("publish") else
+            "print('payload', flush=True)"]
     else:
         source = tmp_path / "input"
         source.write_bytes(b"input")
@@ -174,7 +206,30 @@ def test_supervisor_launch_releases_resources_and_preserves_receipt(tmp_path, mo
     saved = remote_mailbox.read_receipt(spec["receipt_id"])
     receipt = saved["status"]
     assert reply["remote_id"] == saved["remote_id"] and len(opened) == 2
+    assert not Path(process_operations.decode_supervised_handle(saved["remote_id"])["socket_path"]).exists()
+    if diagnostic == "terminal_receipt":
+        assert code == 0
+        assert observed == [{"state": "unknown", "return_code": None, "failure_phase": None,
+                             "error": "Unable to persist terminal receipt: mailbox fsync failed"}]
+        assert out.read_bytes() == b"payload\n"
+        return
     assert receipt["return_code"] == code
+    if diagnostic:
+        assert not receipt.get("output_pending")
+        if diagnostic == "sync":
+            assert receipt["state"] == "finished" and code == 0
+            assert receipt["failure_phase"] is receipt["error"] is None
+            assert receipt["file_error"] == "Failed to sync process output: cannot fsync output"
+            assert out.read_bytes() == b"payload\n"
+        else:
+            assert receipt["state"] == "failed" and code != 0
+            assert receipt["failure_phase"] == "execution" and receipt["error"] == f"Process exited with status {code}"
+            if diagnostic.startswith("publish"):
+                assert receipt["file_error"] == "Failed to write process output: disk full during output"
+            else:
+                assert code == 7
+                assert receipt.get("file_error") == ("cannot publish native state" if diagnostic == "native_runtimeerror" else None)
+        return
     if launch_failure:
         assert receipt["state"] == "failed" and code == 127
         assert receipt["failure_phase"] == "launch"
@@ -197,7 +252,6 @@ def test_supervisor_launch_releases_resources_and_preserves_receipt(tmp_path, mo
         if not launch_failure:
             assert out.read_bytes() == b"input"
     assert not list(tmp_path.glob(".*kkrunner-*"))
-    assert not Path(process_operations.decode_supervised_handle(saved["remote_id"])["socket_path"]).exists()
 
 
 @pytest.mark.parametrize("failure_point, key", [

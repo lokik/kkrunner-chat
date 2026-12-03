@@ -109,11 +109,12 @@ def test_lifecycle_moves_single_record_and_preserves_history_order(tmp_path, mon
 @pytest.mark.parametrize("damage, newest, active", [
     ("invalid", False, None), ("duplicate", False, None), ("different", True, False),
 ])
-def test_corrupt_history_requires_explicit_recovery(tmp_path, damage, newest, active):
+def test_corrupt_history_requires_explicit_recovery(tmp_path, damage, newest, active, monkeypatch, capsys):
     from kkrunner.runs import DuplicateSubmissionError
     from kkrunner.support.file_locks import FileLock
 
-    store = RunStore(tmp_path / "runs")
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    store = RunStore()
     manager = RunManager(store)
     if damage == "invalid":
         record = _record(store, tmp_path, "running", RunState.UNKNOWN,
@@ -199,8 +200,22 @@ def test_corrupt_history_requires_explicit_recovery(tmp_path, damage, newest, ac
     with pytest.raises(DuplicateSubmissionError) as caught:
         manager.reserve(proposed)
     assert caught.value.conflicts[0].key == blocker.key
+    from kkrunner_cli.client import main
+    with pytest.raises(SystemExit) as exc:
+        main(["store", "check"])
+    assert exc.value.code == 1 and path.name in capsys.readouterr().out
     assert manager.forget(blocker, force=True) == path
+    broken = path.with_name("broken.json")
+    broken.write_text("invalid json")
+    main(["store", "forget", broken.name, "--force"])
+    assert not broken.exists()
     assert manager.reserve(proposed).id == proposed.id
+    assert {item["id"]: item["state"] for item in main(["store", "check"])["active"]} == {
+        item.id: item.state.value for item in store.active_records()}
+    with pytest.raises(SystemExit):
+        main(["store", "forget", proposed.id])
+    main(["store", "forget", proposed.id, "--force"])
+    assert main(["store", "check"])["active"] == [{"id": good.id, "state": good.state.value}]
 
 
 @pytest.mark.parametrize("component, state", [

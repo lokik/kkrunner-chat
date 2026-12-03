@@ -100,6 +100,22 @@ def test_repository_validates_parent_and_persists_declared_schema(tmp_path, monk
     assert overwritten.generation == newer.generation + 1
     assert (overwritten.name, overwritten.parent_id, overwritten.directory) == (stale.name, stale.parent_id, stale.directory)
     assert set(repository.projects()) == {saved, overwritten}
+    grandchild = repository.create("Grandchild", parent_id=overwritten.id)
+    for project, parent_id, diagnostic in ((saved, grandchild.id, "cycle"), (overwritten, CHILD, "missing parent")):
+        with pytest.raises(ProjectRepositoryError, match=diagnostic):
+            repository.save(project.modify(parent_id=parent_id))
+    with pytest.raises(ProjectDeleteError, match=saved.name):
+        repository.delete(saved.id, expected_generation=saved.generation)
+    _write_project(repository.directory, ROOT_A, parent_id=ROOT_B)
+    with pytest.raises(ProjectRepositoryError, match="missing parent"):
+        repository.projects()
+    with pytest.raises(ProjectDeleteError, match="child"):
+        repository.delete(overwritten.id, expected_generation=overwritten.generation)
+    repository.delete(grandchild.id, expected_generation=grandchild.generation)
+    with pytest.raises(KeyError):
+        repository.project(grandchild.id)
+    assert repository.project(ROOT_A).parent_id == ROOT_B
+    repository._json_path(ROOT_A).unlink()
     from kkrunner.support.file_locks import FileLock
 
     def denied(self, *, blocking=True):
@@ -148,36 +164,6 @@ def test_hierarchy_lock_serializes_reader_and_cross_process_writer(tmp_path):
     updated = repository.project(parent.id)
     assert updated.name == "Worker" and updated.generation == parent.generation + 1
     assert observed in (parent, updated)
-
-
-def test_move_validates_parent_chain_and_rejects_cycles(tmp_path):
-    repository = ProjectRepository(tmp_path / "projects")
-    root = repository.create("Root")
-    parent = repository.create("Parent", parent_id=root.id)
-    child = repository.create("Child")
-    grandchild = repository.create("Grandchild", parent_id=child.id)
-
-    moved = repository.save(child.modify(parent_id=parent.id))
-    assert moved.parent_id == parent.id
-    with pytest.raises(ProjectRepositoryError, match="cycle"):
-        repository.save(root.modify(parent_id=grandchild.id))
-    with pytest.raises(ProjectRepositoryError, match="missing parent"):
-        repository.save(moved.modify(parent_id=CHILD))
-    # Detaching a child does not require checking any other project.
-    detached = repository.save(moved.modify(parent_id=None))
-    assert detached.parent_id is None
-    with pytest.raises(ProjectDeleteError, match="Root"):
-        repository.delete(root.id, expected_generation=root.generation)
-    _write_project(repository.directory, ROOT_A, parent_id=ROOT_B)
-    with pytest.raises(ProjectRepositoryError, match="missing parent"):
-        repository.projects()
-    with pytest.raises(ProjectDeleteError, match="child"):
-        repository.delete(detached.id, expected_generation=detached.generation)
-    repository.delete(grandchild.id, expected_generation=grandchild.generation)
-    with pytest.raises(KeyError):
-        repository.project(grandchild.id)
-    assert repository.project(detached.id) == detached
-    assert repository.project(ROOT_A).parent_id == ROOT_B
 
 
 def test_hierarchy_validation_is_not_limited_by_python_recursion_depth():

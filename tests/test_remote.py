@@ -551,7 +551,7 @@ def test_mapped_result_download_respects_source_root(tmp_path, inside, tree):
         destination = local / mapped.name
     source.write_bytes(b"payload")
     if tree and inside:
-        entry = FileEntry(destination, mapped, kind="tree")
+        entry = FileEntry(destination, source.parent, kind="tree")
         mapping = FileMapping(local, remote)
         other = local / "other"
         for kind in ("file", "dangling", "symlink"):
