@@ -259,9 +259,7 @@ class RunRecord:
     @property
     def native_query(self):
         """Select an independent backend operation, if needed and available."""
-        if (not self.native_observation_pending or self.file_state in
-                (RunFileState.PREPROCESSING, RunFileState.READY, RunFileState.POSTPROCESSING)
-                or not self.execution.available):
+        if not self.native_observation_pending or not self.execution.available:
             return None
         if self.execution.backend_id is not None:
             return "status"
