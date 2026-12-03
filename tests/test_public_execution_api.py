@@ -281,6 +281,7 @@ def test_untracked_custom_target_needs_no_persistent_representation(tmp_path, me
       if not (backend is SupervisedBackend and submit_only)),
     (SupervisedBackend, True, "default", None),
     (SupervisedBackend, False, "default", OSError),
+    (SupervisedBackend, False, "project", None),
     (DirectBackend, False, None, None),
     (SupervisedBackend, False, None, ValueError), (SupervisedBackend, True, None, None),
 ])
@@ -293,10 +294,16 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
     caller = get_ident()
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state-home"))
+    from uuid import UUID
+    from kkrunner.projects import ProjectRepository
+
     default = tracked == "default"
-    disk = RunManager.get_default().store if default else RunStore(tmp_path / "runs")
-    store = disk if default else MemoryRunStore() if tracked else None
-    manager = RunManager(store, conflict_stores=(disk,) if tracked == "memory" else ()) if tracked else None
+    projects = ProjectRepository(tmp_path / "projects") if tracked == "project" else None
+    if projects:
+        first, project = projects.create("First"), projects.create("Project")
+    disk = projects.run_store if projects else RunManager.get_default().store if default else RunStore(tmp_path / "runs")
+    store = MemoryRunStore() if tracked == "memory" else disk if tracked else None
+    manager = RunManager(store, project_repository=projects, conflict_stores=(disk,) if tracked == "memory" else ()) if tracked else None
     peer = RunManager(RunStore(disk.directory), conflict_stores=(store,) if tracked == "memory" else ()) if tracked else None
     if not tracked:
         def unexpected(*args, **kwargs):
@@ -322,7 +329,9 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
             assert (competitor.state, competitor.file_state, competitor.record.file_failure_phase) == (
                 RunState.NEW, RunFileState.FAILED, FailurePhase.PREPROCESSING)
             competitor.close()
-            assert peer.store.runs() == ((run.record,) if default else ())
+            assert peer.store.runs() == (() if tracked == "memory" else (run.record,))
+        if projects:
+            projects.reassign_runs((run.id,), project.id)
         source.write_text("prepared input")
 
     prepare = file_session.prepare_submission
@@ -377,6 +386,8 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
         backend=backend, tracked=True if default else manager if manager else False,
         detached=backend is SupervisedBackend or bool(tracked),
         preprocess=preprocess, process_result=process if processing else None,
+        project_id=str(UUID(first.id)) if projects else None,
+        metadata={"test": {"task": "DOS", "input_definition": "DOS"}},
         output_listener=lambda text, kind: received.append((text, kind)))
 
     run_id = run.id
@@ -387,6 +398,18 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
         manager, store = run.manager, run.manager.store
     elif manager:
         assert run.manager is manager
+    if projects:
+        assert store.directory == tmp_path / "projects_runs"
+        submit = run._submit_native
+        key = run.record.execution.submission_key
+
+        def observe(record, request, **options):
+            saved = ProjectRepository(projects.directory).run_store.get(run.id)
+            assert saved.state == RunState.SUBMITTING and saved.project_id == project.id
+            assert saved.execution.submission_key == key != run.id
+            return submit(record, request, **options)
+
+        monkeypatch.setattr(run, "_submit_native", observe)
 
     def on_submitted(current):
         accepted.append((current, snapshot(), run.backend_id,
@@ -432,6 +455,13 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
         assert snapshot() == run.record
         if tracked == "memory" or not tracked:
             assert not disk.runs()
+        if projects:
+            assert run.record.project_id == project.id and run.record.execution.submission_key == key
+            assert run.record.metadata["test"]["input_definition"] == "DOS"
+            assert run.backend_id is not None
+            record = reserve_submitting(manager, RunRecord.new(directory=tmp_path, project_id=str(UUID(first.id))))
+            assert record.project_id == first.id
+            assert {record.project_id for record in store.runs()} == {first.id, project.id}
         if default:
             assert RunManager.get_default().store.lock_key == store.lock_key
             monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "other-state"))
