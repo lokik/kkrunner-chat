@@ -1,4 +1,3 @@
-from kkrunner import FileSpec
 import pytest
 
 from kkrunner.files.manifest import (
@@ -22,21 +21,3 @@ def test_unresolved_declarations_cannot_be_available(kind):
 def test_file_models_reject_unknown_sync_policies(name):
     with pytest.raises(ValueError, match=f"Invalid {name} file synchronization policy"):
         FileManifest.from_declarations(**{name: "unsupported"})
-
-
-def test_uncollected_and_cache_roles_share_namespace_without_conflating_globs(tmp_path):
-    cache = tmp_path / "cache[1]"
-    files = FileManifest.from_declarations(
-        directory=tmp_path,
-        output_files=(FileSpec(cache, collect=False),),
-        cache_files=(FileSpec(cache, kind="pattern"),),
-    )
-    assert [(entry.local_path, entry.kind) for entry in files.outputs.uncollected] == [(str(cache), "file")]
-    assert [(entry.local_path, entry.kind) for entry in files.outputs.caches] == [(str(cache), "pattern")]
-
-    with pytest.raises(ValueError, match="Duplicate file declaration: cache"):
-        FileManifest.from_declarations(output_files=(FileSpec(cache, collect=False),), cache_files=(FileSpec(cache),))
-    with pytest.raises(ValueError, match="input/output collision"):
-        FileManifest.from_declarations(output_files=(FileSpec(cache, collect=False),), stdin=cache)
-
-

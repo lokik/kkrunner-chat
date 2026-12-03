@@ -23,54 +23,6 @@ from kkrunner.backends import SupervisedBackend
 import sys
 
 
-def _run(store, directory, *, project_id, state=RunState.FINISHED):
-    manager = RunManager(store)
-    record = RunRecord.new(store=manager.store,
-        directory=directory, project_id=project_id,
-        metadata={"ase2sprkkr": {"task": "SCF"}},
-    )
-    record = store.save(record)
-    return store._update(record, lambda current: replace(current, state=state, file_state=RunFileState.DONE if state.is_terminal else RunFileState.WAITING))
-
-
-def test_move_running_and_completed_runs_preserves_live_status_updates(tmp_path):
-    projects = ProjectRepository(tmp_path / "projects")
-    first = projects.create("First")
-    second = projects.create("Second")
-    store = projects.run_store
-    done = _run(store, tmp_path, project_id=first.id)
-    running = _run(store, tmp_path, project_id=first.id, state=RunState.RUNNING)
-
-    ids = (done.id, running.id)
-    with pytest.raises((FileNotFoundError, KeyError)):
-        projects.reassign_runs(ids, "123456781234123412341234567890ab")
-    with pytest.raises(FileNotFoundError):
-        projects.reassign_runs((done.id, dated_id("missing")), second.id)
-    assert (store.get(done.id), store.get(running.id)) == (done, running)
-    moved = projects.reassign_runs(ids, second.id, expected_project_ids=dict.fromkeys(ids, first.id))
-    for original, updated in zip((done, running), moved):
-        assert updated.project_id == second.id
-        assert (updated.id, updated.created_at, updated.execution, updated.files, updated.metadata) == (
-            original.id, original.created_at, original.execution, original.files, original.metadata)
-        assert store.get(updated.id) == updated
-    assert store.get(running.id).state == RunState.RUNNING
-
-    # A live monitor may hold a stale pre-move snapshot. Its lifecycle update
-    # must merge the latest record without reverting the new project identity.
-    completed = RunManager(store).collect_files(
-        running.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-    )
-    assert completed.project_id == second.id
-    assert completed.state == RunState.FINISHED
-    assert store.get(running.id).project_id == second.id
-    projects.reassign_runs((done.id,), first.id)
-    with pytest.raises(ProjectRepositoryError, match="moved by another"):
-        projects.reassign_runs(ids, None, expected_project_ids=dict.fromkeys(ids, first.id))
-    assert store.get(done.id).project_id == first.id
-    projects.reassign_runs((done.id,), None)
-    assert store.get(done.id).project_id is None
-
-
 def test_invalid_project_membership_is_rejected_before_backend_submit(tmp_path, monkeypatch):
     projects = ProjectRepository(tmp_path / "projects")
     first = projects.create("First")
@@ -115,7 +67,27 @@ def test_projects_share_file_reservations_and_delete_only_owned_history(tmp_path
     with pytest.raises(ProjectDeleteError, match="active"):
         projects.delete(first.id, expected_generation=first.generation)
     ended = save_snapshot(active, state=RunState.FAILED, file_state=RunFileState.DONE)
-    reader = reserve_submitting(manager, reader)
+    reader = reserve_submitting(manager, reader).update_native(ExecutionStatus(RunState.RUNNING), backend_id="reader")
+    ids = (ended.id, reader.id)
+    previous = {ended.id: first.id, reader.id: second.id}
+    with pytest.raises(KeyError):
+        projects.reassign_runs(ids, "123456781234123412341234567890ab")
+    with pytest.raises(FileNotFoundError):
+        projects.reassign_runs((ended.id, dated_id("missing")), second.id)
+    assert tuple(manager.store.get(id) for id in ids) == (ended, reader)
+    moved = projects.reassign_runs(ids, second.id, expected_project_ids=previous)
+    for original, updated in zip((ended, reader), moved):
+        assert updated.project_id == second.id
+        assert replace(updated, project_id=original.project_id, updated_at=original.updated_at) == original
+    with pytest.raises(ProjectRepositoryError, match="moved by another"):
+        projects.reassign_runs(ids, None, expected_project_ids=previous)
+    detached, = projects.reassign_runs((ended.id,), None)
+    assert detached.project_id is None
+    ended, = projects.reassign_runs((ended.id,), first.id)
+    # A running record observed before reassignment retains its current membership.
+    reader, = projects.reassign_runs((reader.id,), first.id)
+    stale = reader
+    reader, = projects.reassign_runs((reader.id,), second.id)
 
     def delete():
         projects.delete(first.id, expected_generation=first.generation)
@@ -143,7 +115,8 @@ def test_projects_share_file_reservations_and_delete_only_owned_history(tmp_path
     assert manager.store.runs() == (reader,)
     with pytest.raises(FileNotFoundError):
         manager.store.get(ended.id)
-    save_snapshot(reader, state=RunState.FINISHED, file_state=RunFileState.DONE)
+    completed = manager.collect_files(stale.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
+    assert completed.project_id == second.id and completed.state == RunState.FINISHED
     projects.delete(second.id, expected_generation=second.generation)
     assert manager.store.runs() == ()
     if custom:

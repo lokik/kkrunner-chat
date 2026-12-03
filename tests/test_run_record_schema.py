@@ -84,21 +84,6 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
                 assert not restored.outputs.cache_baselines
 
 
-def test_new_record_date_and_explicit_id_validation(tmp_path, monkeypatch):
-    from kkrunner.runs import records
-
-    monkeypatch.setattr(records, "_now", lambda: "2028-02-29T23:59:59+00:00")
-    first = RunRecord.new(directory=tmp_path)
-    second = RunRecord.new(directory=tmp_path)
-    assert first.id.startswith("20280229-")
-    assert len(first.id) == len("20280229-") + 32
-    assert first.id != second.id
-    assert RunRecord.new(directory=tmp_path, run_id="20280229-custom").id == "20280229-custom"
-    for invalid in ("20280228-wrong-day", "20280230-invalid", "legacy", ""):
-        with pytest.raises(ValueError):
-            RunRecord.new(directory=tmp_path, run_id=invalid)
-
-
 @pytest.mark.parametrize("field, value, materialized, error", [
     ("local_path", "relative", False, "canonical absolute pathname"),
     ("local_path", "/local/../input", False, "canonical absolute pathname"),

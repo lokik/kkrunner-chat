@@ -80,8 +80,18 @@ def test_only_save_creates_record_and_forget_never_deletes_files(store, tmp_path
     manager = RunManager(store)
     path = tmp_path / "answer.out"
     path.write_text("keep")
-    record = RunRecord.new(store=store, directory=tmp_path,
-        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(path),))))
+    from kkrunner.runs import records
+
+    with monkeypatch.context() as patch:
+        patch.setattr(records, "_now", lambda: "2028-02-29T23:59:59+00:00")
+        record = RunRecord.new(store=store, directory=tmp_path,
+            files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(path),))))
+        assert record.id.startswith("20280229-") and len(record.id) == 41
+        assert RunRecord.new(directory=tmp_path).id != record.id
+        assert RunRecord.new(directory=tmp_path, run_id="20280229-custom").id == "20280229-custom"
+        for invalid in ("20280228-wrong-day", "20280230-invalid", "legacy", ""):
+            with pytest.raises(ValueError):
+                RunRecord.new(directory=tmp_path, run_id=invalid)
 
     for bad_id in ("", "..", "a/b", "a\\b", "legacy-id", "20260230-invalid", "20260101-"):
         for operation in (store.get, store.observation_lock, store.forget):
