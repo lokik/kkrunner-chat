@@ -86,11 +86,16 @@ def test_native_submit_passes_script_on_stdin_without_auxiliary_files(monkeypatc
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_batch_status_uses_one_queue_and_one_accounting_query(monkeypatch, reverse):
+def test_batch_status_validates_identities_and_queries_each_cluster_once(monkeypatch, reverse):
     calls = []
 
     def output(argv):
-        calls.append(argv[0])
+        assert argv[1] == "-M"
+        calls.append((argv[2], argv[0]))
+        if argv[2] == "other":
+            assert argv[0] == "squeue"
+            return f"1|{name('1')}|PENDING\n"
+        assert argv[2] == "test"
         if argv[0] == "squeue":
             return (f" 1 | {name('1')} | RUNNING \n2|{name('2')}|PENDING\n"
                     f"1|{name('1')}|COMPLETED|extra\n1_1|{name('1')}|FAILED\n1|other-job|FAILED\n"
@@ -123,7 +128,19 @@ def test_batch_status_uses_one_queue_and_one_accounting_query(monkeypatch, rever
         return "\n".join(reversed(rows) if reverse else rows)
 
     monkeypatch.setattr(slurm, "_scheduler_output", output)
-    replies = SlurmBackend.status([handle(str(i), cluster="test") for i in [3, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 1]])
+    handles = [handle(str(i), cluster="test") for i in [3, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 1]]
+    handles.insert(2, handle("1", cluster="other"))
+    invalid = ["invalid", *(encode_handle("slurm", dict(native_id="42", name=name("42"), cluster=None) | changes)
+        for changes in ({"native_id": "42_1"}, {"native_id": 42}, {"native_id": "-1"},
+                        {"name": "another-job"}, {"cluster": "a,b"}, {"cluster": 42}))]
+    for identity in invalid:
+        for operation in (lambda: SlurmBackend.status([*handles, identity]), lambda: SlurmBackend.cancel(identity)):
+            with pytest.raises(ValueError, match="Invalid remote execution id"):
+                operation()
+        assert not calls
+    replies = SlurmBackend.status(handles)
+    other = replies.pop(2)
+    assert (other["state"], other["return_code"]) == ("queued", None)
     assert [(r["state"], r["return_code"]) for r in replies] == [
         ("finished", 0), ("running", None), ("queued", None), ("failed", 7), ("cancelled", -15),
         ("finished", None), ("finished", None), ("failed", -9), ("running", None), ("failed", 7),
@@ -131,7 +148,7 @@ def test_batch_status_uses_one_queue_and_one_accounting_query(monkeypatch, rever
     ]
     assert replies[10]["error"] == "Ambiguous Slurm controller states"
     assert replies[12]["error"] == "Ambiguous Slurm accounting attempts"
-    assert calls == ["squeue", "scontrol", "sacct"]
+    assert calls == [("test", command) for command in ("squeue", "scontrol", "sacct")] + [("other", "squeue")]
 
 
 @pytest.mark.parametrize("cancel_error, state, raises", [
@@ -349,35 +366,6 @@ def test_slurm_observation_requests_join_or_wake_shared_poll(monkeypatch, scenar
     run_on_client_loop_sync(asyncio.wait_for, exercise(), 5)
     assert calls == ([{first}] if joined else [{first}, {first} if explicit else {first, second}])
     assert target not in waits._groups
-
-
-def test_slurm_status_groups_clusters_and_validates_entire_batch_before_query(monkeypatch):
-    queries = []
-
-    def statuses(identities, cluster):
-        queries.append((identities, cluster))
-        return {identity: status_reply(RunState.RUNNING if cluster == "a" else RunState.QUEUED)
-                for identity in identities}
-
-    monkeypatch.setattr(slurm, "statuses", statuses)
-    first, second = handle("1", cluster="a"), handle("1", cluster="b")
-    third = handle("2", cluster="a")
-    invalid = ["invalid", *(encode_handle("slurm", dict(native_id="42", name=name("42"), cluster=None) | changes)
-        for changes in ({"native_id": "42_1"}, {"native_id": 42}, {"native_id": "-1"},
-                        {"name": "another-job"}, {"cluster": "a,b"}, {"cluster": 42}))]
-    monkeypatch.setattr(slurm, "_scheduler_output", lambda *_: pytest.fail("No scheduler I/O for invalid identity"))
-    for identity in invalid:
-        with pytest.raises(ValueError, match="Invalid remote execution id"):
-            SlurmBackend.status([first, second, identity])
-        with pytest.raises(ValueError, match="Invalid remote execution id"):
-            SlurmBackend.cancel(identity)
-        assert not queries
-    replies = SlurmBackend.status([first, second, third, first])
-    assert [reply["state"] for reply in replies] == ["running", "queued", "running", "running"]
-    assert queries == [
-        ({("1", name("1")), ("2", name("2"))}, "a"),
-        ({("1", name("1"))}, "b"),
-    ]
 
 
 @pytest.mark.parametrize("remote, output, failure", [
