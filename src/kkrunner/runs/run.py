@@ -354,8 +354,7 @@ class Run:
                 validate_inputs(self._record.files)
 
         except BaseException as exc:
-            self._finish_failed_submission(exc, handles=handles)
-        self._exception = None
+            self._finish_submission(handles=handles, error=exc)
         self._execute_native(request=request, handles=handles, submit_only=submit_only,
                              on_submitted=on_submitted)
 
@@ -403,27 +402,37 @@ class Run:
                     if cancelled:
                         self._record_native(ExecutionStatus(RunState.CANCELLED))
 
-    def _finish_failed_submission(self, exc, *, handles=()):
-        """Settle a rejected, cancelled or uncertain submission without notifying completion."""
-        self._spec = self._preprocess = None
+    def _finish_submission(self, *, handles=(), error=None):
+        """Release submission resources without consuming an observation."""
         record = self._record
-        definitely_absent = (isinstance(exc, SubmissionNotStarted) or record.state == RunState.NEW
-                             or (record.state == RunState.CANCELLED and record.execution.backend_id is None))
-        self._exception = (asyncio.CancelledError("Run was cancelled before submission")
-                           if definitely_absent and record.state == RunState.CANCELLED else exc)
+        if error is not None:
+            self._spec = self._preprocess = None
         try:
             try:
                 _close_distinct(handles)
-            except BaseException as close_error:
-                _logger.warning("File cleanup after failed submission also failed: %s", close_error)
-            if definitely_absent and record.is_active:
-                self._commit_record(RunRecord.settle_collection, skip=True, collection_error=exc)
-            # Otherwise retain the files needed by a possibly live producer.
+            except BaseException as exc:
+                if error is None:
+                    error = exc
+                else:
+                    _logger.warning("File cleanup after failed submission also failed: %s", exc)
+            if error is not None:
+                absent = (isinstance(error, SubmissionNotStarted) or record.state == RunState.NEW
+                          or (record.state == RunState.CANCELLED and record.execution.backend_id is None))
+                self._exception = (asyncio.CancelledError("Run was cancelled before submission")
+                                   if absent and record.state == RunState.CANCELLED else error)
+                if absent and record.is_active:
+                    self._commit_record(RunRecord.settle_collection, skip=True, collection_error=error)
         finally:
-            self._release_observation()
-        if self._exception is not exc:
-            raise self._exception from exc
-        raise
+            try:
+                self._release_observation()
+            except BaseException as exc:
+                if error is None:
+                    self._exception = exc
+                raise
+        if error is not None:
+            if self._exception is not error:
+                raise self._exception from error
+            raise error
 
     def _claim_observation(self):
         with self._lock:
@@ -469,7 +478,6 @@ class Run:
             except BaseException:
                 self._release_observation()
                 raise
-        self._exception = None
         self._execute_native(observe=observe_native or (
             record.file_state.is_finalizing and self._output_observers.enabled
             and record.execution.target.available
@@ -632,7 +640,7 @@ class Run:
 
     def _complete_native(self, *, follow_options, monitor):
         """Select the receipt before publication; recover only after retirement."""
-        queried = before = self.record
+        before = self.record
         stop = self._observation_stopped if self._can_stop_observation() else None
 
         async def observe(operation, *args, **kwargs):
@@ -644,12 +652,11 @@ class Run:
                 self._observer = None
 
         call = self._call
-        reply = failure = interrupted = close_interrupt = delivery = None
-        lost = False
+        reply = failure = interrupted = close_interrupt = None
+        queried, lost = before, False
         try:
-            if monitor and call is None and not before.native_observation_pending:
-                status, delivery = before, {}
-            else:
+            known = monitor and call is None and not before.native_observation_pending
+            if not known:
                 if monitor and (stop is None or not stop.is_set()):
                     try:
                         reply, failure, interrupted = wait_on_client_loop(
@@ -660,21 +667,27 @@ class Run:
                         failure = exc
                 if reply is None or call is not None and reply[0].output_pending is None:
                     retired, close_interrupt = self._close_native() if call is not None else (None, None)
-                    queried = self.record
-                    if retired is not None and queried.execution.backend_id is not None:
-                        reply = retired
-                    elif monitor and reply is None and isinstance(failure, Exception) and queried.native_query == "status":
+                    current = self.record
+                    if retired is not None and current.execution.backend_id is not None:
+                        reply, queried = retired, current
+                    elif monitor and reply is None and isinstance(failure, Exception) and current.native_query == "status":
                         try:
-                            reply = backend_execution.recover_observation(queried.execution, failure, observe_status=call is None)
+                            reply = backend_execution.recover_observation(current.execution, failure, observe_status=call is None)
                         except Exception:
                             pass
-                        lost = True
-                if reply is not None:
-                    status, delivery = reply
-                    publish = self._record_native if status.state.is_terminal else partial(
-                        self._commit_record, RunRecord.observation_lost,
-                        message=None if failure is None else str(failure))
-                    interrupted = self._record_received(publish, status, before=queried, interrupted=interrupted)
+                        queried, lost = current, True
+            stopped = failure is None or isinstance(failure, asyncio.CancelledError) and self._observation_stopped.is_set()
+            status, delivery = (before, {}) if known else reply or (None, None)
+            if not known:
+                if status is not None and status.state.is_terminal:
+                    interrupted = self._record_received(self._record_native, status, before=queried, interrupted=interrupted)
+                elif status is not None or monitor and not self.state.is_terminal:
+                    message = (None if failure is None else str(failure)) if status is not None else (
+                        "Observation detached" if stopped else str(failure))
+                    interrupted = self._record_received(
+                        partial(self._commit_record, RunRecord.observation_lost, message=message),
+                        status, before=queried if status is not None else before, interrupted=interrupted,
+                    )
             if monitor and delivery is not None:
                 try:
                     backend_execution.complete_output(
@@ -690,11 +703,7 @@ class Run:
                         raise
             if delivery and delivery.get("output_error") is not None:
                 _logger.warning("Output delivery failed: %s", delivery["output_error"])
-            stopped = failure is None or isinstance(failure, asyncio.CancelledError) and self._observation_stopped.is_set()
-            if monitor and delivery is None:
-                if reply is None and not self.state.is_terminal:
-                    self._commit_record(RunRecord.observation_lost, message="Observation detached" if stopped else str(failure),
-                                        before=before)
+            elif monitor and delivery is None:
                 if isinstance(failure, ObservationUnavailable) and failure.output_error:
                     _logger.warning("Output delivery failed: %s", failure.output_error)
                 elif self.state.is_terminal and isinstance(failure, Exception):
@@ -735,7 +744,7 @@ class Run:
         """Own acceptance, native observation and finalization on the caller."""
         starting = request is not None
         accepted = not starting
-        error = None
+        error = self._exception = None
         try:
             if not observe:
                 return
@@ -781,17 +790,13 @@ class Run:
                             self._spec = None
                         self._native_scope = None
                         self._control_lock.notify_all()
-            if submit_only:
-                closing, handles = handles, ()
-                _close_distinct(closing)
-                self._release_observation()
         except BaseException as exc:
-            if not accepted or submit_only:
-                self._finish_failed_submission(exc, handles=handles)
             error = exc
         finally:
             if accepted and not submit_only:
                 self._finish(handles=handles, error=error)
+            else:
+                self._finish_submission(handles=handles, error=error)
 
     def _publish_observation(self, status, before, *, collect=False):
         """Publish facts; only an idle handle may settle files here."""
