@@ -144,66 +144,96 @@ async def test_invocation_requires_valid_ordered_native_frames(invalid):
         assert process.diagnostics.closed
 
 
+@pytest.mark.parametrize("detached", [True, False], ids=["supervised-eof", "direct-cancel"])
 @async_test
-async def test_ssh_observer_eof_closes_helper_without_cancelling_detached_job(tmp_path, monkeypatch):
-    """EOF alone, without terminating SSH, must release a silent observation."""
+async def test_ssh_control_remains_independent_of_producer_output(tmp_path, monkeypatch, detached):
+    """EOF releases detached observation; CANCEL kills even a backpressured attached child."""
+    import os
+    import signal
+    import psutil
+    from kkrunner.backends import DirectBackend
     from kkrunner.targets.contracts import Operation
     from kkrunner.targets.implementations.ssh.rpc import live_payload, operation_command
+    from tests._helpers import async_wait_until
 
+    if os.name != "posix":
+        pytest.skip("Process groups and pipe readiness require POSIX")
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
-    gate = tmp_path / "release"
-    output = tmp_path / "stdout"
-    error = tmp_path / "stderr"
-
-    request = {
-        "argv": [sys.executable, "-c",
-                 "import time; from pathlib import Path\n"
-                 "while not Path('release').exists(): time.sleep(.01)\n"
-                 "print('finished')"],
-        "directory": str(tmp_path), "detached": True,
-        "output_file": str(output), "error_file": str(error),
-    }
+    gate, output, pid_file = (tmp_path / name for name in ("release", "stdout", "pid"))
+    program = ("import time; from pathlib import Path\n"
+               "while not Path('release').exists(): time.sleep(.01)\n"
+               "print('finished')" if detached else
+               "import os; from pathlib import Path; Path('pid').write_text(str(os.getpid()));\n"
+               "while True: os.write(2, b'x' * 65536)")
+    request = {"argv": [sys.executable, "-u", "-c", program],
+               "directory": str(tmp_path), "detached": detached}
+    if detached:
+        request.update(output_file=str(output), error_file=str(tmp_path / "stderr"))
     command = operation_command(
-        Operation.for_backend(SupervisedBackend, "stream"),
-        python=(sys.executable,),
+        Operation.for_backend(SupervisedBackend if detached else DirectBackend, "stream"),
+        python=(sys.executable,) if detached else (sys.executable, "-I"),
     )
-    process = await asyncio.create_subprocess_exec(
-        *command,
-        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    process.stdin.write(live_payload((request,), {}))
-    remote_id = None
+    process = await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, limit=1024)
+    remote_id = child_pid = None
     frames = read_frames(process.stdout)
+
+    def producer_pid():
+        try:
+            return int(pid_file.read_text())
+        except (FileNotFoundError, ValueError):
+            return None
+
+    def alive():
+        try:
+            return psutil.Process(child_pid).status() not in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD)
+        except psutil.NoSuchProcess:
+            return False
+
     try:
-        kind, _, facts = await asyncio.wait_for(frames.__anext__(), 10)
+        process.stdin.write(live_payload((request,), {}))
+        await asyncio.wait_for(process.stdin.drain(), 5)
+        if not detached:
+            child_pid = await async_wait_until(producer_pid)
+            await async_wait_until(lambda: process.stdout._paused)
+            process.stdin.write(b"cancel\n")
+            await asyncio.wait_for(process.stdin.drain(), 5)
+            # Do not consume the blocked pipe until the producer is dead.
+            await async_wait_until(lambda: not alive(), timeout=3)
+            _, diagnostics = await asyncio.wait_for(process.communicate(), 5)
+            assert process.returncode == 0, diagnostics.decode(errors="replace")
+            return
+
+        kind, _, facts = await asyncio.wait_for(anext(frames), 10)
         assert kind == "started"
         remote_id = facts["remote_id"]
         process.stdin.close()
-        # No signal to the helper: closing stdin alone must be sufficient.
-        code = await asyncio.wait_for(process.wait(), 5)
-        assert code == 0, (await process.stderr.read()).decode(errors="replace")
-        # EOF retires the observer; it is not a native terminal receipt.
+        assert await asyncio.wait_for(process.wait(), 5) == 0, (await process.stderr.read()).decode(errors="replace")
         assert [frame async for frame in frames] == []
         assert SupervisedBackend.status([remote_id])[0]["state"] == "running"
         gate.touch()
 
-        async def finished():
-            while True:
-                facts = SupervisedBackend.status([remote_id])[0]
-                if RunState(facts["state"]).is_terminal and not facts.get("output_pending"):
-                    return facts
-                await asyncio.sleep(.01)
+        def finished():
+            facts = SupervisedBackend.status([remote_id])[0]
+            if RunState(facts["state"]).is_terminal and not facts.get("output_pending"):
+                return facts
 
-        facts = await asyncio.wait_for(finished(), 5)
+        facts = await async_wait_until(finished)
         assert facts["return_code"] == 0
         assert output.read_bytes() == b"finished\n"
     finally:
         gate.touch()
         await frames.aclose()
+        if child_pid is None and not detached:
+            child_pid = producer_pid()
+        if child_pid is not None and alive():
+            try:
+                os.killpg(child_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
         if process.returncode is None:
             process.kill()
-            await process.wait()
+            await asyncio.wait_for(process.communicate(), 5)
         if remote_id is not None:
             SupervisedBackend.cancel(remote_id)
 
