@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from concurrent.futures import Future, wait
 from contextlib import suppress
 from dataclasses import replace
@@ -592,10 +591,10 @@ class Run:
             finally:
                 self._observer = None
 
-        reply = (before, {}) if monitor and call is None and not before.native_observation_pending else None
-        failure = interrupted = None
+        replay_only = monitor and call is None and not before.native_observation_pending
+        reply = failure = interrupted = None
         try:
-            if monitor and reply is None and not (stoppable and self._observation_stopped):
+            if monitor and not replay_only and not (stoppable and self._observation_stopped):
                 reply, failure, interrupted = wait_on_client_loop(
                     observe, backend_execution.follow_native, before.execution, self._output_observers.emit_bytes,
                     subscription=self._output_observers, follow_options=follow_options, call=call,
@@ -606,7 +605,7 @@ class Run:
             retired, close_interrupt = self._retire_observation()
 
         lost = False
-        if reply is None:
+        if reply is None and not replay_only:
             current = self.record
             if retired is not None and current.execution.backend_id is not None:
                 reply, before = retired, current
@@ -620,7 +619,7 @@ class Run:
         stopped = failure is None or isinstance(failure, asyncio.CancelledError) and stoppable and self._observation_stopped
         status, delivery = reply or (None, None)
         if status is not None and status.state.is_terminal:
-            if status is not before and (status is not accepted or status.output_pending is None):
+            if status is not accepted or status.output_pending is None:
                 interrupted = self._record_received(self._publish_status, status, before=before, interrupted=interrupted)
         elif status is not None or monitor and not self.state.is_terminal:
             message = ("Observation detached" if status is None and stopped else str(failure) if failure is not None else None)
@@ -628,11 +627,12 @@ class Run:
                 partial(self._commit_record, RunRecord.observation_lost, message=message),
                 status, before=before, interrupted=interrupted,
             )
-        if monitor and delivery is not None:
+        if monitor and (replay_only or delivery is not None):
+            delivery = {} if replay_only else delivery
             try:
                 backend_execution.complete_output(
-                    before.execution.target, status, delivery, self._output_observers.emit_bytes,
-                    output_pending=False if status is before else status.output_pending,
+                    before.execution.target, status or before, delivery, self._output_observers.emit_bytes,
+                    output_pending=False if replay_only else status.output_pending,
                     subscription=self._output_observers, follow_options=follow_options, lost=lost,
                     replay=interrupted is close_interrupt is None and (failure is None or isinstance(failure, Exception)),
                     wait=partial(run_on_client_loop_sync, observe),
