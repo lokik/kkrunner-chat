@@ -747,11 +747,6 @@ class Run:
             with self._control_lock:
                 if self._native_scope is not None:
                     raise RuntimeError("Run already has an active caller")
-                if starting or submit_only:
-                    if self.state == RunState.CANCELLED:
-                        raise SubmissionNotStarted("Run was cancelled before submission")
-                    if not starting or self.state != RunState.NEW or self.backend_id is not None:
-                        raise RuntimeError("Run is not prepared for submission")
                 follow_options = self._configure_observation(starting=starting)
                 prelaunch = self._cancel_future if starting else None
                 self._native_scope = "open"
@@ -782,17 +777,13 @@ class Run:
                     _logger.warning("Output decoder cleanup failed: %s", exc)
                 finally:
                     with self._control_lock:
-                        if starting:
-                            self._spec = None
                         self._native_scope = None
                         self._control_lock.notify_all()
         except BaseException as exc:
             error = exc
         finally:
-            if accepted and not submit_only:
-                self._finish(handles=handles, error=error)
-            else:
-                self._finish_submission(handles=handles, error=error)
+            finish = self._finish if accepted and not submit_only else self._finish_submission
+            finish(handles=handles, error=error)
 
     def _publish_observation(self, status, before, *, collect=False):
         """Publish facts; only an idle handle may settle files here."""
