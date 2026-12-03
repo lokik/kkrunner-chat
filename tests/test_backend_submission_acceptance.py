@@ -9,9 +9,9 @@ from kkrunner.backends.contracts import ObservationUnavailable, SubmissionNotSta
 @pytest.mark.parametrize("facts, certainty", [
     ({"state": "running", "remote_id": "accepted"}, "accepted"),
     *[({"state": "failed", "remote_id": "accepted", "failure_phase": phase}, "accepted")
-      for phase in ("execution", "launch", "submission")],
-    ({"state": "failed", "failure_phase": "submission", "error": "rejected"}, "rejected"),
-    *[({"state": "failed", "failure_phase": phase}, "rejected") for phase in ("submission", "launch")],
+      for phase in ("execution", "launch")],
+    ({"state": "failed", "failure_phase": "launch", "error": "rejected"}, "rejected"),
+    ({"state": "failed", "failure_phase": "launch"}, "rejected"),
     ({"state": "failed", "failure_phase": "execution"}, "unknown"),
     ({"state": "failed"}, "unknown"), ({"state": "unknown"}, "unknown"),
     *[({"state": "failed", "failure_phase": "launch", "remote_id": invalid}, "unknown")
@@ -20,7 +20,7 @@ from kkrunner.backends.contracts import ObservationUnavailable, SubmissionNotSta
     *((reply | {"remote_id": "accepted"}, (ValueError, None)) for reply in (
         {},
         *({"state": state} for state in ("preprocessing", "collecting", "postprocessing", "submitting", "lost")),
-        *({"state": "failed", "failure_phase": phase} for phase in ("preprocessing", "files", "output", "discovery", "download", "postprocessing")),
+        *({"state": "failed", "failure_phase": phase} for phase in ("submission", "preprocessing", "files", "output", "discovery", "download", "postprocessing")),
         {"state": "running", "output_pending": True},
     )),
     *(({"state": "finished", "remote_id": "accepted", name: value}, (TypeError, name)) for name, value in (

@@ -4,7 +4,7 @@ Live and historical callers own their resources and storage boundaries.
 """
 
 
-from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState, RunState
+from kkrunner.execution import FailurePhase, RunFileState, RunState
 from kkrunner.files.transport import requires_file_transfer
 from kkrunner.runs.records import RunRecord
 
@@ -83,7 +83,7 @@ def read_captured_result(record, process_result, *, primary_only=False):
     """Apply the execution contract, then read the same captured file model."""
     from kkrunner.runs.base import ExecutionOutcome
 
-    if not record.state.is_terminal or record.failure_phase in NO_EXECUTION_FAILURES:
+    if not record.state.is_terminal or record.failure_phase == FailurePhase.LAUNCH:
         raise CapturedResultUnavailable("Captured output is unavailable: no authoritative file snapshot")
 
     return read_captured_files(
@@ -132,7 +132,7 @@ def finish_files(record, *, commit=None, close_error=None, collect=True, retriev
     error, observed = close_error, None
     files, target = record.files, record.execution.target
     producer_error = record.file_message if record.file_failure_phase == FailurePhase.OUTPUT else None
-    skip = error is None and producer_error is None and record.failure_phase in NO_EXECUTION_FAILURES
+    skip = error is None and producer_error is None and record.failure_phase == FailurePhase.LAUNCH
     if (error is None and producer_error is None and not skip
             and files.outputs.captured_at is None and not files.outputs.first_failed_file):
         if not collect or not target.available or (
@@ -156,7 +156,7 @@ def finish_files(record, *, commit=None, close_error=None, collect=True, retriev
             record = commit(RunRecord.update_files, files=files)
             files = record.files
 
-        skip = error is None and record.failure_phase in NO_EXECUTION_FAILURES
+        skip = error is None and record.failure_phase == FailurePhase.LAUNCH
         if error is None and not skip:
             files, error = collect_results(
                 target, files, sync=record.durable,

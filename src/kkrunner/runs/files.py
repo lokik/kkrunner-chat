@@ -18,7 +18,7 @@ from kkrunner.files.queries import ensure_directories
 from kkrunner.files.fingerprints import FileFingerprint
 from kkrunner.files.paths import directory_entry_path
 from kkrunner.files.versions import FileState, FileVersion, FileVersionCaptureError, directory_state
-from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState
+from kkrunner.execution import FailurePhase, RunFileState
 from kkrunner.runs.conflicts import FileReference, FileReservation, filesystem_namespace
 
 
@@ -91,7 +91,7 @@ def retrieve_result_files(record, *, reserve):
         return record
     if record.execution.backend_id is None and record.files.outputs.captured_at is None:
         return record
-    include_outputs = (record.failure_phase not in NO_EXECUTION_FAILURES
+    include_outputs = (record.failure_phase != FailurePhase.LAUNCH
                        and record.file_failure_phase != FailurePhase.DISCOVERY)
     requests, versions, result_paths, directories = _historical_files(
         record.files, include_outputs=include_outputs,

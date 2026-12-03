@@ -10,7 +10,7 @@ from kkrunner.backends.contracts import (
 from kkrunner.backends.support.messages import status_query_error, status_reply
 from kkrunner.targets.contracts import Operation
 from kkrunner.support.client_loop import run_on_client_loop_sync
-from kkrunner.execution import ExecutionStatus, NO_EXECUTION_FAILURES, RunState
+from kkrunner.execution import ExecutionStatus, FailurePhase, RunState
 from kkrunner.client.output import output_receiver
 
 
@@ -128,7 +128,7 @@ def complete_output(target, delivery, on_output, *, state, failure_phase, output
             or subscription is not None and not subscription.enabled):
         return
     options = follow_options
-    if failure_phase in NO_EXECUTION_FAILURES:
+    if failure_phase == FailurePhase.LAUNCH:
         if lost and any(options[key] not in (0, None) for key in ("stdout_offset", "stderr_offset")):
             delivery["output_error"] = "Offset is beyond the spool of a calculation that never started"
         return

@@ -264,7 +264,6 @@ class Run:
                 elif record.state.is_terminal or record.file_state == RunFileState.POSTPROCESSED:
                     pending = {
                         RunFileState.POSTPROCESSED: "Another observer processed this Run",
-                        RunFileState.NEW: "Backend output is still being published",
                         RunFileState.WAITING: "Backend output is still being published",
                         RunFileState.PREPROCESSING: "Interrupted preprocessing requires refresh()",
                         RunFileState.FINALIZING: "File collection requires an available target",
@@ -322,8 +321,7 @@ class Run:
         if record.state == RunState.CANCELLED and record.execution.backend_id is None:
             self._preprocess = None
             raise asyncio.CancelledError("Run was cancelled before submission")
-        if (record.state != RunState.NEW
-                or record.file_state != RunFileState.NEW or record.execution.backend_id is not None):
+        if not record.can_submit:
             raise RuntimeError(f"Run is already {record.state.value}")
         manager = self.manager
         handles = ()
@@ -604,7 +602,7 @@ class Run:
             # A definite rejection is a confirmed native fact too. Keep
             # that failure primary even if publishing it was interrupted.
             self._record_received(self._record_native, exc.status or ExecutionStatus(
-                RunState.FAILED, failure_phase=FailurePhase.SUBMISSION, message=str(exc),
+                RunState.FAILED, failure_phase=FailurePhase.LAUNCH, message=str(exc),
             ))
             raise
         except BaseException as exc:

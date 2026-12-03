@@ -115,7 +115,7 @@ def test_supervisor_rejects_submission_before_start(tmp_path, monkeypatch, failu
             assert remote_process_worker.main() == 127
         reply = process_operations._read_submission(response)
         assert reply["state"] == "failed"
-        assert reply["failure_phase"] == "submission"
+        assert reply["failure_phase"] == "launch"
         assert reply.get("remote_id") is None
         assert message in reply["error"]
     with pytest.raises(OSError):

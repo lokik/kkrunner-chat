@@ -151,7 +151,7 @@ class RunManager:
         if record.store is not None and record.store.lock_key != self.store.lock_key:
             raise ValueError("Cannot reserve a record owned by another store")
 
-        if record.state != RunState.NEW or record.file_state != RunFileState.NEW:
+        if not record.can_submit:
             raise ValueError("Only a new run can be reserved; use attach()")
         with self._reservation_transaction() as check:
             # Project deletion and reassignment use the same submission lock.

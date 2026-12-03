@@ -444,7 +444,6 @@ def test_observation_loss_preserves_delivered_results_and_defers_collection(tmp_
     if tracked:
         record = manager.store.save(record)
     record = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
-    record = record.update_files(file_state=RunFileState.WAITING)
     calls, seen, delivered, acknowledged = [], [], [], []
     terminal = ({"state": "failed", "return_code": 7, "failure_phase": "execution", "error": "program failed"}
                 if route == "refresh" else {"state": "finished", "return_code": 0})

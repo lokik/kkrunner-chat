@@ -233,7 +233,7 @@ def test_submission_failure_preserves_acceptance_uncertainty(
 
         def interrupted(record, status, **facts):
             assert status.state is RunState.FAILED
-            assert status.failure_phase is FailurePhase.SUBMISSION
+            assert status.failure_phase is FailurePhase.LAUNCH
             attempts.append(status)
             if len(attempts) == 1:
                 if cleanup == "published":
@@ -260,7 +260,7 @@ def test_submission_failure_preserves_acceptance_uncertainty(
     assert saved.execution.backend_id is None
     if definite:
         assert saved.state is RunState.FAILED
-        assert saved.failure_phase is FailurePhase.SUBMISSION
+        assert saved.failure_phase is FailurePhase.LAUNCH
         assert saved.file_state is RunFileState.DONE
         assert saved.files.outputs.stdout.availability_state == "skipped"
         assert not saved.is_active

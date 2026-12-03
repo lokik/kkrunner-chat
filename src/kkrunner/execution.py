@@ -52,7 +52,6 @@ def merge_terminal_outcome(current, code, observed, observed_code):
 class RunFileState(str, Enum):
     """Client file ownership and processing, independent of execution."""
 
-    NEW = "new"
     PREPROCESSING = "preprocessing"
     WAITING = "waiting"
     # The producer decision is confirmed; the manifest owns discovery progress.
@@ -76,7 +75,6 @@ class FailurePhase(str, Enum):
     """Diagnostic phase of native execution or client file failure."""
 
     PREPROCESSING = "preprocessing"
-    SUBMISSION = "submission"
     LAUNCH = "launch"
     EXECUTION = "execution"
     FILES = "files"
@@ -84,9 +82,6 @@ class FailurePhase(str, Enum):
     DISCOVERY = "discovery"
     DOWNLOAD = "download"
     POSTPROCESSING = "postprocessing"
-
-
-NO_EXECUTION_FAILURES = frozenset((FailurePhase.SUBMISSION, FailurePhase.LAUNCH))
 
 
 @dataclass(frozen=True)
@@ -102,7 +97,7 @@ class ExecutionStatus:
     file_error: Optional[str] = None
 
     def __post_init__(self):
-        if self.failure_phase not in NO_EXECUTION_FAILURES and self.failure_phase not in (None, FailurePhase.EXECUTION):
+        if self.failure_phase not in (None, FailurePhase.LAUNCH, FailurePhase.EXECUTION):
             raise ValueError("Native execution status contains a client failure phase")
         if self.output_pending is not False and not self.state.is_terminal:
             raise ValueError("Pending or unobserved output requires a confirmed native exit")

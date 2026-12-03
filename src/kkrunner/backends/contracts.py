@@ -12,7 +12,7 @@ from typing import (
     ClassVar, Protocol,
 )
 
-from kkrunner.execution import ExecutionStatus, FailurePhase, MpiNotFoundWarning, NO_EXECUTION_FAILURES, RunState
+from kkrunner.execution import ExecutionStatus, FailurePhase, MpiNotFoundWarning, RunState
 
 
 class SubmissionNotStarted(RuntimeError):
@@ -103,7 +103,7 @@ def confirm_submission(facts, status=None):
             except Exception as exc:
                 raise ObservationUnavailable(str(exc), backend_id=token) from exc
         return token, status
-    if status.state == RunState.FAILED and status.failure_phase in NO_EXECUTION_FAILURES:
+    if status.state == RunState.FAILED and status.failure_phase == FailurePhase.LAUNCH:
         raise SubmissionNotStarted(status.message or "Backend rejected submission", status=status)
     raise ObservationUnavailable("Backend returned no execution identity")
 
