@@ -111,9 +111,9 @@ def test_binary_exchange_preserves_primary_outcome_and_reaps_process(tmp_path, u
 
 @pytest.mark.parametrize("compression, failure", [
     *((codec, None) for codec in (None, "auto", "gz", "bz2", "xz", "zstd", "in_process")),
-    (None, "missing"), (None, "collision"), (None, "digest"),
+    (None, "missing"), (None, "collision"), (None, "digest"), (None, "rewrite"),
 ])
-def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path, compression, failure):
+def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path, compression, failure, monkeypatch):
     from kkrunner.files.transfer import archive_compressions
     import stat
 
@@ -137,6 +137,23 @@ def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path
     download = [("literal[1].dat", "first", True), (long_name, "nested/back.dat", True),
                 (long_name, "copy", False), (second, second, True)]
 
+    if failure == "rewrite":
+        from io import BytesIO
+        from kkrunner.files.transfer import send_archive
+
+        addfile = tarfile.TarFile.addfile
+        def rewrite(archive, info, fileobj=None):
+            addfile(archive, info, fileobj)
+            if fileobj is not None:
+                before = original.stat()
+                original.write_bytes(b"changed")
+                os.utime(original, ns=(before.st_atime_ns, before.st_mtime_ns))
+                original.chmod(before.st_mode ^ 0o100)
+
+        monkeypatch.setattr(tarfile.TarFile, "addfile", rewrite)
+        with pytest.raises(RuntimeError, match="File changed while transferring"):
+            send_archive(source, stream=BytesIO(), files={"literal[1].dat": ("literal[1].dat", False)})
+        return
     if failure:
         remote.mkdir()
         previous = remote / "literal[1].dat"
@@ -362,31 +379,6 @@ def test_invalid_archive_never_publishes_even_independent_members(tmp_path, comp
         with pytest.raises(ValueError):
             receive_archive(destination, stream=BytesIO(data), files=expected, best_effort=route == "best_effort")
     assert {p.name: p.read_bytes() for p in destination.iterdir()} == initial
-
-
-def test_archive_sender_rejects_rewrite_preserving_size_and_mtime(tmp_path, monkeypatch):
-    import io
-    from kkrunner.files.transfer import send_archive
-
-    source = tmp_path / "source"
-    source.mkdir()
-    path = source / "data"
-    path.write_bytes(b"old")
-    addfile = tarfile.TarFile.addfile
-
-    def rewrite(archive, info, fileobj=None):
-        addfile(archive, info, fileobj)
-        if fileobj is not None:
-            original = path.stat()
-            path.write_bytes(b"new")
-            os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
-            # Also change the mode, so the change is observable even on
-            # filesystems with coarse ctime resolution.
-            path.chmod(original.st_mode ^ 0o100)
-
-    monkeypatch.setattr(tarfile.TarFile, "addfile", rewrite)
-    with pytest.raises(RuntimeError, match="File changed while transferring"):
-        send_archive(source, stream=io.BytesIO(), files={"data": ("data", False)})
 
 
 def test_archive_members_mixed_root_path_types():

@@ -163,35 +163,8 @@ def test_open_regular_file_rejects_substitution(tmp_path, monkeypatch, operation
                 stream_snapshot(path, stream=BytesIO())
 
 
-@pytest.mark.parametrize("error_number", [errno.EACCES, errno.EIO, errno.ENOTDIR])
-def test_literal_query_preserves_error_and_deduplicates_paths(tmp_path, monkeypatch, error_number):
-    first, second = tmp_path / "first", tmp_path / "[literal]*"
-    missing, denied = tmp_path / "missing", tmp_path / "denied"
-    first.write_bytes(b"first")
-    second.write_bytes(b"second")
-    paths = tuple(map(str, (first, missing, second, first, missing, denied, denied)))
-    stat_file = os.stat
-
-    def inspect(path, *args, **kwargs):
-        path = os.fspath(path)
-        if path == str(denied):
-            raise OSError(error_number, "denied", path)
-        return stat_file(path, *args, **kwargs)
-
-    monkeypatch.setattr(queries.os, "stat", inspect)
-    results = queries.query_files(iter(paths), digest=True)
-    assert list(results) == list(dict.fromkeys(paths))
-    assert results[str(missing)] == {"status": "missing"}
-    assert results[str(denied)]["status"] == "error"
-    assert results[str(denied)]["error"]["errno"] == error_number
-    with pytest.raises(OSError) as error:
-        queries.checked_files(results)
-    assert error.value.errno == error_number
-    assert results[str(second)]["digest"] == queries.file_digest(second)
-
-
 @pytest.mark.parametrize("factory", [LocalTarget, lambda: _LoopbackSshTransport(isolated=True)])
-def test_query_batch_and_discovery_unusual_names(tmp_path, factory):
+def test_query_batch_and_discovery_unusual_names(tmp_path, factory, monkeypatch):
     names = ["a b.dat", "tab\tline\nquote'\".dat", "-option.dat", "žluťoučký.dat", "[literal]*.dat"]
     paths = [tmp_path / name for name in names]
     for path in paths:
@@ -229,6 +202,27 @@ def test_query_batch_and_discovery_unusual_names(tmp_path, factory):
     assert regular["fingerprint"] == FileFingerprint.from_stat(paths[0].stat())
     assert linked["digest"] == regular["digest"] == selected[a]["digest"]
     assert query_target_files(transport, []) == {}
+    if factory is LocalTarget:
+        denied = str(tmp_path / "denied")
+        stat_file = os.stat
+        requested = (a, absent, str(paths[-1]), a, absent, denied, denied)
+        for error_number in (errno.EACCES, errno.EIO, errno.ENOTDIR):
+            def inspect(path, *args, **kwargs):
+                if os.fspath(path) == denied:
+                    raise OSError(error_number, "denied", denied)
+                return stat_file(path, *args, **kwargs)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(queries.os, "stat", inspect)
+                results = queries.query_files(iter(requested), digest=True)
+            assert list(results) == list(dict.fromkeys(requested))
+            assert results[absent] == {"status": "missing"}
+            assert results[denied]["status"] == "error" and results[denied]["error"]["errno"] == error_number
+            with pytest.raises(OSError) as error:
+                queries.checked_files(results)
+            assert error.value.errno == error_number
+            assert results[str(paths[-1])]["digest"] == selected[a]["digest"]
+
 
 @pytest.mark.parametrize("factory", [LocalTarget, lambda: _LoopbackSshTransport(isolated=True)])
 def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
