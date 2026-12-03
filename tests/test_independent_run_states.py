@@ -1,34 +1,25 @@
-from kkrunner.targets import LocalTarget, SshTarget
-from kkrunner import Run
-from tests._helpers import selected_outputs
-from kkrunner.runs import observation as run_observation
-from kkrunner.files import FileEntry, FileManifest, FileMapping
-from tests._helpers import reserve_submitting
-from tests._helpers import named_outputs
-from ._helpers import input_version
-from tests._helpers import execution_configuration, configured_run
-
-import kkrunner.client.file_session as file_session_module
-from kkrunner.files import OutputFiles
 """The execution outcome and client file lifecycle are independent."""
 
-from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from threading import Event
 import os
 import sys
 
 import pytest
 
-from ._helpers import save_snapshot
-
-from kkrunner.execution import ExecutionStatus
-from kkrunner import ExecutionSpec, MemoryRunStore, RunFileState, RunManager, RunState, RunStore
+import kkrunner.client.file_session as file_session_module
+from kkrunner import ExecutionSpec, MemoryRunStore, Run, RunFileState, RunManager, RunState, RunStore
 from kkrunner.backends import DirectBackend, SupervisedBackend
-
-from kkrunner.runs import DuplicateSubmissionError
-from kkrunner.execution import FailurePhase
+from kkrunner.execution import ExecutionStatus, FailurePhase
+from kkrunner.files import FileEntry, FileManifest, FileMapping, OutputFiles
+from kkrunner.runs import DuplicateSubmissionError, observation as run_observation
 from kkrunner.runs.records import RunRecord
+from kkrunner.targets import LocalTarget, SshTarget
+from ._helpers import (
+    capture_output_fixture, configured_run, execution_configuration, input_version,
+    named_outputs, reserve_submitting, save_snapshot, selected_outputs,
+)
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Independent native cancellation needs Linux identity")
@@ -81,7 +72,6 @@ def test_second_client_cancellation_preserves_file_ownership_and_processing(tmp_
 ])
 def test_cancel_records_native_facts_without_collecting_files(tmp_path, monkeypatch, request, remote, publication, owner):
     from kkrunner.backends import SupervisedBackend
-    from kkrunner.runs.run import Run
     from threading import get_ident
 
     target = SshTarget("cluster") if remote else LocalTarget()
@@ -219,6 +209,11 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
             assert confirmed.files.outputs.captured_at is None
             assert not confirmed.files.outputs.versions_by_path()
             assert (tmp_path / "out").read_text() == "stale output"
+        # Confirmed native facts never require another file reservation after settlement.
+        monkeypatch.setattr(run_observation, "file_ownership", unexpected)
+        assert run_observation.apply_file_observation(
+            confirmed, status=ExecutionStatus(confirmed.state, confirmed.return_code)
+        ) == confirmed
 
 
 @pytest.mark.parametrize("mode", ["raw", "tracked", "durable", "processor", "validator", "mutated"])

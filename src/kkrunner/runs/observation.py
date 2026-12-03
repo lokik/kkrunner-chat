@@ -96,7 +96,8 @@ def follow_record(record, on_output, *, from_start=False):
 def apply_file_observation(record, *, status=None, before=None, collect=False,
                             retrieve_ended=False):
     """Merge facts and settle a stored record under its file reservation."""
-    if status is not None and (not status.state.is_terminal or status.output_pending is True):
+    # Only an unobserved terminal publication needs the ownership decision.
+    if status is not None and status.output_pending is not None:
         record = record.update_native(status, before=before)
         status = None
     if status is None and not record.collection_phase():
