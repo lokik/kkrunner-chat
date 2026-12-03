@@ -1,5 +1,5 @@
 """Memory and disk stores share identity rules, not persistence."""
-from tests._helpers import reserve_submitting
+from tests._helpers import reserve_submitting, forbidden, released_call
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -67,8 +67,7 @@ def test_disk_store_updates_do_not_lock_unrelated_records(tmp_path, monkeypatch)
         return replace(current, message="first update")
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        held = pool.submit(store._update, first, hold_update)
-        try:
+        with released_call(pool, release.set, store._update, first, hold_update) as held:
             assert entered.wait(5)
             # The transaction must still exclude a second writer of this ID.
             assert not contender.acquire(blocking=False)
@@ -78,8 +77,6 @@ def test_disk_store_updates_do_not_lock_unrelated_records(tmp_path, monkeypatch)
                 updated = independent.result(timeout=5)
             assert updated.message == "second update"
             assert store.get(second.id) == updated
-        finally:
-            release.set()
         assert held.result(timeout=5).message == "first update"
     with owner:
         assert not contender.acquire(blocking=False)
@@ -188,8 +185,7 @@ def test_only_save_creates_record_and_forget_never_deletes_files(store, tmp_path
     assert store.get(stale.id) == stale
     terminal = save_snapshot(stale, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0)
 
-    def unexpected(*args, **kwargs):
-        pytest.fail("Local completed history requires neither backend nor transfer")
+    unexpected = forbidden("Local completed history requires neither backend nor transfer")
 
     monkeypatch.setattr("kkrunner.support.client_loop._client_loop", unexpected)
     monkeypatch.setattr("kkrunner.targets.implementations.ssh.target.SshTarget.call_stream", unexpected)
@@ -340,8 +336,7 @@ def test_foreign_history_operations_use_record_owner(tmp_path, memory, monkeypat
     running = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
     owner_manager = RunManager(owner)
     with monkeypatch.context() as patch:
-        def unexpected(*args, **kwargs):
-            pytest.fail("Attachment must not query the backend")
+        unexpected = forbidden("Attachment must not query the backend")
 
         patch.setattr("kkrunner.client.backend_execution.status_executions", unexpected)
         with owner.observation_lock(running):

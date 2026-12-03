@@ -1,7 +1,7 @@
 """Shared staging uses a single filesystem and retains the remote execution paths."""
 
 from kkrunner.runs.records import RunRecord
-from tests._helpers import ordinary_outputs
+from tests._helpers import ordinary_outputs, forbidden
 from ._helpers import input_version
 from tests._helpers import execution_configuration
 
@@ -110,8 +110,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path, monkeypatch, polic
         assert operation.method == "status" and identity == ["shared-job"]
         return [{"state": "finished", "return_code": 0}]
 
-    def unexpected(*args, **kwargs):
-        pytest.fail("No separate file observation or transfer for shared files")
+    unexpected = forbidden("No separate file observation or transfer for shared files")
 
     monkeypatch.setattr(SshTarget, "call", call)
     monkeypatch.setattr(SshTarget, "call_stream", unexpected)

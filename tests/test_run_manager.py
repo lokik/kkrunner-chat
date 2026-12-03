@@ -1,4 +1,4 @@
-from tests._helpers import assert_observation_available
+from tests._helpers import assert_observation_available, forbidden
 from threading import get_ident
 from kkrunner import MemoryRunStore
 from kkrunner.files import FileManifest
@@ -45,7 +45,7 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
             backend=execution_configuration("direct" if identity == "third" else SupervisedBackend).backend,
             submission_key="b" * 32 if mode == "ack_oserror" and identity == "first" else None))
         records.append(record.update_native(ExecutionStatus(RunState.QUEUED), backend_id=identity) if single
-                       else save_snapshot(record, state=RunState.QUEUED, execution=record.execution.submitted(identity)))
+                       else save_snapshot(record, state=RunState.QUEUED, backend_id=identity))
     if mode == "terminal":
         for target, backend in ((SshTarget("cluster"), SupervisedBackend), (LocalTarget(), "psij")):
             remote = not target.is_local
@@ -53,7 +53,7 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
                 remote_directory="/work" if remote else None,
                 files=FileManifest(mapping=FileMapping(tmp_path, "/work")) if remote else None,
                 backend=execution_configuration(backend, target=target).backend))
-            records.append(save_snapshot(record, state=RunState.QUEUED, execution=record.execution.submitted("first")))
+            records.append(save_snapshot(record, state=RunState.QUEUED, backend_id="first"))
     calls, caller = [], get_ident()
     update = manager.store._update
 
@@ -192,8 +192,7 @@ def test_settles_cancelled_processing_only_after_owner_releases(
         cancelled = ready.update_native(ExecutionStatus(RunState.CANCELLED))
         assert cancelled.file_state == phase and cancelled.is_active
 
-    def unexpected(*args, **kwargs):
-        pytest.fail("Settling captured cancelled files requires no backend, collection or processor")
+    unexpected = forbidden("Settling captured cancelled files requires no backend, collection or processor")
 
     if not race:
         monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unexpected)
@@ -234,8 +233,7 @@ def test_settles_cancelled_processing_only_after_owner_releases(
             owner.release()
 
     settled = settle()
-    assert owner.acquire(blocking=False)
-    owner.release()
+    assert_observation_available(store, settled)
     assert settled.state == RunState.CANCELLED
     assert settled.file_state == RunFileState.DONE
     assert settled.files == captured

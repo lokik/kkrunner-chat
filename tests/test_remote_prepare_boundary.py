@@ -1,7 +1,7 @@
 """Staging and persistence contracts at the backend submission boundary."""
 
 from kkrunner import RunFileState
-from tests._helpers import execution_configuration, configured_run
+from tests._helpers import execution_configuration, configured_run, forbidden
 
 from dataclasses import replace
 
@@ -61,8 +61,7 @@ def test_remote_mapping_does_not_commit_rejected_or_cancelled_submission(tmp_pat
     run = Run.create(spec, target=target, backend=backend, tracked=manager,
         process_result=lambda outcome: pytest.fail("A cancelled Run cannot process results"))
 
-    def unexpected(*args, **kwargs):
-        pytest.fail("An aborted submission must not stage files or launch a producer")
+    unexpected = forbidden("An aborted submission must not stage files or launch a producer")
 
     def resolve(self, path):
         run.cancel()

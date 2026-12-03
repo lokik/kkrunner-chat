@@ -1,5 +1,7 @@
 """Submission mapping is prepared once; historical operations use the recorded namespace."""
 
+from tests._helpers import forbidden
+
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -104,8 +106,7 @@ def test_mapping_protects_root_and_preserves_internal_aliases(tmp_path, monkeypa
         execution=record.execution.submitted("historical"), files=FileManifest(mapping=mapping,
             outputs=OutputFiles(declarations=(FileEntry(root / "first", "/remote/first"),
                                                FileEntry(root / "second", "/outside/second")))))
-    def unexpected(*args, **kwargs):
-        pytest.fail("Invalid mapping must not reach reservation, transfer, or execution")
+    unexpected = forbidden("Invalid mapping must not reach reservation, transfer, or execution")
     with monkeypatch.context() as patch:
         patch.setattr(transport, "get_files", unexpected)
         with pytest.raises(ValueError, match="outside source root"):

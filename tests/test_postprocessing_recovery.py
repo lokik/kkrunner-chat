@@ -9,7 +9,7 @@ from kkrunner.execution import ExecutionStatus, FailurePhase
 from kkrunner.files import FileEntry, FileManifest, FileVersion, OutputFiles
 from kkrunner.runs.manager import RunManager
 from kkrunner.runs.records import RunRecord
-from ._helpers import capture_output_fixture, configured_run, execution_configuration, named_outputs, reserve_submitting, save_snapshot
+from ._helpers import capture_output_fixture, configured_run, execution_configuration, named_outputs, reserve_submitting, save_snapshot, released_call
 
 @pytest.mark.parametrize("role, route, when", [
     ("input", "retry", "before"), ("input", "attached", "during"), ("input", "retry", "during"),
@@ -75,7 +75,7 @@ def test_processing_respects_captured_input_and_output_identity(tmp_path, role, 
         assert files.outputs.state is FileState.CURRENT
         record = manager.store.save(RunRecord.new(directory=tmp_path, files=files, processing_required=True))
         record = save_snapshot(record, state=RunState.FINISHED, return_code=None if native else 0, file_state=RunFileState.READY,
-                               **(dict(execution=record.execution.submitted("existing-backend")) if input_change else {}))
+                               backend_id="existing-backend" if input_change else None)
         run_id = record.id
         if route == "retry":
             if input_change:
@@ -140,7 +140,7 @@ def test_historical_retry_owns_only_selected_files_and_preserves_native_outcome(
         return_code=0,
         file_state=RunFileState.FAILED,
         file_failure_phase=FailurePhase.POSTPROCESSING, file_message="original parser error",
-        execution=record.execution.submitted("original"),
+        backend_id="original",
         files=capture_output_fixture(record.files),
     )
     with pytest.raises(TypeError, match="callable result processor"):
@@ -201,13 +201,10 @@ def test_historical_retry_owns_only_selected_files_and_preserves_native_outcome(
         raise ValueError("parser error")
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        future = pool.submit(manager.retry_postprocessing, failed.id, process)
-        try:
+        with released_call(pool, release.set, manager.retry_postprocessing, failed.id, process) as future:
             assert validating.wait(5)
             assert disk.get(record.id).file_state == RunFileState.POSTPROCESSING
             pool.submit(reserve_other).result(timeout=3)
-        finally:
-            release.set()
         with pytest.raises(ValueError, match="parser error"):
             future.result(timeout=5)
     latest = disk.get(record.id)
@@ -298,7 +295,7 @@ def test_inspect_captured_primary_without_publishing(tmp_path, change):
     record = manager.store.save(RunRecord.new(directory=tmp_path, files=files))
     record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
                            return_code=0, files=capture_output_fixture(files),
-                           execution=record.execution.submitted("native"))
+                           backend_id="native")
     auxiliary.unlink()
     if change == "restored_input":
         source.unlink()
