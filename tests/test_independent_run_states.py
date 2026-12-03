@@ -1,6 +1,6 @@
 """The execution outcome and client file lifecycle are independent."""
 
-from tests._helpers import assert_observation_available
+from tests._helpers import assert_observation_available, forbidden, released_call, wait_until
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -42,8 +42,7 @@ def test_second_client_cancellation_preserves_file_ownership_and_processing(tmp_
         assert release.wait(10)
 
     with ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(run.run, on_submitted=accepted)
-        try:
+        with released_call(pool, release.set, run.run, on_submitted=accepted) as future:
             assert entered.wait(5)
             cancelled = second.cancel(run.id)
             assert cancelled.state is RunState.CANCELLED
@@ -54,8 +53,6 @@ def test_second_client_cancellation_preserves_file_ownership_and_processing(tmp_
             conflict = RunRecord.new(store=second.store, directory=tmp_path, files=run.record.files)
             with pytest.raises(DuplicateSubmissionError):
                 reserve_submitting(second, conflict)
-        finally:
-            release.set()
         future.result(timeout=10)
     final = second.store.get(run.id)
     assert final.state is RunState.CANCELLED
@@ -105,8 +102,7 @@ def test_cancel_records_native_facts_without_collecting_files(tmp_path, monkeypa
                 "output_pending": publication == "pending",
                 "file_error": "publisher failed" if publication == "failed" else None}
 
-    def unexpected(*args, **kwargs):
-        pytest.fail("Cancellation must not collect files, query status or acknowledge results")
+    unexpected = forbidden("Cancellation must not collect files, query status or acknowledge results")
 
     monkeypatch.setattr(type(target), "call", cancel)
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unexpected)
@@ -177,8 +173,7 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
               ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=decision == "late_publication"))
     record = record.update_native(status)
 
-    def unexpected(*args, **kwargs):
-        pytest.fail("The committed producer decision needs no filesystem collection")
+    unexpected = forbidden("The committed producer decision needs no filesystem collection")
 
     monkeypatch.setattr(file_session_module, "validate_collection", unexpected)
     if decision == "pending":
@@ -335,8 +330,6 @@ def test_local_content_identity_for_regular_and_tree_members_depends_on_consumer
 @pytest.mark.parametrize("backend", (DirectBackend, SupervisedBackend))
 @pytest.mark.parametrize("tracked", (False, True))
 def test_refresh_observes_native_exit_while_listener_is_stalled(tmp_path, monkeypatch, backend, tracked):
-    import time
-
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
     gate = tmp_path / "start"
     entered = Event()
@@ -365,10 +358,7 @@ def test_refresh_observes_native_exit_while_listener_is_stalled(tmp_path, monkey
             assert run.refresh() == RunState.RUNNING
             gate.touch()
             assert entered.wait(5)
-            deadline = time.monotonic() + 5
-            while not run.refresh().is_terminal:
-                assert time.monotonic() < deadline, "Native process exit was not observable"
-                time.sleep(.01)
+            wait_until(lambda: run.refresh().is_terminal, message="Native process exit was not observable")
             assert run.state.is_terminal
             assert run.file_state in (RunFileState.WAITING, RunFileState.FINALIZING)
             assert run.record.is_active
@@ -418,7 +408,7 @@ def test_collection_keeps_native_outcome_and_existing_file_diagnostics(
     if tracked:
         record = manager.store.save(record)
         record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
-                               execution=record.execution.submitted("native-job"))
+                               backend_id="native-job")
         def call(target, operation, identity):
             assert operation.method == "acknowledge" and identity == "native-job"
             return True
@@ -498,8 +488,7 @@ def test_observation_loss_preserves_delivered_results_and_defers_collection(tmp_
     facts = (terminal if route == "commit_failure" else {"state": "unknown", "error": "observer disconnected",
                 **({"file_error": "output unavailable"} if route == "remote" else {})})
 
-    def unexpected(*args, **kwargs):
-        pytest.fail("Unknown or deferred remote results must not start collection")
+    unexpected = forbidden("Unknown or deferred remote results must not start collection")
 
     async def follow(target, operation, identity, receive, **options):
         assert operation.method == "follow" and identity == "native"

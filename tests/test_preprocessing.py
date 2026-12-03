@@ -1,7 +1,7 @@
 """Client preprocessing owns its reservation before generating input files."""
 
 from kkrunner.runs.records import RunRecord
-from tests._helpers import reserve_submitting
+from tests._helpers import reserve_submitting, forbidden, released_call
 from tests._helpers import execution_configuration, configured_run
 
 import kkrunner.client.file_session as file_session_module
@@ -36,8 +36,7 @@ def test_failed_preparation_never_submits_and_releases_confirmed_reservation(tmp
     def fail(*args, **kwargs):
         raise error
 
-    def unexpected(*args, **kwargs):
-        pytest.fail("Failed preparation reached native execution")
+    unexpected = forbidden("Failed preparation reached native execution")
 
     save = store.save
     def interrupted(record, **kwargs):
@@ -62,13 +61,10 @@ def test_failed_preparation_never_submits_and_releases_confirmed_reservation(tmp
         monkeypatch.setattr("kkrunner.runs.run._close_distinct", lambda _: manager.attach(run.id).cancel())
     if stage == "cancel_save":
         with ThreadPoolExecutor(max_workers=1) as pool:
-            pending = pool.submit(run.run)
-            try:
+            with released_call(pool, release.set, run.run) as pending:
                 assert entered.wait(5)
                 run.cancel()
                 assert not pending.done()
-            finally:
-                release.set()
             with pytest.raises(asyncio.CancelledError):
                 pending.result(timeout=5)
     else:

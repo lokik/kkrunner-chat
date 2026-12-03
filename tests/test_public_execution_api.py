@@ -1,6 +1,6 @@
 """User-facing construction paths share the same execution contracts."""
 
-from tests._helpers import assert_observation_available
+from tests._helpers import assert_observation_available, forbidden
 
 from kkrunner.runs.records import RunRecord
 from kkrunner.files import FileManifest
@@ -363,8 +363,7 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
     spec = ExecutionSpec.from_declarations((sys.executable, "-c", code),
         directory=tmp_path, input_file=FileSpec(source, write=True), output_file="out")
     def forbid_store(patch):
-        def unexpected(*args, **kwargs):
-            pytest.fail("Untracked execution must not access any store")
+        unexpected = forbidden("Untracked execution must not access any store")
         for cls in (MemoryRunStore, RunStore):
             patch.setattr(cls, "save", unexpected)
         patch.setattr(RunManager, "get_default", unexpected)

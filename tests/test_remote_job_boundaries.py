@@ -11,7 +11,7 @@ from kkrunner import Run
 from kkrunner.targets import LocalTarget
 from dataclasses import replace
 from kkrunner.targets.calls import Call
-from tests._helpers import native_call_run
+from tests._helpers import native_call_run, released_call
 from kkrunner.backends.contracts import decode_reply
 from kkrunner.remote.stream import StreamProtocolError
 from tests._helpers import execution_configuration
@@ -209,15 +209,12 @@ def test_delayed_native_observation_cannot_replace_newer_evidence(tmp_path, monk
     run = _fake_run(monkeypatch, SimpleNamespace(status=status, _observe=observe),
                     record=record, manager=manager)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(run.wait if late_follow else run.refresh)
-        try:
+        with released_call(pool, release.set, run.wait if late_follow else run.refresh) as future:
             assert entered.wait(5)
             if late_follow:
                 run.refresh()
             else:
                 assert run.wait().return_code == 7
-        finally:
-            release.set()
         future.result(timeout=5)
     assert (run.state, run.record.return_code, run.backend_id) == (RunState.FAILED, 7, "existing")
     assert manager.store.get(run.id) == run.record

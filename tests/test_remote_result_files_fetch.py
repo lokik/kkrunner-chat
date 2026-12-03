@@ -8,7 +8,7 @@ from pathlib import Path
 from dataclasses import replace
 from kkrunner import RunStore, RunManager
 
-from tests._helpers import paired_directories, reserve_submitting, assert_observation_available
+from tests._helpers import paired_directories, reserve_submitting, assert_observation_available, released_call
 from tests._helpers import named_outputs, ordinary_outputs
 from tests._helpers import execution_configuration
 
@@ -72,8 +72,7 @@ def _history(tmp_path, files, *, state=RunState.FINISHED, file_state=RunFileStat
         directory=mapping.local_root, remote_directory=mapping.remote_root,
         target=SshTarget("loopback"), files=files,
         **({"backend": backend} if backend is not None else {}), **fields))
-    return manager, save_snapshot(record, state=state, file_state=file_state, return_code=return_code,
-                                  execution=record.execution.submitted("historical"))
+    return manager, save_snapshot(record, state=state, file_state=file_state, return_code=return_code, backend_id="historical")
 
 
 def _recorded(local, remote, name, *, source=None, digest=True):
@@ -190,8 +189,7 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
             patch.setattr(transfer, "_publish_staged_file", interrupt_second)
         elif failure == "history":
             patch.setattr(disk, "_update", fail_history_write)
-        future = pool.submit(manager.retrieve_result_files, record)
-        try:
+        with released_call(pool, release.set, manager.retrieve_result_files, record) as future:
             assert downloading.wait(5)
             assert not path.exists()
             assert disk.runs() == previous_history == manager.file_reference_records()
@@ -202,8 +200,6 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
             with pytest.raises(DuplicateSubmissionError):
                 reserve_submitting(independent, writer)
             pool.submit(submit).result(timeout=3)
-        finally:
-            release.set()
         if failure in ("transfer", "history"):
             with pytest.raises(KeyboardInterrupt if failure == "transfer" else OSError,
                                match="history is read-only" if failure == "history" else None):
@@ -690,12 +686,12 @@ def test_collection_preserves_previous_identity(tmp_path, case):
     first.write_text("original result")
     original = FileVersion.capture(first, digest=case != "metadata-only")
     content = "original result" if case == "same" else "different result"
+    (remote / first.name).write_text(content)
+    (remote / second.name).write_text("independent result")
     if case == "retained":
         first.write_text(content)
     else:
         first.unlink()
-    (remote / first.name).write_text(content)
-    (remote / second.name).write_text("independent result")
     stdout = FileEntry(first, remote / first.name, version=original, availability_state="pending")
     stderr = FileEntry(second, remote / second.name)
     record = RunRecord.new(

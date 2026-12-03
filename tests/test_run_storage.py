@@ -217,9 +217,8 @@ def test_unavailable_native_configuration_preserves_history_and_reservations(tmp
     output.write_text("result")
     files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(output),), stdout_index=0))
     record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=files))
-    record = save_snapshot(record, state=state,
-        file_state=RunFileState.DONE if state.is_terminal else RunFileState.WAITING,
-        execution=record.execution.submitted("old-id"))
+    record = save_snapshot(record, state=state, backend_id="old-id",
+        file_state=RunFileState.DONE if state.is_terminal else RunFileState.WAITING)
     path = manager.store._path(record)
     data = json.loads(path.read_text())
     settings = ({"name": "old-backend", "options": [["old-option", "value"]]} if component == "backend"

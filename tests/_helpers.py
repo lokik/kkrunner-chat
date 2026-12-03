@@ -2,6 +2,7 @@
 
 import asyncio
 from functools import wraps
+from contextlib import contextmanager
 
 
 def async_test(test):
@@ -189,11 +190,13 @@ def local_execution_request(spec):
     return project_request(spec, directory, files, selected=plan)
 
 
-def save_snapshot(record, **fields):
+def save_snapshot(record, *, backend_id=None, **fields):
     """Prepare a saved test fixture without exercising calculation orchestration."""
     from dataclasses import replace
     from datetime import datetime, timezone
 
+    if backend_id is not None:
+        fields["execution"] = record.execution.submitted(backend_id)
     now = datetime.now(timezone.utc).isoformat()
     if "file_state" in fields and fields["file_state"].is_terminal:
         fields.setdefault("finished_at", now)
@@ -400,3 +403,21 @@ def assert_observation_available(store, record):
     owner = store.observation_lock(record)
     assert owner.acquire(blocking=False)
     owner.release()
+
+
+def forbidden(message):
+    """Fail immediately if an operation outside the tested lifecycle is reached."""
+    import pytest
+    def fail(*args, **kwargs):
+        pytest.fail(message)
+    return fail
+
+
+@contextmanager
+def released_call(pool, release, function, *args, **kwargs):
+    """Always release a blocked operation before the executor joins it."""
+    future = pool.submit(function, *args, **kwargs)
+    try:
+        yield future
+    finally:
+        release()

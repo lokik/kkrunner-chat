@@ -5,6 +5,7 @@ from kkrunner.runs.records import RunRecord
 
 
 import pytest
+from tests._helpers import released_call
 
 from kkrunner.runs import DuplicateSubmissionError
 from kkrunner import RunManager, RunStore
@@ -33,8 +34,7 @@ def test_scoped_operations_and_independent_reservations_do_not_wait_for_history_
 
     monkeypatch.setattr(store, "active_records", slow_scan)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        future = pool.submit(tracked.reserve if operation == "reserve" else tracked.conflicts, candidate)
-        try:
+        with released_call(pool, resume.set, tracked.reserve if operation == "reserve" else tracked.conflicts, candidate) as future:
             assert scanning.wait(5)
             assert pool.submit(scoped.reserve, unrelated).result(timeout=5).id == unrelated.id
             with scoped.file_mutation((FileEntry(tmp_path / "elsewhere"),)):
@@ -46,6 +46,4 @@ def test_scoped_operations_and_independent_reservations_do_not_wait_for_history_
                         future.result(timeout=5)
                 else:
                     assert len(future.result(timeout=5)) == 1
-        finally:
-            resume.set()
     assert store.runs(active=True) == ()

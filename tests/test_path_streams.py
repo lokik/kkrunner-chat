@@ -1,4 +1,4 @@
-from tests._helpers import wait_until
+from tests._helpers import wait_until, released_call
 """Path-valued specs work without application-owned pre-opened handles."""
 
 from tests._helpers import execution_configuration, configured_run
@@ -174,8 +174,7 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
         drive = run.run
 
     with ThreadPoolExecutor(max_workers=1) as pool:
-        observation = pool.submit(drive)
-        try:
+        with released_call(pool, (target_root / "release").touch, drive) as observation:
             wait_until(lambda: (target_root / "started").exists() if live else
                        (target_root / "stdout.txt").exists() and
                        (target_root / "stdout.txt").read_bytes() == b"ready\n")
@@ -195,8 +194,6 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
                     run.close()
                     assert manager.store.get(run.id) == saved
                     assert not (local / "completed").exists()
-        finally:
-            (target_root / "release").touch()
         outcome = observation.result(timeout=10)
     if stop:
         assert outcome.return_code == (None if detached else 0)

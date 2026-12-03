@@ -5,7 +5,7 @@ from threading import get_ident
 from types import SimpleNamespace
 from kkrunner.runs import run as run_module
 
-from tests._helpers import native_run, prepare_native_submission, drive_native, live_cancel
+from tests._helpers import native_run, prepare_native_submission, drive_native, live_cancel, released_call
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
@@ -104,8 +104,7 @@ def test_queued_cancellation_uses_confirmed_submission_facts(mode, monkeypatch):
         execution.submit = finished
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        outcome = pool.submit(drive_native, job, request=request, submit_only=submit_only)
-        try:
+        with released_call(pool, execution.release.set, drive_native, job, request=request, submit_only=submit_only) as outcome:
             assert execution.entered.wait(5)
             assert job.state == RunState.SUBMITTING
             assert job.backend_id is None
@@ -113,8 +112,6 @@ def test_queued_cancellation_uses_confirmed_submission_facts(mode, monkeypatch):
             assert not cancellation.done()
             if mode == "stop":
                 job.stop_observation()
-        finally:
-            execution.release.set()
         if mode == "rejected":
             with pytest.raises(SubmissionNotStarted, match="submission rejected"):
                 outcome.result(timeout=5)
@@ -326,8 +323,7 @@ def test_native_cleanup_drains_dispatched_cancellation(idle, cancel_error, inter
     with ThreadPoolExecutor(max_workers=2) as pool:
         if idle is True:
             cancellation = pool.submit(run.cancel)
-        observation = pool.submit(drive_native, run)
-        try:
+        with released_call(pool, release.set, drive_native, run) as observation:
             assert observing.wait(5)
             if not idle:
                 cancellation = pool.submit(run.cancel)
@@ -340,8 +336,6 @@ def test_native_cleanup_drains_dispatched_cancellation(idle, cancel_error, inter
                 assert execution.cancel_calls == 0
             else:
                 assert not cancellation.done() and not closed
-        finally:
-            release.set()
         if undispatched:
             observation.result(timeout=5)
             assert run.state == RunState.UNKNOWN
@@ -407,15 +401,11 @@ def test_interrupted_submission_publication_drains_queued_cancellation(stage, er
         monkeypatch.setattr(job._output_observers, "finish_bytes",
                             lambda: pytest.fail("No observer was started"))
     with ThreadPoolExecutor(max_workers=2) as pool:
-        submission = pool.submit(drive_native, job, request=request, submit_only=stage != "accepted",
-                                 on_submitted=lambda run: accepted.append(run.backend_id))
-        try:
+        with released_call(pool, release.set, drive_native, job, request=request, submit_only=stage != "accepted", on_submitted=lambda run: accepted.append(run.backend_id)) as submission:
             assert entered.wait(5)
             cancellation = _queued_cancel(pool, job, monkeypatch) if queued else None
             pending = job._cancel_future
             assert (pending is not None and not pending.done()) == queued
-        finally:
-            release.set()
         with pytest.raises(error_type) as caught:
             submission.result(timeout=5)
         assert caught.value is failure

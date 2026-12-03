@@ -1,4 +1,4 @@
-from tests._helpers import assert_observation_available
+from tests._helpers import assert_observation_available, forbidden
 from kkrunner.runs.run import Run
 from kkrunner import ExecutionSpec
 from kkrunner.execution import FailurePhase
@@ -57,8 +57,7 @@ def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stag
     record = (stale.update_native(ExecutionStatus(RunState.RUNNING), backend_id="existing") if stage == "abandoned"
               else stale.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
 
-    def unexpected(*args, **kwargs):
-        pytest.fail("Confirmed local files need no native observation")
+    unexpected = forbidden("Confirmed local files need no native observation")
 
     open_call = LocalTarget.open_call
     async def replay(target, operation, *args, **kwargs):

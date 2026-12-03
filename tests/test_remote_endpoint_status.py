@@ -1,6 +1,6 @@
 """Backend execution status and recovery remain separate from client file transfer."""
 
-from tests._helpers import named_outputs
+from tests._helpers import named_outputs, forbidden
 import pytest
 
 from kkrunner import RunFileState
@@ -17,8 +17,7 @@ def test_historical_replay_only_uses_captured_named_streams(tmp_path, monkeypatc
     from kkrunner.runs.observation import follow_record
     from kkrunner.support import client_loop
 
-    def unexpected(*args, **kwargs):
-        pytest.fail("Captured replay must not enter the client loop")
+    unexpected = forbidden("Captured replay must not enter the client loop")
 
     monkeypatch.setattr(client_loop, "run_on_client_loop_sync", unexpected)
     monkeypatch.setattr(SshTarget, "call", unexpected)
@@ -85,12 +84,7 @@ def test_historical_replay_only_uses_captured_named_streams(tmp_path, monkeypatc
         facts = replay()
         assert facts["state"] == "finished"
         assert facts["file_state"] == record.file_state.value
-        assert seen == {
-            "none": [],
-            "stderr-only": [(b"stderr", "err")],
-            "shared": [(b"stdout", "out")],
-            "same-content": [(b"stdout", "out"), (b"stderr", "err")],
-            "metadata-only": [(b"stdout", "out"), (b"stderr", "err")],
-            "replace-during-replay": [(b"stdout", "out"), (b"stderr", "err")],
-            "uncaptured": [(b"stdout", "out")],
-        }[streams]
+        assert seen == (
+            ([] if streams in ("none", "stderr-only") else [(b"stdout", "out")])
+            + ([] if streams in ("none", "shared", "uncaptured") else [(b"stderr", "err")])
+        )
