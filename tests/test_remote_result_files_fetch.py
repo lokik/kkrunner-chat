@@ -15,7 +15,7 @@ from tests._helpers import execution_configuration
 
 from kkrunner.files import OutputFiles
 from kkrunner.files.fingerprints import FileFingerprint
-from ._helpers import attached_file_fixture, collect_fixture, discover_fixture, file_fixture
+from ._helpers import collect_fixture, discover_fixture, file_fixture
 
 import asyncio
 
@@ -94,12 +94,6 @@ def _one_result_history(tmp_path, manager=None, *, filesystem_id=None):
     files = FileManifest(mapping=FileMapping(local, remote, filesystem_id=filesystem_id),
         outputs=named_outputs(stdout=entry, concrete=True, captured_at="2026-10-13T08:00:00+00:00"))
     return _history(tmp_path, files, manager=manager, return_code=0)
-
-
-def _freeze_historical_outputs(record):
-
-    session = attached_file_fixture(record.execution.target, record.files)
-    return discover_fixture(session, ExecutionStatus(RunState.CANCELLED))
 
 
 @pytest.mark.parametrize("wildcard, explicit_remote", [(False, True), (True, False)])
@@ -354,29 +348,6 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
     assert reservation not in independent.conflicts(writer)
 
 
-def test_historical_wildcard_restores_frozen_canonical_members(tmp_path):
-    local, remote = paired_directories(tmp_path)
-    (local / "actual").mkdir()
-    (local / "changed").mkdir()
-    (local / "alias").symlink_to(local / "changed", target_is_directory=True)
-    (remote / "actual").mkdir()
-    for name in ("part-a.dat", "part-b.dat", "part-scratch.dat"):
-        (remote / "actual" / name).write_text(name)
-    scratch = local / "actual/part-scratch.dat"
-    scratch.write_text("local scratch")
-    files = FileManifest(mapping=FileMapping(local, remote),
-        outputs=OutputFiles(declarations=(FileEntry(local / "alias/part-*.dat",
-            remote / "actual/part-*.dat", kind="pattern"),),
-            uncollected=(FileEntry(scratch, remote / "actual" / scratch.name),)))
-    manager, record = _history(tmp_path, files, state=RunState.FAILED)
-    record = save_snapshot(record, files=_freeze_historical_outputs(record))
-    (remote / "actual/part-later.dat").write_text("later")
-    manager.retrieve_result_files(record)
-    assert {p.name: p.read_text() for p in (local / "actual").iterdir()} == {
-        "part-a.dat": "part-a.dat", "part-b.dat": "part-b.dat", scratch.name: "local scratch"}
-    assert not tuple((local / "changed").iterdir())
-
-
 @pytest.mark.parametrize("state, route, failure", [
     (RunState.CANCELLED, "refresh", "partial"), (RunState.FINISHED, "collect", "partial"),
     (RunState.FINISHED, "refresh", "connection"),
@@ -616,6 +587,23 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
     output_pattern = FileEntry(local / "part-*.dat", remote / "*.dat", kind="pattern")
     scratch = FileEntry(ignored.local_path, ignored.remote_path)
     entries = (literal, alias, missing, pending, present, *directories)
+    uncollected = (scratch,)
+    if history == "uncaptured":
+        (local / "actual").mkdir()
+        (local / "changed").mkdir()
+        (local / "mount").symlink_to(local / "changed", target_is_directory=True)
+        (remote / "actual").mkdir()
+        for name in ("part-a.dat", "part-b.dat", "part-scratch.dat"):
+            (remote / "actual" / name).write_text(name)
+        retained = local / "actual/part-scratch.dat"
+        retained.write_text("local scratch")
+        uncollected += (FileEntry(retained, remote / "actual" / retained.name),)
+        selection = FileManifest(mapping=FileMapping(local, remote),
+            outputs=OutputFiles(declarations=(FileEntry(local / "mount/part-*.dat",
+                remote / "actual/part-*.dat", kind="pattern"),), uncollected=uncollected))
+        frozen = discover_fixture(file_fixture(LoopbackFileTransfer(), selection), ExecutionStatus(RunState.CANCELLED))
+        entries += frozen.outputs.members
+        (remote / "actual/part-later.dat").write_text("later")
     if history == "unresolved":
         files = FileManifest(input_declarations=(input_pattern,),
             outputs=OutputFiles(declarations=(output_pattern,)), mapping=FileMapping(local, remote))
@@ -628,7 +616,7 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
             entries += (output_pattern,)
         files = FileManifest(input_declarations=None, input_members=(source, cache, ignored),
             outputs=named_outputs(entries, stdout=stdout, stderr=stderr,
-                uncollected=(scratch,), caches=(FileEntry(cache.local_path, cache.remote_path),),
+                uncollected=uncollected, caches=(FileEntry(cache.local_path, cache.remote_path),),
                 concrete=captured, captured_at="2026-12-01T00:00:00+00:00" if captured else None),
             mapping=FileMapping(local, remote))
     manager, record = _history(tmp_path, files, return_code=0)
@@ -675,7 +663,11 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
         assert (local / name).read_text() == {"present": "keep local", "occupied": "external", "alias.dat": "part-*.dat"}.get(name, name)
     assert tree.is_dir() == empty.is_dir() == captured
     assert not skipped.exists()
-    assert restored.files.outputs.uncollected == (scratch,)
+    assert restored.files.outputs.uncollected == uncollected
+    if history == "uncaptured":
+        assert {p.name: p.read_text() for p in (local / "actual").iterdir()} == {
+            "part-a.dat": "part-a.dat", "part-b.dat": "part-b.dat", retained.name: "local scratch"}
+        assert not tuple((local / "changed").iterdir())
     assert restored.files.outputs.caches[0].availability_state == "available"
     outputs = {entry.local_path: entry for entry in restored.files.outputs.entries if entry.kind == "file"}
     assert outputs[present.local_path] == present

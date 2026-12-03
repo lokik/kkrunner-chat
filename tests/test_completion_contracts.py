@@ -33,37 +33,6 @@ from kkrunner.runs.records import RunRecord
 from kkrunner.backends import DirectBackend, SupervisedBackend
 
 
-def test_history_does_not_acknowledge_when_ownership_release_fails(tmp_path, monkeypatch):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    store = manager.store
-    record = store.save(RunRecord.new(store=store, directory=tmp_path, backend=execution_configuration(SupervisedBackend).backend))
-    record = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="receipt")
-    record = record.update_files(file_state=RunFileState.WAITING)
-    record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-    lock = store.observation_lock
-    failure = OSError("ownership release failed")
-
-    class InterruptedRelease:
-        def __init__(self, record):
-            self.lock = lock(record)
-
-        def acquire(self, *, blocking=True):
-            return self.lock.acquire(blocking=blocking)
-
-        def release(self):
-            self.lock.release()
-            raise failure
-
-    monkeypatch.setattr(store, "observation_lock", InterruptedRelease)
-    monkeypatch.setattr(type(record.execution.target), "call",
-                        lambda *a, **k: pytest.fail("No acknowledgement after failed release"))
-    with pytest.raises(OSError) as exc:
-        manager.collect_files(record)
-    assert exc.value is failure
-    saved = store.get(record.id)
-    assert saved.file_state == RunFileState.DONE and saved.files.outputs.captured_at is not None
-
-
 @pytest.mark.parametrize("retry, late_state", [(False, RunState.CANCELLED), (True, RunState.FAILED)])
 def test_claimed_processing_retains_its_snapshot_when_native_facts_refine(tmp_path, retry, late_state):
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -515,7 +484,7 @@ def test_collection_consumes_native_facts_at_publication(tmp_path, monkeypatch, 
     ("result", False, OSError, False),
     ("result", False, OSError, True),
     ("collect_results", True, OSError, False),
-    ("validate_collection", True, OSError, True),
+    ("validate_collection", True, OSError, True), ("release", True, OSError, True),
 ])
 def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
     tmp_path, monkeypatch, stage, historical, error_type, committed,
@@ -527,7 +496,7 @@ def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
     retry = stage == "retry_claim"
     processing = stage in ("checkpoint", "capture", "claim", "retry_claim", "result")
     phase = {
-        "capture": RunFileState.READY, "claim": RunFileState.POSTPROCESSING,
+        "release": RunFileState.DONE, "capture": RunFileState.READY, "claim": RunFileState.POSTPROCESSING,
         "retry_claim": RunFileState.POSTPROCESSING,
         "result": RunFileState.POSTPROCESSED,
         "validate_collection": RunFileState.FAILED, "collect_results": RunFileState.FAILED,
@@ -613,13 +582,27 @@ def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
 
     monkeypatch.setattr(LocalTarget, "call", call)
     with monkeypatch.context() as patch:
-        if not stage.startswith("interrupted_"):
+        if stage == "release":
+            lock = manager.store.observation_lock
+            class InterruptedRelease:
+                def __init__(self, record):
+                    self.lock = lock(record)
+
+                def acquire(self, *, blocking=True):
+                    return self.lock.acquire(blocking=blocking)
+
+                def release(self):
+                    self.lock.release()
+                    raise failure
+
+            patch.setattr(manager.store, "observation_lock", InterruptedRelease)
+        elif not stage.startswith("interrupted_"):
             patch.setattr(records, "durable_write_json", interrupt)
         with pytest.raises(error_type) as caught:
             complete()
         assert caught.value is failure
 
-    assert len(attempts) == (0 if stage.startswith("interrupted_") else 1)
+    assert len(attempts) == (0 if stage == "release" or stage.startswith("interrupted_") else 1)
     if attempts:
         assert attempts[0]["id"] == run_id
     saved = RunStore(manager.store.directory).get(run_id)
@@ -632,7 +615,7 @@ def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
         assert saved.files.outputs.stdout.availability_message == ("partial transfer diagnostic" if changed else None)
     assert output.read_text() == "result\n"
     assert (saved.files.outputs.captured_at is not None) == (
-        stage in ("claim", "retry_claim", "result") or stage == "capture" and committed
+        stage in ("claim", "retry_claim", "result", "release") or stage == "capture" and committed
     )
     if phase == RunFileState.FAILED and committed:
         assert saved.file_failure_phase == (
