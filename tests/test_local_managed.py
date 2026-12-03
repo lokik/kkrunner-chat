@@ -1,12 +1,13 @@
 """Cross-process tracked supervisor recovery and observer diagnostics."""
 
+import os
 import sys
 import time
 
 import pytest
 
-pytestmark = pytest.mark.skipif(
-    __import__("os").name != "posix", reason="The shared supervisor requires POSIX process groups and Unix sockets"
+_supervised = pytest.mark.skipif(
+    os.name != "posix", reason="The shared supervisor requires POSIX process groups and Unix sockets"
 )
 
 
@@ -15,18 +16,17 @@ def private_backend_state(tmp_path, monkeypatch):
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
 
 
-@pytest.mark.parametrize("exit_mode", ["normal", "abrupt", "observer_crash", "kill_detached", "kill_attached"])
+@pytest.mark.parametrize("exit_mode", [
+    *(pytest.param(mode, marks=_supervised) for mode in ("normal", "abrupt", "observer_crash", "kill_detached", "kill_attached")),
+    "direct", pytest.param("raw_direct", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX worker termination")),
+])
 def test_new_client_process_reopens_store_and_reconnects_to_running_calculation(tmp_path, monkeypatch, exit_mode):
     import signal
     import subprocess
+    from tests._helpers import wait_until
 
-    submit = """
-import os, sys
-from pathlib import Path
-from kkrunner import ExecutionSpec, Run, RunManager, RunStore
-root, mode = Path(sys.argv[1]), sys.argv[2]
-manager = RunManager(RunStore(root / 'runs'))
-command = '''
+    direct = exit_mode in ("direct", "raw_direct")
+    command = """
 import time
 from pathlib import Path
 print('started', flush=True)
@@ -37,15 +37,22 @@ while not Path('resume').exists():
     time.sleep(0.01)
 Path('answer.txt').write_text('42')
 print('finished')
-'''
+"""
+    submit = """
+import gc, os, sys
+from pathlib import Path
+from kkrunner import ExecutionSpec, Run, RunManager, RunStore
+root, mode, command = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+manager = False if mode == "direct" else RunManager(RunStore(root / 'runs'))
 run = Run.create(
     ExecutionSpec.from_declarations([sys.executable, '-u', '-c', command],
                                     directory=root, output_file='run.out',
                                     output_files=(root / 'answer.txt',)),
-    backend='kkrunner', tracked=manager, detached=mode != "kill_attached",
+    backend='direct' if mode == "direct" else 'kkrunner', tracked=manager, detached=mode != "kill_attached",
     processing_required=mode == "normal",
 )
-(root / 'run-id').write_text(run.id)
+if manager:
+    (root / 'run-id').write_text(run.id)
 if mode in ('observer_crash', 'kill_detached', 'kill_attached'):
     def ready(text, kind):
         if 'started' in text:
@@ -58,6 +65,9 @@ else:
     run.submit()
     if mode == 'abrupt':
         os._exit(0)
+    if mode == "direct":
+        del run
+        gc.collect()
 """
     reconnect = """
 import sys, time
@@ -100,23 +110,45 @@ assert completed.files.outputs.captured_at is not None
 assert (root / 'run.out').read_text().splitlines() == ['started', 'finished']
 assert (root / 'answer.txt').read_text() == '42'
 """
+    argv = [sys.executable, "-c", submit, str(tmp_path), exit_mode, command]
+    raw = exit_mode == "raw_direct"
+    if raw:
+        from kkrunner.backends import DirectBackend
+        from kkrunner.targets.contracts import Operation
+        from kkrunner.targets.implementations.ssh.rpc import live_payload, operation_command
+
+        argv = operation_command(Operation.for_backend(DirectBackend, "stream"), python=(sys.executable,))
+        request = dict(directory=str(tmp_path), argv=[sys.executable, "-u", "-c", command],
+                       detached=True, output_file=str(tmp_path / "run.out"))
     try:
-        with subprocess.Popen([sys.executable, "-c", submit, str(tmp_path), exit_mode],
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as submitted:
+        with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as submitted:
             try:
-                if exit_mode.startswith("kill_"):
+                if raw:
+                    submitted.stdin.write(live_payload((request,), {}))
+                    submitted.stdin.flush()
+                    output = tmp_path / "run.out"
+                    wait_until(lambda: output.exists() and output.read_bytes() == b"started\n", timeout=10)
+                    submitted.kill()
+                elif exit_mode.startswith("kill_"):
                     deadline = time.monotonic() + 10
                     while not (tmp_path / "observing").exists():
                         assert submitted.poll() is None and time.monotonic() < deadline
                         time.sleep(.02)
                     submitted.kill()
                 _, error = submitted.communicate(timeout=20)
-                expected = -signal.SIGKILL if exit_mode.startswith("kill_") else 17 if exit_mode == "observer_crash" else 0
+                expected = -signal.SIGKILL if raw or exit_mode.startswith("kill_") else 17 if exit_mode == "observer_crash" else 0
                 assert submitted.returncode == expected, error
             finally:
                 if submitted.poll() is None:
                     submitted.kill()
                     submitted.wait(timeout=5)
+        if direct:
+            answer = tmp_path / "answer.txt"
+            assert not answer.exists()
+            (tmp_path / "resume").touch()
+            wait_until(lambda: answer.exists() and answer.read_text() == "42", timeout=10)
+            assert not (tmp_path / "runs").exists()
+            return
         from kkrunner.runs.records import validate_run_id
         validate_run_id((tmp_path / "run-id").read_text())
         subprocess.run([sys.executable, "-c", reconnect, str(tmp_path), exit_mode], check=True, timeout=25)

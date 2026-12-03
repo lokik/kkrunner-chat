@@ -128,8 +128,11 @@ def test_cleanup_rejects_conflicts_before_deleting_any_output(tmp_path, monkeypa
         assert descendant.is_symlink() and descendant.read_bytes() == b"input"
 
 
-def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp_path, monkeypatch):
-    from kkrunner.files.availability import snapshot_result_files
+@pytest.mark.parametrize("route", ["discovery", "fresh", "frozen", "changed"])
+def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp_path, monkeypatch, route):
+    from kkrunner.files.availability import snapshot_result_files, capture_local_manifest, materialize_local_manifest
+    from kkrunner.files import versions
+    from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 
     stream, output, literal, ignored, cache, skipped = (tmp_path / name for name in
         ("stdout[1].log", "out[1].dat", "result[1].dat", "ignored", "cache", "skipped.dat"))
@@ -140,6 +143,9 @@ def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp
     (directory / "later.dat").write_text("unselected")
     source = tmp_path / "source"
     source.write_text("input")
+    input_tree = tmp_path / "data"
+    input_tree.mkdir()
+    (input_tree / "member").write_text("input")
     input_alias, cache_alias = tmp_path / "out-protected-input.dat", tmp_path / "out-protected-cache.dat"
     input_alias.symlink_to(source)
     cache_alias.symlink_to(cache)
@@ -151,15 +157,42 @@ def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp
     primary.write_text("primary")
     scratch.write_text("scratch")
     named = FileEntry(stream)
-    files = FileManifest(input_declarations=(FileEntry(source), FileEntry(primary)), outputs=named_outputs(
+    files = FileManifest(input_path=str(source), input_declarations=(
+        FileEntry(source), FileEntry(primary), FileEntry(input_tree, kind="tree")), outputs=named_outputs(
         (FileEntry(tmp_path / "out*.dat", kind="pattern"),
          FileEntry(tmp_path / "out-protected*.dat", kind="pattern"),
          FileEntry(skipped, availability_state="skipped"), FileEntry(literal), FileEntry(directory, kind="directory")),
         uncollected=(FileEntry(ignored), FileEntry(scratch)),
         caches=(FileEntry(cache), FileEntry(tmp_path / "out-protected-cache-link*.dat", kind="pattern")),
         stdout=named, stderr=named))
-    from kkrunner.files import versions
-    discovered, observed = discover_result_files(files)
+    if route == "discovery":
+        discovered, observed = discover_result_files(files)
+    else:
+        observed = FileVersion.capture(stream, digest=False)
+        discovered = files if route == "fresh" else materialize_local_manifest(files)
+        if route != "fresh":
+            assert discovered.input.version is discovered.outputs.stdout.version is None
+        if route == "changed":
+            stream.write_text("changed after parsing")
+            with pytest.raises(FileVersionCaptureError, match="File identity changed before capture"):
+                capture_local_manifest(discovered, versions={str(stream): observed})
+            return
+        if route == "frozen":
+            (tmp_path / "out1.dat").write_text("appeared after discovery")
+        with monkeypatch.context() as patch:
+            if route == "fresh":
+                patch.setattr(versions, "file_fingerprint", lambda path: pytest.fail(f"Repeated stat: {path}"))
+            captured = capture_local_manifest(discovered, versions={str(stream): observed})
+        assert captured.input_declarations is captured.outputs.declarations is None
+        assert {entry.local_path for entry in captured.inputs} == set(map(str, (source, primary, input_tree, input_tree / "member")))
+        assert captured.input.version.is_current(source)
+        assert captured.outputs.stdout.version.fingerprint == observed.fingerprint
+        assert capture_local_manifest(captured) is captured
+        for changes in ({"input_members": (captured.input,)},
+                        {"outputs": OutputFiles(declarations=None, members=(captured.outputs.stdout,))}):
+            with pytest.raises(FileVersionCaptureError, match="new manifest without recorded identities"):
+                capture_local_manifest(replace(FileManifest(input_declarations=None), **changes))
+        discovered = captured
     assert {entry.local_path for entry in ordinary_outputs(discovered.outputs)
             if entry.availability_state == "available"} == set(map(str, (output, literal, directory)))
     assert discovered.outputs.uncollected[0].availability_state == "pending"
@@ -170,10 +203,12 @@ def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp
     assert matching_file(discovered, input_alias) is None
     assert matching_file(discovered, cache_alias) is None
     assert input_alias.read_text() == "input" and primary.read_text() == "primary" and scratch.read_text() == "scratch"
-    (tmp_path / "out1.dat").write_text("appeared after discovery")
-    with monkeypatch.context() as patch:
-        patch.setattr(versions, "file_fingerprint", lambda path: pytest.fail(f"Repeated stat: {path}"))
-        captured = snapshot_result_files(discovered, sync=False, observed=observed)
+    if route == "discovery":
+        (tmp_path / "out1.dat").write_text("appeared after discovery")
+        with monkeypatch.context() as patch:
+            patch.setattr(versions, "file_fingerprint", lambda path: pytest.fail(f"Repeated stat: {path}"))
+            captured = snapshot_result_files(discovered, sync=False, observed=observed)
+    assert captured.outputs.captured_at is not None
     assert all(version.is_current(path) for path, version in captured.outputs.versions_by_path().items())
     assert set(map(Path, captured.outputs.versions_by_path())) == {stream, output, literal}
     assert captured.outputs.uncollected == files.outputs.uncollected

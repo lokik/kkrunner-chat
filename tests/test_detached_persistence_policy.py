@@ -18,53 +18,6 @@ import pytest
 from kkrunner import ExecutionSpec, RunManager, RunState
 from kkrunner.backends import SupervisedBackend
 from kkrunner.backends import DirectBackend
-from kkrunner.targets.contracts import Operation
-from kkrunner.targets.implementations.ssh.rpc import live_payload, operation_command
-WORKER_SOURCE = operation_command(Operation.for_backend(DirectBackend, "stream"))[-1]
-
-
-
-@pytest.mark.parametrize("raw_worker", [False, True])
-def test_direct_detached_outlives_client(tmp_path, raw_worker):
-    started, marker = tmp_path / "started", tmp_path / "result"
-    command = [sys.executable, "-c",
-        "from pathlib import Path; import time\n"
-        "Path('started').touch()\n"
-        "deadline = time.monotonic() + 15\n"
-        "while not Path('release').exists() and time.monotonic() < deadline: time.sleep(.01)\n"
-        "Path('result').write_text('survived')"]
-    request = dict(directory=str(tmp_path), argv=command, detached=True,
-                   output_file=str(tmp_path / "worker.out"))
-    script = """
-import gc, json, sys
-from kkrunner import ExecutionSpec, Run
-request = json.loads(sys.argv[1])
-Run.create(ExecutionSpec.from_declarations(request['argv'], directory=request['directory'],
-    output_file=request['output_file']), detached=True).submit()
-gc.collect()
-"""
-    import json
-    argv = [sys.executable, "-u", "-c", WORKER_SOURCE] if raw_worker else [
-        sys.executable, "-c", script, json.dumps(request)]
-    with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as client:
-        try:
-            if raw_worker:
-                client.stdin.write(live_payload((request,), {}))
-                client.stdin.flush()
-                wait_until(started.exists, interval=.05, message="target child was not launched")
-                client.kill()
-            assert client.wait(timeout=10) == (-9 if raw_worker else 0)
-            assert not marker.exists()
-            (tmp_path / "release").touch()
-            wait_until(marker.exists, interval=.05)
-            assert marker.read_text() == "survived"
-        finally:
-            (tmp_path / "release").touch()
-            if client.poll() is None:
-                client.kill()
-                client.wait(timeout=5)
-
-
 @pytest.mark.parametrize("use_pidfd, cancel", [(False, False), (True, False), (False, True), (True, True)])
 def test_detached_native_wait_returns_exit_code_without_worker(tmp_path, monkeypatch, use_pidfd, cancel):
     from kkrunner.backends.implementations.direct.process import wait_detached_process
