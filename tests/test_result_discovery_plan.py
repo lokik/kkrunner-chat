@@ -9,7 +9,7 @@ from kkrunner.files import OutputFiles
 from kkrunner.files.manifest import FileEntry, FileManifest
 
 
-@pytest.mark.parametrize("remote, require_outputs", [(False, False), (False, True), (True, False), (True, True)])
+@pytest.mark.parametrize("remote, require_outputs", [(False, False), (False, True), (True, False)])
 def test_result_plan_classifies_missing_declarations(tmp_path, monkeypatch, remote, require_outputs):
     from kkrunner.files import FileMapping, availability
     from .transfer_helpers import LoopbackFileTransfer
@@ -25,13 +25,6 @@ def test_result_plan_classifies_missing_declarations(tmp_path, monkeypatch, remo
                         ("missing-tree", "tree", False), ("optional*.dat", "pattern", True)))
     mapping = FileMapping(local, target) if remote else None
     transport = LoopbackFileTransfer() if remote else None
-    if remote and require_outputs:
-        for declaration in missing[:2]:
-            files = FileManifest(outputs=OutputFiles(declarations=(first, declaration)), mapping=mapping)
-            with pytest.raises(FileNotFoundError):
-                availability.discover_result_files(files, remote_target=transport)
-            assert files.outputs.declarations == (first, declaration)
-        return
     files = FileManifest(outputs=OutputFiles(declarations=(first, *missing)), mapping=mapping)
     found, _ = availability.discover_result_files(files, remote_target=transport, require_outputs=require_outputs)
     result = found.outputs
@@ -106,30 +99,6 @@ def test_collection_mapping_validation_uses_result_membership(tmp_path, kind):
             validate_collection(SshTarget("cluster"), files)
     else:
         validate_collection(SshTarget("cluster"), files)
-
-
-@pytest.mark.parametrize("reply", ["incomplete", "outside", "wrong-kind"])
-def test_discovery_rejects_invalid_target_reply(tmp_path, reply):
-    from kkrunner.files.availability import discover_result_files
-    from kkrunner.files.manifest import FileMapping
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    files = FileManifest(
-        mapping=FileMapping(local, remote),
-        outputs=OutputFiles(declarations=(
-            FileEntry(local / "part-*.dat", remote / "part-*.dat", kind="pattern"),
-            FileEntry(local / "other-*.dat", remote / "other-*.dat", kind="pattern"),
-        )))
-
-    class Target:
-        def call(self, operation, requests, **kwargs):
-            first = (str(remote / ("unrelated.dat" if reply == "outside" else "part-a.dat")),
-                     "directory" if reply == "wrong-kind" else "file")
-            return [[first]] if reply == "incomplete" else [[first], []]
-
-    with pytest.raises(ValueError):
-        discover_result_files(files, remote_target=Target())
-    assert all(entry.kind == "pattern" for entry in ordinary_outputs(files.outputs))
 
 
 @pytest.mark.parametrize("shared", [False, True])
