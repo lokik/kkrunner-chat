@@ -254,15 +254,16 @@ def test_query_batch_and_discovery_unusual_names(tmp_path, factory):
     (tmp_path / "nested" / "deep.dat").write_bytes(b"deep")
 
     transport = factory()
-    results = query_target_files(transport, iter((*paths, paths[0])))
-    assert list(results) == list(map(str, paths))
-    assert all(item["status"] == "ok" and item["fingerprint"].size == 4 for item in results.values())
-    assert query_target_files(transport, os.fsencode(paths[0])) == {str(paths[0]): results[str(paths[0])]}
-    a, b, c, *_ = map(str, paths)
+    a, b, d, *_ = map(str, paths)
     absent = str(tmp_path / "missing")
-    selected = query_target_files(transport, [*paths, absent], digest={a: 4, b: 5, c: None, absent: None})
-    assert {path for path, item in selected.items() if "digest" in item} == {a, c}
-    assert selected[a]["digest"] == selected[c]["digest"] == hashlib.sha256(b"data").hexdigest()
+    selected = query_target_files(transport, iter((*paths, paths[0], absent)),
+                                  digest={a: 4, b: 5, d: None, absent: None})
+    assert list(selected) == [*map(str, paths), absent]
+    assert all(selected[str(path)]["status"] == "ok" and selected[str(path)]["fingerprint"].size == 4 for path in paths)
+    assert query_target_files(transport, os.fsencode(paths[0])) == {
+        a: {"status": "ok", "fingerprint": selected[a]["fingerprint"]}}
+    assert {path for path, item in selected.items() if "digest" in item} == {a, d}
+    assert selected[a]["digest"] == selected[d]["digest"] == hashlib.sha256(b"data").hexdigest()
     assert selected[absent]["status"] == "missing"
     matches = _matching_paths(transport, ["**/*.dat", "a b.dat", "absent*.dat"], tmp_path)
     assert matches == tuple(sorted(map(str, [*paths, tmp_path / "nested" / "deep.dat"])))

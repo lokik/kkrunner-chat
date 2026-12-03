@@ -118,16 +118,20 @@ async def test_psij_follow_keeps_native_outcome_independent_of_output(monkeypatc
     threaded = scenario in ("terminal", "invalid_callback")
     native.update("ACTIVE" if subscribe or threaded else "COMPLETED",
                   None if subscribe or threaded else "7" if scenario == "invalid_initial" else 7 if failed else 0,
-                  "native failure" if failed else None)
+                  "native failure" if failed else "native message" if scenario == "disabled" else None)
     attachments, attempts = [], []
     attached, stopped, received = (asyncio.Event() for _ in range(3))
     control = asyncio.StreamReader()
-    identity = handle(executor_name="pbs")
+    identity = handle("native-123", executor_name="pbs", url="remote")
 
-    def attach(identity):
-        attachments.append(identity)
+    def create(options):
+        assert options == {"kind": "psij", "native_id": "native-123", "executor_name": "pbs", "url": "remote"}
+        return SimpleNamespace(Job=lambda: native), SimpleNamespace(attach=attach)
+
+    def attach(job, native_id):
+        assert job is native
+        attachments.append(native_id)
         attached.set()
-        return native
 
     async def tail(*args, **kwargs):
         assert scenario in ("subscribe", "enabled", "failure"), "Status-only wait must not open a file tail"
@@ -145,7 +149,7 @@ async def test_psij_follow_keeps_native_outcome_independent_of_output(monkeypatc
             received.set()
             return count
 
-    monkeypatch.setattr(operations, "_attach_job", attach)
+    monkeypatch.setattr(operations, "_create_executor", create)
     monkeypatch.setattr("kkrunner.support.growing_file_tail.follow_growing_files", tail)
     out, err = Sink(), io.BytesIO()
     task = asyncio.create_task(capture_stream(PsijBackend.follow, identity, out, err,
@@ -182,13 +186,13 @@ async def test_psij_follow_keeps_native_outcome_independent_of_output(monkeypatc
             return
         expected = status_reply(RunState.FAILED if failed else RunState.FINISHED, 7 if failed else 0,
                                 failure_phase=FailurePhase.EXECUTION if failed else None,
-                                error="native failure" if failed else None)
+                                error="native failure" if failed else "native message" if scenario == "disabled" else None)
         if failed:
             expected["output_error"] = "receiver unavailable"
         expected["output_drained"] = scenario == "enabled"
         assert await asyncio.wait_for(task, 3) == expected
         assert out.getvalue() == (b"first\n" if scenario in ("enabled", "subscribe") else b"")
-        assert not err.getvalue() and attachments == [identity]
+        assert not err.getvalue() and attachments == ["native-123"]
         if subscribe:
             assert attempts == [True]
     finally:
@@ -256,7 +260,6 @@ def test_schedulers_agree_on_payload_resources_and_stdin(
     ("cancel", "pbs", "COMPLETED", 0, "cancelled"),
     ("cancel", "pbs", "ACTIVE", None, "cancelled"),
     ("cancel", "pbs", "ACTIVE", None, "running"),
-    ("follow", "slurm", "COMPLETED", 0, "finished"),
 ])
 def test_psij_operations_share_validated_native_attachment(monkeypatch, operation, executor_name, initial, code, expected):
     executor = NativeExecutor()
@@ -289,8 +292,6 @@ def test_psij_operations_share_validated_native_attachment(monkeypatch, operatio
     monkeypatch.setattr(executor, "attach", attach)
 
     def invoke(identity):
-        if operation == "follow":
-            return asyncio.run(capture_stream(PsijBackend.follow, identity, io.BytesIO(), io.BytesIO(), output=False))
         if operation == "status":
             facts = PsijBackend.status([identity, handle("missing", executor_name, "remote"),
                 handle("scheduler", executor_name, "remote"), identity])

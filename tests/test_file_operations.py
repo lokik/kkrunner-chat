@@ -7,16 +7,30 @@ import pytest
 from kkrunner.files import FileOperations
 
 
-def test_metadata_cache_refresh_invalidation(tmp_path, monkeypatch):
+def test_cache_refresh_invalidation_and_recreation(tmp_path, monkeypatch):
     ops = FileOperations()
     path = tmp_path / "file.dat"
     path.write_bytes(b"old")
+    tree = tmp_path / "results"
+    tree.mkdir()
+    for name in (".hidden", "a.out"):
+        (tree / name).write_text(name)
+    assert ops.exists(tree) and not ops.is_file(tree)
+    assert ops.listdir(tree) == (".hidden", "a.out")
+    before = ops.fingerprint(tree)
     initial = ops.fingerprint(path)
     path.write_bytes(b"longer")
     assert ops.fingerprint(path) == initial and ops.is_file(path)
     refreshed = ops.fingerprint(path, refresh=True)
     assert refreshed.size == 6 and refreshed != initial
     path.write_bytes(b"new")
+    (tree / "b.out").write_text("new")
+    os.utime(tree, ns=(before.mtime_ns, before.mtime_ns + 1_000_000_000))
+    assert ops.fingerprint(tree) == before
+    assert ops.listdir(tree) == (".hidden", "a.out")
+    assert ops.listdir(tree, refresh=True) == (".hidden", "a.out", "b.out")
+    assert ops.fingerprint(tree) != before
+    assert ops.listdir(tree) == (".hidden", "a.out", "b.out")
     ops.invalidate()
     assert ops.fingerprint(path).size == 3
     stat = os.stat
@@ -36,24 +50,6 @@ def test_metadata_cache_refresh_invalidation(tmp_path, monkeypatch):
     assert not ops.exists(path) and not ops.is_file(path)
     path.write_bytes(b"restored")
     assert ops.fingerprint(path).size == 8
-
-
-def test_directory_cache_refresh_missing_and_recreation(tmp_path):
-    ops = FileOperations()
-    tree = tmp_path / "results"
-    tree.mkdir()
-    for name in (".hidden", "a.out"):
-        (tree / name).write_text(name)
-    assert ops.exists(tree) and not ops.is_file(tree)
-    assert ops.listdir(tree) == (".hidden", "a.out")
-    before = ops.fingerprint(tree)
-    (tree / "b.out").write_text("new")
-    os.utime(tree, ns=(before.mtime_ns, before.mtime_ns + 1_000_000_000))
-    assert ops.fingerprint(tree) == before
-    assert ops.listdir(tree) == (".hidden", "a.out")
-    assert ops.listdir(tree, refresh=True) == (".hidden", "a.out", "b.out")
-    assert ops.fingerprint(tree) != before
-    assert ops.listdir(tree) == (".hidden", "a.out", "b.out")
     for child in tree.iterdir():
         child.unlink()
     tree.rmdir()
