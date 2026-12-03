@@ -85,12 +85,15 @@ def test_direct_merged_named_output(tmp_path, monkeypatch, detached, borrowed_ro
     (False, DirectBackend, True, "stop"),
     (False, DirectBackend, False, "stop"),
     (False, SupervisedBackend, False, "stop"),
+    *(pytest.param(False, backend, False, mode, marks=pytest.mark.skipif(
+        not sys.platform.startswith("linux"), reason="Direct status requires verifiable process identity"))
+      for backend in (DirectBackend, SupervisedBackend) for mode in ("stalled", "stalled-tracked")),
 ])
 def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch, remote, backend, detached, subscription, caplog):
     from threading import Event
     import time
     from kkrunner.targets import LocalTarget
-    from kkrunner import RunManager, MemoryRunStore, RunState
+    from kkrunner import RunManager, MemoryRunStore, RunStore, RunState, RunFileState
 
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
     local = tmp_path / "local"
@@ -119,8 +122,10 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
             return tuple(argv)
 
     stop = subscription == "stop"
-    manager = RunManager(MemoryRunStore()) if stop and detached else False
-    target = TracedSsh("loopback", python_command=(sys.executable,)) if remote else LocalTarget() if stop else TracedLocal()
+    stalled = subscription.startswith("stalled")
+    manager = (RunManager(RunStore(tmp_path / "runs")) if subscription == "stalled-tracked" else
+               RunManager(MemoryRunStore()) if stop and detached else False)
+    target = TracedSsh("loopback", python_command=(sys.executable,)) if remote else LocalTarget() if stop or stalled else TracedLocal()
     replay = subscription == "replay"
     live = subscription == "live"
     spec = ExecutionSpec.from_declarations(
@@ -130,25 +135,27 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
          + "Path('started').touch(); "
          + "exec('while not Path(\"release\").exists(): time.sleep(.01)'); print('done'); "
          + "Path('completed').touch(); "
-         + ("print('live-after', file=sys.stderr, flush=True)" if replay or live else "pass")),
+         + ("print('live-after', file=sys.stderr, flush=True)" if replay or live else "raise SystemExit(7)" if stalled else "pass")),
         directory=local,
         output_file=None if live else "stdout.txt",
         mapping=FileMapping(local_root=local, remote_root=target_root) if remote else FileMapping(),
     )
-    ready = Event()
+    ready, resume_listener = Event(), Event()
     received = []
 
     def listener(text, kind):
         received.append((text, kind))
         if kind == "out" and "ready" in "".join(text for text, channel in received if channel == "out"):
             ready.set()
+            if stalled:
+                assert resume_listener.wait(10), "Listener was not released"
 
     client = execution_configuration(backend, target=target)
     from concurrent.futures import ThreadPoolExecutor
 
     run = configured_run(client, 
         spec, tracked=manager, detached=detached,
-        output_listener=listener if stop or subscription in ("before", "replay", "live", "receiver_failure") else None,
+        output_listener=listener if stop or stalled or subscription in ("before", "replay", "live", "receiver_failure") else None,
     )
     cursors = []
     if replay:
@@ -173,8 +180,12 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
     else:
         drive = run.run
 
+    def release():
+        (target_root / "release").touch()
+        resume_listener.set()
+
     with ThreadPoolExecutor(max_workers=1) as pool:
-        with released_call(pool, (target_root / "release").touch, drive) as observation:
+        with released_call(pool, release, drive) as observation:
             wait_until(lambda: (target_root / "started").exists() if live else
                        (target_root / "stdout.txt").exists() and
                        (target_root / "stdout.txt").read_bytes() == b"ready\n")
@@ -182,8 +193,17 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
                 assert observed == []
             if subscription == "during":
                 run.add_output_listener(listener)
-            if stop or subscription in ("before", "during", "accepted", "replay", "live", "receiver_failure"):
+            if stop or stalled or subscription in ("before", "during", "accepted", "replay", "live", "receiver_failure"):
                 assert ready.wait(5)
+            if stalled:
+                assert run.refresh() == RunState.RUNNING
+                (target_root / "release").touch()
+                wait_until(lambda: run.refresh().is_terminal, message="Native exit was not observable")
+                assert run.state.is_terminal and run.record.is_active
+                assert run.file_state in (RunFileState.WAITING, RunFileState.FINALIZING)
+                assert not observation.done()
+                if manager:
+                    assert manager.store.get(run.id).state.is_terminal
             if stop:
                 run.stop_observation()
                 run.stop_observation()
@@ -195,6 +215,9 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
                     assert manager.store.get(run.id) == saved
                     assert not (local / "completed").exists()
         outcome = observation.result(timeout=10)
+    if stalled:
+        assert outcome.return_code == 7 and run.state == run.refresh() == RunState.FAILED
+        return
     if stop:
         assert outcome.return_code == (None if detached else 0)
         assert run.state == (RunState.UNKNOWN if detached else RunState.FINISHED)
