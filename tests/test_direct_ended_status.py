@@ -1,10 +1,12 @@
 """Direct execution can recover liveness without claiming an exit code."""
 
 from kkrunner.runs.records import RunRecord
-from tests._helpers import reserve_submitting, retire_task
+from tests._helpers import reserve_submitting, retire_task, wait_until
 from tests._helpers import named_outputs, ordinary_outputs
 from kkrunner.client.backend_execution import status_executions
 
+import os
+import signal
 import subprocess
 import sys
 
@@ -69,8 +71,11 @@ def test_direct_status_and_follow_preserve_unverifiable_identity_diagnostics(tmp
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux procfs identity")
-@pytest.mark.parametrize("remote, descendant", [(False, False), (True, False), (False, True)])
-def test_direct_status_recovers_liveness_and_collects_without_exit_code(tmp_path, ssh_loopback, remote, descendant):
+@pytest.mark.parametrize("remote, descendant, cancellation", [
+    (False, False, None), (True, False, None), (False, True, None),
+    (False, True, "native"), (True, True, "native"), (False, True, "persisted"),
+])
+def test_direct_process_group_liveness_follow_and_cancellation(tmp_path, ssh_loopback, remote, descendant, cancellation):
     import asyncio
     from kkrunner.targets.contracts import Operation
     from kkrunner.targets import LocalTarget
@@ -99,6 +104,10 @@ def test_direct_status_recovers_liveness_and_collects_without_exit_code(tmp_path
                "Path('follow.log').write_bytes(b'first\\n')\n"
                "while not Path('release').exists(): time.sleep(.01)\n"
                "with Path('follow.log').open('ab') as out: out.write(b'second\\n')")
+    if cancellation:
+        program = ("import os,signal; from pathlib import Path\n"
+                   "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                   "Path('descendant-pid').write_text(str(os.getpid()))\n" + program)
     if descendant:
         program = ("import subprocess,sys,time; from pathlib import Path\n"
                    f"subprocess.Popen([sys.executable, '-c', {program!r}])\n"
@@ -110,10 +119,38 @@ def test_direct_status_recovers_liveness_and_collects_without_exit_code(tmp_path
         record = save_snapshot(record, state=RunState.RUNNING, execution=record.execution.submitted(ref))
         execution = record.execution
         assert manager.refresh((record,))[0].state == RunState.RUNNING
-        if descendant:
+        if cancellation:
+            pid_file = tmp_path / "descendant-pid"
+            descendant_pid = int(wait_until(lambda: pid_file.exists() and pid_file.read_text()))
+        if descendant and (not cancellation or remote):
             (tmp_path / "release-leader").touch()
             process.wait(timeout=5)
             assert manager.refresh((record,))[0].state == RunState.RUNNING
+        if cancellation:
+            if cancellation == "persisted":
+                restarted = RunManager(RunStore(manager.store.directory))
+                state = restarted.cancel(record.id).state.value
+                assert restarted.store.get(record.id).execution.backend_id == ref
+            elif remote:
+                from .transfer_helpers import LoopbackSshTransport
+                state = LoopbackSshTransport(isolated=True).call(
+                    Operation.for_backend(DirectBackend, "cancel"), ref, timeout=.05, rpc_timeout=5)["state"]
+            else:
+                state = DirectBackend.cancel(ref, timeout=.05)["state"]
+            assert state in ("cancelled", "running")
+            wait_until(lambda: DirectBackend.status([ref])[0]["state"] != "running")
+            assert DirectBackend.status([ref])[0]["state"] == DirectBackend.cancel(ref)["state"] == "finished"
+            if cancellation == "persisted":
+                process.wait(timeout=5)
+                assert process.returncode in (-signal.SIGTERM, -signal.SIGKILL)
+            from kkrunner.support.procfs import read_proc_stat
+            try:
+                alive, _, _, _ = read_proc_stat(f"/proc/{descendant_pid}/stat")
+            except FileNotFoundError:
+                pass
+            else:
+                assert not alive
+            return
 
         async def observe():
             seen, ready = bytearray(), asyncio.Event()
@@ -155,7 +192,12 @@ def test_direct_status_recovers_liveness_and_collects_without_exit_code(tmp_path
     finally:
         (tmp_path / "release").touch()
         (tmp_path / "release-leader").touch()
-        if process.poll() is None:
+        if cancellation:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        elif process.poll() is None:
             process.terminate()
         process.wait(timeout=5)
     (_, finished), = status_executions(execution)
@@ -188,3 +230,62 @@ def test_direct_status_recovers_liveness_and_collects_without_exit_code(tmp_path
         assert (local / "out.log").read_text() == "remote output"
     assert reserve_submitting(manager, competing).state == RunState.SUBMITTING
 
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux procfs identity")
+def test_direct_cancel_does_not_signal_reused_pid(monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from kkrunner.backends.implementations.direct import backend, process
+
+    boot = "00000000-0000-0000-0000-000000000000"
+    identity = f"direct:linux:42:100:{boot}"
+    read_boot = Mock(return_value=boot)
+    monkeypatch.setattr(process, "read_boot_id", read_boot)
+    monkeypatch.setattr(backend, "read_boot_id", read_boot)
+    oversized, reserved = (f"direct:linux:{pid}:100:{boot}" for pid in (2**100, 1))
+    other_boot = identity.replace(boot, "10000000-0000-0000-0000-000000000000")
+    assert [reply["state"] for reply in DirectBackend.status([oversized, reserved, other_boot])] == [
+        "unknown", "unknown", "finished",
+    ]
+    read_boot.assert_called_once_with()
+    read_boot.reset_mock()
+    read_boot.side_effect = [OSError("boot unavailable"), boot]
+    monkeypatch.setattr(process, "read_process_stat", lambda pid: (True, pid, pid, 100))
+    second = identity.replace(":42:", ":43:")
+    assert [reply["state"] for reply in DirectBackend.status([reserved, identity, other_boot, identity, second])] == [
+        "unknown", "unknown", "finished", "running", "running",
+    ]
+    assert read_boot.call_count == 2  # Neither failures nor previous batches are cached.
+    read_boot.side_effect = None
+    with pytest.raises(ValueError):
+        DirectBackend.cancel(reserved)
+    signals = Mock()
+    monkeypatch.setattr(os, "killpg", signals)
+    # Reject a reused leader both directly and after finding a group member.
+    for reference, leaders, members, expected in (
+        (identity.replace(":100:", ":99:"), [(True, 42, 42, 100)], (), "finished"),
+        (other_boot, [], (), "finished"),
+        (identity, [None], (42, 43), "finished"),
+        (identity, [None, (True, 42, 42, 200)], (43, 42), "finished"),
+        (identity, [FileNotFoundError("unavailable procfs")], (), "unknown"),
+    ):
+        monkeypatch.setattr(process, "read_process_stat", Mock(side_effect=leaders))
+        # A member found first must not authorize signalling a recycled group.
+        monkeypatch.setattr(process, "read_proc_stat", lambda path: (True, 42, 42, 200))
+        monkeypatch.setattr(os, "scandir", lambda path: nullcontext(
+            [SimpleNamespace(name=str(pid), path=f"/proc/{pid}") for pid in members]))
+        assert DirectBackend.cancel(reference)["state"] == expected
+    assert all(call.args[1] == 0 for call in signals.call_args_list)
+
+    signals.side_effect = ProcessLookupError
+    monkeypatch.setattr(os, "scandir", lambda path: pytest.fail("Absent group must not be scanned"))
+    monkeypatch.setattr(process, "read_process_stat", lambda pid: None)
+    assert DirectBackend.cancel(identity)["state"] == "finished"
+
+    # The shared observer checks boot only once across repeated group reads.
+    process.read_boot_id.reset_mock()
+    monkeypatch.setattr(process, "read_process_stat", Mock(side_effect=[
+        (True, 42, 42, 100), (True, 42, 42, 100), (True, 42, 42, 200)]))
+    assert [state for state, _ in process.observe_process(identity, read_boot)] == ["running", "running", "finished"]
+    process.read_boot_id.assert_called_once_with()
