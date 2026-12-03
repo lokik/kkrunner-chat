@@ -220,22 +220,20 @@ class RunRecord:
             elif latest.file_state in (RunFileState.NEW, RunFileState.WAITING):
                 # The producer supplied its final decision, not a file plan.
                 # Discovery and collection retain the same file reservation.
+                error = status.file_error
                 if native.is_terminal:
                     if status.publication_observed or (recover_unobserved and status.output_pending is None):
-                        changes.update(
-                            file_state=RunFileState.FINALIZING,
-                            file_failure_phase=FailurePhase.OUTPUT if status.file_error is not None else None,
-                            file_message=status.file_error,
-                        )
+                        changes["file_state"] = RunFileState.FINALIZING
                     elif status.output_pending is not False:
-                        changes.update(file_state=RunFileState.WAITING,
-                                       file_failure_phase=None, file_message=None)
-                elif (status.file_error is not None or (
+                        changes["file_state"], error = RunFileState.WAITING, None
+                    else:
+                        return _changed_record(latest, **changes)
+                elif error is None and not (
                     native in (RunState.QUEUED, RunState.RUNNING) and latest.file_failure_phase == FailurePhase.OUTPUT
-                )):
-                    # Only actual producer observations supersede an output diagnostic.
-                    changes.update(file_failure_phase=FailurePhase.OUTPUT if status.file_error is not None else None,
-                                   file_message=status.file_error)
+                ):
+                    return _changed_record(latest, **changes)
+                changes.update(file_failure_phase=FailurePhase.OUTPUT if error is not None else None,
+                               file_message=error)
             return _changed_record(latest, **changes)
 
         return self._update(update)
@@ -293,6 +291,7 @@ class RunRecord:
         if skip:
             files = files.with_outputs(files.outputs.publish_results(pending=("skipped", None)))
             collection_error = collection_error if self.state == RunState.NEW else None
+        phase = message = None
         if producer_error is not None:
             phase, message = FailurePhase.OUTPUT, producer_error
         elif collection_error is not None or (failed := files.outputs.first_failed_file):
@@ -303,14 +302,12 @@ class RunRecord:
                      else FailurePhase.DOWNLOAD if requires_file_transfer(self.execution.target, shared_filesystem=files.shared_filesystem)
                      else FailurePhase.FILES)
             message = str(collection_error) if collection_error is not None else (failed.availability_message or "File collection failed")
-        elif skip or files.outputs.captured_at is not None:
-            return dict(files=files, file_state=RunFileState.DONE if skip else RunFileState.READY,
-                        file_failure_phase=None, file_message=None)
-        else:
+        elif not skip and files.outputs.captured_at is None:
             raise RuntimeError("Successful file collection did not capture its files")
-        if not skip:
+        if phase is not None and not skip:
             files = files.with_outputs(files.outputs.publish_results(pending=("failed", message)))
-        return dict(files=files, file_state=RunFileState.FAILED, file_failure_phase=phase, file_message=message)
+        state = RunFileState.FAILED if phase is not None else RunFileState.DONE if skip else RunFileState.READY
+        return dict(files=files, file_state=state, file_failure_phase=phase, file_message=message)
 
     def settle_collection(self, **evidence):
         return self._update(lambda latest: latest._with_files(**latest._collection_fields(
@@ -340,7 +337,6 @@ class RunRecord:
     def _with_files(self, *, files=None, file_state=None, file_failure_phase=None,
                     file_message=None):
         """Compute the file transition without publishing it."""
-        changes = {}
         if file_state == RunFileState.FINALIZING and self.file_state == RunFileState.FAILED:
             if not self.state.is_terminal or not self.execution.target.available:
                 raise ValueError("File collection requires a confirmed exit and an available target")
@@ -350,28 +346,28 @@ class RunRecord:
                     or self.files.outputs.captured_at is not None):
                 raise ValueError("Only failed downloads of ended jobs can be retried")
             files = self.files.with_outputs(self.files.outputs.publish_results(retry_failed=True))
-        if files is not None and self.files.outputs.captured_at is None:
-            if self.store is not None and (files.mapping, files.input_sync, files.output_sync) != (
-                    self.files.mapping, self.files.input_sync, self.files.output_sync):
-                raise ValueError("Reserved filesystem namespace and synchronization policy cannot change")
-            changes["files"] = files
-        if file_state is not None:
-            if file_state == RunFileState.POSTPROCESSING:
-                if not self.processing_required or not self.state.is_terminal:
-                    raise ValueError("Processing requires an ended calculation and a declared processor")
-                if not (self.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
-                        or (self.file_state == RunFileState.FAILED
-                            and self.file_failure_phase == FailurePhase.POSTPROCESSING)):
-                    raise ValueError("Only ready, failed or interrupted postprocessing can be retried")
-                if self.files.outputs.captured_at is None:
-                    raise ValueError("Postprocessing requires captured files")
-            if (file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
-                    and (not self.processing_required or self.state == RunState.CANCELLED)):
-                # Decide cancellation against the latest native facts.
-                file_state = RunFileState.DONE
-            changes.update(file_state=file_state, file_failure_phase=file_failure_phase,
-                           file_message=file_message)
-        return _changed_record(self, **changes)
+        if files is None or self.files.outputs.captured_at is not None:
+            files = self.files
+        elif self.store is not None and (files.mapping, files.input_sync, files.output_sync) != (
+                self.files.mapping, self.files.input_sync, self.files.output_sync):
+            raise ValueError("Reserved filesystem namespace and synchronization policy cannot change")
+        if file_state is None:
+            return _changed_record(self, files=files)
+        if file_state == RunFileState.POSTPROCESSING:
+            if not self.processing_required or not self.state.is_terminal:
+                raise ValueError("Processing requires an ended calculation and a declared processor")
+            if not (self.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
+                    or (self.file_state == RunFileState.FAILED
+                        and self.file_failure_phase == FailurePhase.POSTPROCESSING)):
+                raise ValueError("Only ready, failed or interrupted postprocessing can be retried")
+            if self.files.outputs.captured_at is None:
+                raise ValueError("Postprocessing requires captured files")
+        if (file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
+                and (not self.processing_required or self.state == RunState.CANCELLED)):
+            # Decide cancellation against the latest native facts.
+            file_state = RunFileState.DONE
+        return _changed_record(self, files=files, file_state=file_state,
+                               file_failure_phase=file_failure_phase, file_message=file_message)
 
     def recover_preprocessing(self):
         """Settle an abandoned preprocessing reservation under file ownership."""
