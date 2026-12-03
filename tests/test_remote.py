@@ -610,7 +610,7 @@ def test_output_globs_exclude_protected_and_uncollected_members(tmp_path, transf
          "Path('result.dat').write_text('result'); "
          "print('out'); print('err', file=sys.stderr)"),
         directory=local, input_files=("file*.pot",), cache_files=("restart-*.dat",),
-        output_files=("*.dat", "file*.pot", FileSpec("scratch.dat", collect=False)),
+        output_files=("*.dat", "file*.po[t]", FileSpec("scratch.dat", collect=False)),
         mapping=FileMapping(local if remote else tmp_path / "unrelated", target), output_sync=policy)
     seen = []
     run = configured_run(_executor() if remote else execution_configuration(), spec, tracked=False,
