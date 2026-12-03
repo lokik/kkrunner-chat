@@ -65,13 +65,14 @@ def loopback_file_transport(monkeypatch):
 
 
 def _history(tmp_path, files, *, state=RunState.FINISHED, file_state=RunFileState.DONE,
-             manager=None, backend=None, return_code=None, **fields):
+             manager=None, backend=None, return_code=None, file_failure_phase=None, file_message=None, **fields):
     mapping = files.mapping
     manager = manager or RunManager(RunStore(tmp_path / "runs"))
     return manager, save_snapshot(RunRecord.new(
         directory=mapping.local_root, remote_directory=mapping.remote_root,
         target=SshTarget("loopback"), files=files, backend=backend, **fields),
-        store=manager.store, state=state, file_state=file_state, return_code=return_code, backend_id="historical")
+        store=manager.store, state=state, file_state=file_state, return_code=return_code, backend_id="historical",
+        file_failure_phase=file_failure_phase, file_message=file_message)
 
 
 def _recorded(local, remote, name, *, source=None, digest=True):
@@ -546,10 +547,10 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
             uncollected=uncollected, caches=(FileEntry(cache.local_path, cache.remote_path),),
             concrete=captured, captured_at="2026-12-01T00:00:00+00:00" if captured else None),
         mapping=FileMapping(local, remote))
-    manager, record = _history(tmp_path, files, return_code=0)
-    if history == "failed_discovery":
-        record = save_snapshot(record, file_state=RunFileState.FAILED,
-            file_failure_phase=FailurePhase.DISCOVERY, file_message="discovery failed")
+    failed_discovery = history == "failed_discovery"
+    manager, record = _history(tmp_path, files, return_code=0,
+        file_state=RunFileState.FAILED if failed_discovery else RunFileState.DONE,
+        **(dict(file_failure_phase=FailurePhase.DISCOVERY, file_message="discovery failed") if failed_discovery else {}))
 
     original_call, real_sync = SshTarget.call, durability.fsync_directory
     batches, denied = [], True
@@ -662,3 +663,74 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
         assert all(entry.availability_state == "available" for entry in retried.files.outputs.entries
                    if entry.local_path in {extra.local_path for extra in extras.values()} | failed_paths)
         assert retried.files.outputs.versions_by_path() == restored.files.outputs.versions_by_path()
+        assert_restored_stream_replay(retried, stdout, stderr, literal, monkeypatch)
+
+
+def assert_restored_stream_replay(record, stdout, stderr, literal, monkeypatch):
+    from kkrunner.runs import observation
+    from kkrunner.support import client_loop
+
+    unexpected = forbidden("Captured replay must not enter the client loop")
+    monkeypatch.setattr(client_loop, "run_on_client_loop_sync", unexpected)
+    monkeypatch.setattr(SshTarget, "call", unexpected)
+    monkeypatch.setattr(SshTarget, "call_stream", unexpected)
+    out, err = Path(stdout.local_path), Path(stderr.local_path)
+    Path(literal.local_path).write_bytes(b"overwritten non-stream result")
+    record = replace(record, processing_required=True, execution=replace(record.execution,
+        backend=BackendConfig("psij")))
+    out_chunk, err_chunk = (out.read_bytes(), "out"), (err.read_bytes(), "err")
+
+    def replay(output, error, expected, *, state=RunFileState.DONE, changed=False, receive=None):
+        from contextlib import nullcontext
+
+        saved = replace(record, file_state=state, files=FileManifest(outputs=named_outputs(
+            (literal,), stdout=output, stderr=error, captured_at="captured", concrete=True)))
+        seen = []
+        def observe(data, kind):
+            seen.append((data, kind))
+            if receive:
+                receive(data, kind)
+        with pytest.raises(ValueError, match="Captured output has changed") if changed else nullcontext():
+            facts = observation.follow_record(saved, observe, from_start=True)
+            assert (facts["state"], facts["file_state"]) == ("finished", state.value)
+        assert seen == expected
+
+    metadata = replace(stderr, version=FileVersion.capture(err, digest=False))
+    for output, error, expected, state in (
+        (None, None, [], RunFileState.DONE),
+        (stdout, stdout, [out_chunk], RunFileState.READY),
+        (stdout, replace(stderr, version=None), [out_chunk], RunFileState.DONE),
+        (None, stderr, [err_chunk], RunFileState.DONE),
+        (stdout, metadata, [out_chunk, err_chunk], RunFileState.DONE),
+    ):
+        replay(output, error, expected, state=state)
+
+    replacement = out.parent / "replacement"
+    replacement.write_bytes(err_chunk[0])
+    replacement.replace(err)
+    replay(stdout, stderr, [out_chunk, err_chunk])
+    err.write_bytes(b"overwritten stderr")
+    replay(stdout, metadata, [], changed=True)
+    err.write_bytes(err_chunk[0])
+
+    original_open = observation.open_regular_file
+
+    def open_replaced(path, **kwargs):
+        if path == str(err):
+            replacement.write_bytes(b"newerr")
+            replacement.replace(err)
+        return original_open(path, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(observation, "open_regular_file", open_replaced)
+        replay(stdout, stderr, [], changed=True)
+    err.write_bytes(err_chunk[0])
+
+    def replace_during_replay(data, kind):
+        if kind == "out":
+            with out.open("ab") as stream:
+                stream.write(b"later output")
+            replacement.write_bytes(b"other execution")
+            replacement.replace(err)
+
+    replay(stdout, stderr, [out_chunk, err_chunk], receive=replace_during_replay)

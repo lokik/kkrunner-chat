@@ -402,9 +402,8 @@ def test_collection_keeps_native_outcome_and_existing_file_diagnostics(
     record = RunRecord.new(directory=tmp_path, target=client.target, backend=client.backend,
         remote_directory="/remote" if remote else None, files=files, processing_required=tracked and not remote)
     if tracked:
-        record = manager.store.save(record)
-        record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
-                               backend_id="native-job")
+        record = save_snapshot(record, store=manager.store, state=RunState.RUNNING,
+                               file_state=RunFileState.WAITING, backend_id="native-job")
         def call(target, operation, identity):
             assert operation.method == "acknowledge" and identity == "native-job"
             return True

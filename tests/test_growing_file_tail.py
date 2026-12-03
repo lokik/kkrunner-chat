@@ -49,18 +49,19 @@ async def test_growing_reader_continues_from_committed_cursor(tmp_path, sources,
         sources["out"] = path.open("a+b", buffering=0)
         sources["out"].seek(5)
         initial = "existing"
-    if initial == "missing_parent":
-        for prepare in (lambda: None, path.parent.mkdir, path.touch):
-            prepare()
-            limits = output_sizes(paths, sources)
-            for offset in (None, 0):
-                cursor = {"out": offset}
-                assert list(read_output_chunks(paths, cursor, sources, max_sizes=limits)) == []
-                assert cursor == {"out": 0}
-            with pytest.raises(ValueError, match="Offset is beyond the spool"):
-                list(read_output_chunks(paths, {"out": 1}, sources, max_sizes=limits))
     offsets = {"out": None if initial in ("live_only", "frozen_eof") else 0}
     with output_notifications(paths) as changed:
+        if initial == "missing_parent":
+            for prepare in (lambda: None, path.parent.mkdir, path.touch):
+                prepare()
+                assert list(read_output_chunks(paths, offsets, sources)) == []
+                limits = output_sizes(paths, sources)
+                for offset in (None, 0):
+                    cursor = {"out": offset}
+                    assert list(read_output_chunks(paths, cursor, sources, max_sizes=limits)) == []
+                    assert cursor == {"out": 0}
+                with pytest.raises(ValueError, match="Offset is beyond the spool"):
+                    list(read_output_chunks(paths, {"out": 1}, sources, max_sizes=limits))
         if initial == "append_during_stat":
             original_stat = os.fstat
 
