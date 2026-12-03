@@ -454,10 +454,10 @@ class Run:
             except BaseException:
                 self._release_observation()
                 raise
-        return self._execute_native(observe=observe_native or (
-            record.file_state.is_finalizing and self._output_observers.enabled
-            and record.execution.target.available
-        ))
+        if observe_native or (record.file_state.is_finalizing and self._output_observers.enabled
+                              and record.execution.target.available):
+            return self._execute_native()
+        return self._finish()
 
     def run(self, *, validate_inputs=None, on_submitted=None):
         """Execute and wait in the calling thread."""
@@ -710,18 +710,14 @@ class Run:
                     _logger.warning("Backend observation cleanup failed: %s", error)
         return facts, interrupted or close_interrupt
 
-    def _execute_native(self, *, request=None, handles=(), on_submitted=None, submit_only=False, observe=True):
+    def _execute_native(self, *, request=None, handles=(), on_submitted=None, submit_only=False):
         """Own acceptance, native observation and finalization on the caller."""
         starting = request is not None
         accepted = not starting
         error = self._exception = None
-        if not observe:
-            return self._finish(handles=handles)
         try:
+            follow_options = self._configure_observation(starting=starting)
             with self._control_lock:
-                if self._native_scope is not None:
-                    raise RuntimeError("Run already has an active caller")
-                follow_options = self._configure_observation(starting=starting)
                 prelaunch = self._cancel_future if starting else None
                 self._native_scope = "open"
             try:
@@ -750,9 +746,10 @@ class Run:
                 except BaseException as exc:
                     _logger.warning("Output decoder cleanup failed: %s", exc)
                 finally:
+                    # Retirement has already closed admission and drained all
+                    # pending cancellation owners; there is nobody to notify.
                     with self._control_lock:
                         self._native_scope = None
-                        self._control_lock.notify_all()
         except BaseException as exc:
             error = exc
         return self._finish(handles=handles, error=error, complete=accepted and not submit_only)
@@ -794,11 +791,10 @@ class Run:
                         self._record_native(ExecutionStatus(RunState.CANCELLED))
             else:
                 with self._control_lock:
-                    self._control_lock.wait_for(
-                        lambda: (record := self._record).execution.backend_id is not None
-                        or record.state.is_terminal or self._native_scope != "open"
+                    before = self._control_lock.wait_for(
+                        lambda: record if ((record := self._record).execution.backend_id is not None
+                            or record.state.is_terminal or self._native_scope != "open") else None
                     )
-                    before = self.record
                 if not before.state.is_terminal:
                     if before.execution.backend_id is None:
                         raise RuntimeError("No execution reference available for cancellation")
