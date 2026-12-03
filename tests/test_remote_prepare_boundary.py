@@ -72,9 +72,9 @@ def test_remote_mapping_does_not_commit_rejected_or_cancelled_submission(tmp_pat
         if not local:
             monkeypatch.setattr(SshTarget, "resolve_path", unexpected if unstarted else resolve)
         monkeypatch.setattr(type(target), "call", unexpected)
-    monkeypatch.setattr(run, "_cancel_native", unexpected)
+    monkeypatch.setattr(run, "_request_cancel", unexpected)
     monkeypatch.setattr(file_session_module, "prepare_submission", unexpected)
-    monkeypatch.setattr(run, "_submit_native", unexpected)
+    monkeypatch.setattr(run, "_send_submission", unexpected)
     if unstarted:
         assert run.record.files.mapping is None
         assert run.cancel() is None
@@ -149,7 +149,7 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
         assert (remote / "extra.dat").read_text() == "auxiliary"
         raise SubmissionNotStarted("stop before native execution")
 
-    monkeypatch.setattr(run, "_submit_native", stop)
+    monkeypatch.setattr(run, "_send_submission", stop)
     with pytest.raises(SubmissionNotStarted, match="stop before native"):
         run.run()
     assert manager.store.get(run.id).state is RunState.FAILED

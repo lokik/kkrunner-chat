@@ -59,7 +59,7 @@ def test_failed_preparation_never_submits_and_releases_confirmed_reservation(tmp
         unused.close()
         assert unused._preprocess is None
     monkeypatch.setattr(file_session_module, "prepare_submission", unexpected if saving else fail)
-    monkeypatch.setattr(run, "_submit_native", unexpected)
+    monkeypatch.setattr(run, "_send_submission", unexpected)
     if saving:
         monkeypatch.setattr(store, "save", interrupted)
     if stage == "cancelled":

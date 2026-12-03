@@ -129,7 +129,7 @@ def test_uncertain_submission_preserves_confirmed_facts_and_application_files(tm
         assert saved.execution.directory.local == str(tmp_path.resolve())
         reserved.append(saved)
         if terminal:
-            run._record_native(ExecutionStatus(RunState.FINISHED, return_code=0), backend_id=identity)
+            run._publish_status(ExecutionStatus(RunState.FINISHED, return_code=0), backend_id=identity)
             raise ConnectionError("reply lost after confirmed exit")
         return {"state": "running", "remote_id": identity} if observing else reply
 
@@ -146,7 +146,7 @@ def test_uncertain_submission_preserves_confirmed_facts_and_application_files(tm
             assert saved.file_state == RunFileState.WAITING
             raise asyncio.CancelledError("observation interrupted")
 
-        monkeypatch.setattr(run, "_submit_native", submit)
+        monkeypatch.setattr(run, "_send_submission", submit)
         monkeypatch.setattr("kkrunner.client.backend_execution.follow_native", observe)
         with pytest.raises(asyncio.CancelledError):
             run.run()
@@ -225,7 +225,7 @@ def test_submission_failure_preserves_acceptance_uncertainty(
         return function(), None, KeyboardInterrupt("binding cleanup interrupted") if cleanup == "binding" else None
 
     submit = Mock(side_effect=reject)
-    monkeypatch.setattr(run, "_submit_native", submit)
+    monkeypatch.setattr(run, "_send_submission", submit)
     monkeypatch.setattr("kkrunner.runs.run.wait_on_client_loop", close_binding)
     if cleanup in ("publication", "published"):
         update_native = RunRecord.update_native

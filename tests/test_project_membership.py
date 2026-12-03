@@ -45,7 +45,7 @@ def test_projects_share_file_reservations_and_delete_only_owned_history(tmp_path
         invalid = Run.create(ExecutionSpec.from_declarations((sys.executable, "-c", "pass"), directory=tmp_path),
                              backend=SupervisedBackend, tracked=manager, project_id=deleted.id)
         ProjectRepository(projects.directory, run_store=manager.store).delete(deleted.id, expected_generation=deleted.generation)
-        monkeypatch.setattr(invalid, "_submit_native", lambda *a, **k: pytest.fail("Deleted project reached native submission"))
+        monkeypatch.setattr(invalid, "_send_submission", lambda *a, **k: pytest.fail("Deleted project reached native submission"))
         with pytest.raises(KeyError):
             invalid.submit()
         assert not manager.store.runs()

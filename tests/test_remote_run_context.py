@@ -122,7 +122,7 @@ def test_mapping_protects_root_and_preserves_internal_aliases(tmp_path, monkeypa
     root.rename(tmp_path / "moved")
     root.symlink_to(outside, target_is_directory=True)
     monkeypatch.setattr(SshTarget, "run", unexpected)
-    monkeypatch.setattr(run, "_submit_native", unexpected)
+    monkeypatch.setattr(run, "_send_submission", unexpected)
     with pytest.raises(ValueError, match="outside mapped root"):
         run.submit()
     assert run.spec is None

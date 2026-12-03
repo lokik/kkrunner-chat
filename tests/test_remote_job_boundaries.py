@@ -59,7 +59,7 @@ def test_observation_failure_preserves_deferred_caller_interrupt(error_type, ter
 
     async def follow(*args, **kwargs):
         if terminal and deferred:
-            job._record_native(native_status)
+            job._publish_status(native_status)
         raise error
 
     def wait_for_native(*args, **kwargs):
@@ -224,7 +224,7 @@ def test_delayed_native_observation_cannot_replace_newer_evidence(tmp_path, monk
 
 
 @pytest.mark.parametrize("observation_failure, confirmed", [
-    (False, False), (False, True), (True, False), (True, True), ("lost", False), ("attached", True),
+    (False, False), (False, True), (True, False), (True, True), ("lost", False), ("attached", True), ("instant", True),
 ])
 def test_run_publishes_exit_received_during_owned_call_retirement(observation_failure, confirmed, monkeypatch, caplog):
     from kkrunner.backends.contracts import ObservationUnavailable
@@ -238,6 +238,10 @@ def test_run_publishes_exit_received_during_owned_call_retirement(observation_fa
             released = asyncio.Event()
 
             async def invoke(emit):
+                if observation_failure == "instant":
+                    await emit("terminal", {"state": "failed", "return_code": 7, "remote_id": "job", "output_error": "delivery failed"})
+                    entered.set()
+                    return
                 await emit("started", {"state": "running", "remote_id": "job"})
                 entered.set()
                 if observation_failure == "lost":
@@ -272,8 +276,8 @@ def test_run_publishes_exit_received_during_owned_call_retirement(observation_fa
         return [(0, ExecutionStatus(RunState.FAILED, 7))]
     query = Mock(side_effect=status)
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", query)
-    publish = Mock(wraps=run._record_native)
-    monkeypatch.setattr(run, "_record_native", publish)
+    publish = Mock(wraps=run._publish_status)
+    monkeypatch.setattr(run, "_publish_status", publish)
     request = prepare_native_submission(run, {"directory": "."})
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(drive_native, run, request=request,
@@ -288,7 +292,7 @@ def test_run_publishes_exit_received_during_owned_call_retirement(observation_fa
             if not observation_failure:
                 run.stop_observation()
         result = future.result(timeout=5)
-    assert retired == ([] if lost or attached else [RunState.RUNNING])
+    assert retired == ([] if lost or attached or observation_failure == "instant" else [RunState.RUNNING])
     assert (result.state, result.return_code) == ((RunState.FAILED, 7) if confirmed or lost else (RunState.UNKNOWN, None))
     assert query.call_count == int(lost)
     assert sum(c.args[0].state.is_terminal for c in publish.call_args_list) == int(confirmed or lost)

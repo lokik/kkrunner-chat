@@ -138,7 +138,7 @@ def native_run(operations=None, files=None, *, client=None, record=None, initial
 
 def inject_native_operations(run, operations):
     """Replace only the native I/O operations provided by a test double."""
-    for name, method in (("submit", "_submit_native"), ("cancel", "_cancel_native")):
+    for name, method in (("submit", "_send_submission"), ("cancel", "_request_cancel")):
         if hasattr(operations, name):
             def invoke(*args, _name=name, **kwargs):
                 return getattr(operations, _name)(*args, **kwargs)
@@ -161,7 +161,7 @@ def inject_native_operations(run, operations):
 
 
 def prepare_native_submission(job, request):
-    """Stage a native-only test; _execute_native() commits the actual submission boundary."""
+    """Stage a native-only test; _execute() commits the actual submission boundary."""
     from kkrunner import RunFileState
 
     job._record = job.record.update_files(file_state=RunFileState.PREPROCESSING)
@@ -209,7 +209,7 @@ def drive_native(job, *, request=None, submit_only=False, on_submitted=None):
             raise error
 
     with patch.object(job, "_finish", finish):
-        job._execute_native(request=request, submit_only=submit_only, on_submitted=on_submitted)
+        job._execute(request=request, submit_only=submit_only, on_submitted=on_submitted)
     return job.record
 
 

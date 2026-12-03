@@ -139,7 +139,7 @@ def test_detached_direct_cancel_during_acceptance_preserves_native_outcome(tmp_p
     )
     entered, release = Event(), Event()
     requests, calls = [], []
-    submit, cancel = run._submit_native, run._cancel_native
+    submit, cancel = run._send_submission, run._request_cancel
 
     def delayed_submit(*args, **kwargs):
         entered.set()
@@ -151,8 +151,8 @@ def test_detached_direct_cancel_during_acceptance_preserves_native_outcome(tmp_p
         return cancel(*args, **kwargs)
 
     if queued:
-        monkeypatch.setattr(run, "_submit_native", delayed_submit)
-    monkeypatch.setattr(run, "_cancel_native", cancel_native)
+        monkeypatch.setattr(run, "_send_submission", delayed_submit)
+    monkeypatch.setattr(run, "_request_cancel", cancel_native)
 
     def accepted(current):
         assert current.backend_id is not None

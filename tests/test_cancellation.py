@@ -167,7 +167,7 @@ def test_concurrent_cancellation_shares_result_and_allows_retry(observe, first_o
         manager = RunManager(RunStore(tmp_path / "runs"))
         job = Run.create(ExecutionSpec.from_declarations(("instant",), directory=tmp_path),
                          backend="kkrunner", tracked=manager)
-        monkeypatch.setattr(job, "_submit_native",
+        monkeypatch.setattr(job, "_send_submission",
             lambda *a, **k: ("job-1", ExecutionStatus(RunState.RUNNING), None))
         job.submit()
 
@@ -223,7 +223,7 @@ def test_concurrent_cancellation_shares_result_and_allows_retry(observe, first_o
         return job.cancel()
 
     if publication:
-        original = job._publish_observation
+        original = job._apply_observation
 
         def publish(reply, before):
             assert get_ident() == requester
@@ -232,11 +232,11 @@ def test_concurrent_cancellation_shares_result_and_allows_retry(observe, first_o
                 raise interruption if first_outcome == "publish_interrupt" else failure
             return original(reply, before)
 
-        monkeypatch.setattr(job, "_publish_observation", publish)
+        monkeypatch.setattr(job, "_apply_observation", publish)
     execution.cancel = cancel
     execution._observe = observe_job
     if finish_error:
-        monkeypatch.setattr(job, "_cancel_native", cancel)
+        monkeypatch.setattr(job, "_request_cancel", cancel)
     if interrupted:
         monkeypatch.setattr(client_loop, "wait_on_client_loop", wait_for_native)
     with ThreadPoolExecutor(max_workers=3) as pool:
@@ -383,7 +383,7 @@ def test_interrupted_submission_publication_drains_queued_cancellation(stage, er
     entered, release = Event(), Event()
     from kkrunner.runs.records import RunRecord
 
-    commit_record, publish = job._commit_record, job._record_native
+    commit_record, publish = job._commit_record, job._publish_status
     failure = error_type("submission checkpoint failed")
     closed, accepted = [], []
 
@@ -410,7 +410,7 @@ def test_interrupted_submission_publication_drains_queued_cancellation(stage, er
         closed.append(True)
 
     if stage == "accepted":
-        monkeypatch.setattr(job, "_record_native", commit)
+        monkeypatch.setattr(job, "_publish_status", commit)
     else:
         monkeypatch.setattr(job, "_commit_record", fail)
         monkeypatch.setattr(job._output_observers, "finish_bytes",
