@@ -85,19 +85,42 @@ def test_auto_mpi_launcher_selection_respects_cpu_affinity(monkeypatch, tmp_path
     )
 
 
-@pytest.mark.parametrize("mode, named, warn", [
-    ("disabled", False, False), ("explicit", False, False), ("explicit", True, False),
-    ("serial_required", False, False), ("serial_auto", False, False), ("serial_explicit", False, False),
-    ("required_missing", True, True), ("auto_missing", True, True), ("auto_missing", True, False),
+@pytest.mark.parametrize("mode, named, warn, remote", [
+    ("disabled", False, False, False), ("explicit", False, False, False), ("explicit", True, False, False),
+    ("serial_required", False, False, False), ("serial_auto", False, False, False), ("serial_explicit", False, False, False),
+    ("required_missing", True, True, False), ("auto_missing", True, True, False), ("auto_missing", True, False, False),
+    ("explicit", True, False, True),
+    *((mode, True, False, remote) for mode in ("invalid_serial", "invalid_payload") for remote in (False, True)),
 ])
 def test_direct_mpi_selects_payload_and_stdin_without_touching_protected_input(
-    tmp_path, monkeypatch, mode, named, warn,
+    tmp_path, monkeypatch, mode, named, warn, remote,
 ):
     import io
     import warnings
     from kkrunner.backends import DirectBackend
     from kkrunner.backends.contracts import SubmissionNotStarted
-    from kkrunner.execution import MpiNotFoundWarning
+    from kkrunner.execution import MpiNotFoundWarning, FailurePhase
+    from kkrunner import RunManager, MemoryRunStore
+    from kkrunner.files import FileMapping
+    from .transfer_helpers import LoopbackSshTransport
+
+    class Target(LoopbackSshTransport):
+        def call(self, operation, *args, **kwargs):
+            assert operation.function is not mpi_runtime.prepare_mpi
+            return super().call(operation, *args, **kwargs)
+
+        async def call_async(self, operation, *args, **kwargs):
+            assert operation.function is not mpi_runtime.prepare_mpi
+            return await super().call_async(operation, *args, **kwargs)
+
+    local = tmp_path / "local" if remote else tmp_path
+    target_dir = tmp_path / "remote" if remote else local
+    local.mkdir(exist_ok=True)
+    target_dir.mkdir(exist_ok=True)
+    invalid = mode.startswith("invalid_")
+    previous = target_dir / "previous.dat"
+    if invalid:
+        previous.write_text("previous result")
 
     monkeypatch.setattr(os, "sched_getaffinity", lambda _: {0, 1}, raising=False)
     monkeypatch.delenv("SLURM_NODELIST", raising=False)
@@ -105,32 +128,47 @@ def test_direct_mpi_selects_payload_and_stdin_without_touching_protected_input(
     command = (sys.executable, "-c", "import sys; print(sys.stdin.read())")
     launcher = (sys.executable, "-c", "import os,sys; os.execv(sys.argv[1], sys.argv[1:])")
     mpi = {"disabled": False, "explicit": launcher, "serial_required": True, "serial_auto": "auto",
-           "serial_explicit": ("missing-launcher",), "required_missing": True, "auto_missing": "auto"}[mode]
-    parallel = None if mode.startswith("serial_") else command if mode == "explicit" else ("missing-parallel",)
-    source = tmp_path / "input.dat"
+           "serial_explicit": ("missing-launcher",), "required_missing": True, "auto_missing": "auto",
+           "invalid_serial": False, "invalid_payload": launcher}[mode]
+    missing = str(target_dir / ("missing-program" if mode == "invalid_serial" else "missing-parallel"))
+    if mode == "invalid_serial":
+        command = (missing,)
+    parallel = (None if mode.startswith("serial_") or mode == "invalid_serial" else
+                (sys.executable, "-c", "import sys; print('parallel:' + sys.stdin.read())") if mode == "explicit"
+                else (missing,))
+    source = local / "input.dat"
     if named:
         source.write_bytes(b"payload")
     spec = ExecutionSpec.from_declarations(
         command, mpi_argv=parallel, mpi=MpiSpec.from_value(mpi, warning=warn),
         mpi_uses_stdin=False, stdin=source if named else io.BytesIO(b"payload"),
-        output_files=("*.dat",) if named else (), output_file="out", error_file="err", directory=tmp_path)
-    run = configured_run(execution_configuration(DirectBackend), spec, detached=False)
+        output_files=("*.dat",) if named else (), output_file="out", error_file="err", directory=local,
+        mapping=FileMapping(local, target_dir) if remote else FileMapping())
+    manager = RunManager(MemoryRunStore()) if invalid and not remote else False
+    client = execution_configuration(DirectBackend, target=Target(isolated=True) if remote else None)
+    run = configured_run(client, spec, tracked=manager, detached=False)
     with warnings.catch_warnings(record=True) as captured:
         warnings.simplefilter("always", MpiNotFoundWarning)
-        if mode == "required_missing":
-            with pytest.raises(SubmissionNotStarted, match="no MPI launcher"):
+        if mode == "required_missing" or invalid:
+            with pytest.raises(SubmissionNotStarted, match=missing if invalid else "no MPI launcher") as error:
                 run.run()
-            assert run.backend_id is None
-            assert not (tmp_path / "out").exists()
+            assert run.backend_id is None and run.exception is error.value
+            assert not (local / "out").exists()
+            if invalid:
+                assert run.record.failure_phase == FailurePhase.LAUNCH
+                assert missing in run.record.message
+                assert previous.read_text() == "previous result"
+                if manager:
+                    assert manager.store.get(run.id) == run.record
         else:
             assert run.run().return_code == 0
-            assert (tmp_path / "out").read_text() == ("\n" if mode == "explicit" else "payload\n")
+            assert (local / "out").read_text() == ("parallel:\n" if mode == "explicit" else "payload\n")
     mpi_warnings = [item for item in captured if issubclass(item.category, MpiNotFoundWarning)]
     assert len(mpi_warnings) == int(mode == "auto_missing" and warn)
     if mpi_warnings:
         assert "without MPI" in str(mpi_warnings[0].message)
     assert spec.argv == command and spec.mpi_argv == parallel
-    assert run.record.files.outputs.stdout.local_path == str(tmp_path / "out")
-    assert run.record.files.outputs.stderr.local_path == str(tmp_path / "err")
+    assert run.record.files.outputs.stdout.local_path == str(local / "out")
+    assert run.record.files.outputs.stderr.local_path == str(local / "err")
     if named:
         assert source.read_bytes() == b"payload"
