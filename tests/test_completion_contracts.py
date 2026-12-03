@@ -357,7 +357,7 @@ def test_collection_consumes_native_facts_at_publication(tmp_path, monkeypatch, 
         assert run.result.state == RunState.CANCELLED
         completed = run.record
 
-    assert writes == ([RunFileState.DONE] if retry else [RunFileState.FINALIZING, RunFileState.DONE])
+    assert writes == ([RunFileState.DONE] if historical else [RunFileState.READY, RunFileState.DONE])
     assert completed == manager.store.get(record.id)
     assert completed.state == RunState.CANCELLED
     assert completed.return_code == 1
