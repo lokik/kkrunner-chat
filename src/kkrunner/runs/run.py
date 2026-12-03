@@ -241,9 +241,9 @@ class Run:
             if complete:
                 record = self._record
                 if record.collection_pending():
-                    finished, file_error = finish_files(record, commit=self._commit_record, close_error=file_error)
-                    acknowledge = record.file_state.is_finalizing
-                    record = finished
+                    collecting = record.file_state.is_finalizing
+                    record, file_error = finish_files(record, commit=self._commit_record, close_error=file_error)
+                    acknowledge = collecting
                 if file_error is None and record.file_state == RunFileState.READY and self._process_result is not None:
                     record, result = complete_processing(
                         self._commit_record(RunRecord.update_files, file_state=RunFileState.POSTPROCESSING),
@@ -253,9 +253,7 @@ class Run:
                     record.is_active and not record.state.is_terminal and error is None
                 ):
                     result = captured_outcome(record)
-                elif error is None and file_error is None and (
-                    record.state.is_terminal or record.file_state == RunFileState.POSTPROCESSED
-                ):
+                elif error is None and file_error is None:
                     pending = {
                         RunFileState.POSTPROCESSED: "Another observer processed this Run",
                         RunFileState.WAITING: "Backend output is still being published",
@@ -332,8 +330,8 @@ class Run:
             if self.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled before preprocessing")
             if self._preprocess is not None:
-                preprocess, self._preprocess = self._preprocess, None
-                preprocess()
+                self._preprocess()
+                self._preprocess = None
             if self.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled during preprocessing")
             # The active submission owns output handles from the first file use.
