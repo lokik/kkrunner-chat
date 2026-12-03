@@ -500,7 +500,7 @@ class Run:
         return interrupted
 
     def _send_submission(self, record, request, *, follow_options, submit_only=False):
-        """Submit on the caller; return accepted identity, status and any deferred interruption."""
+        """Send the request; return identity, status and deferred interruption."""
         execution = record.execution
         backend = execution.backend.implementation
         streaming = hasattr(backend, "stream") and (not submit_only or not hasattr(backend, "submit"))
@@ -536,28 +536,21 @@ class Run:
         return (*confirm_submission(*facts), interrupted)
 
     def _request_cancel(self, record):
-        """Return native status, native error and any deferred caller interruption.
-
-        Only the process-owning live call requires the client loop. An
-        independent request uses the ordinary synchronous transport.
-        """
+        """Cancel through the live call or the independent synchronous transport."""
         call = self._call
         if call is None or not record.execution.backend.implementation.stream_accepts_cancel:
             return backend_execution.cancel_native(record.execution), None, None
-        if not record.detached:
-            return wait_on_client_loop(call.cancel, cancel_on_interrupt=False)
-
-        async def cancel_detached():
-            # The process-owning invocation must confirm its outcome before
-            # the detached caller can close it, even if the control write fails.
+        async def cancel_call():
             try:
                 await call.cancel()
             except OSError:
-                pass
-            status, _ = await call.wait()
-            return status
+                if not record.detached:
+                    raise
+            if record.detached:
+                # A detached producer must confirm cancellation before retirement.
+                return (await call.wait())[0]
 
-        return wait_on_client_loop(cancel_detached, cancel_on_interrupt=False)
+        return wait_on_client_loop(cancel_call, cancel_on_interrupt=False)
 
     def _launch(self, request, prelaunch, *, follow_options, submit_only):
         """Own submission from its durable checkpoint through confirmed acceptance."""
@@ -606,7 +599,7 @@ class Run:
         return status, interrupted
 
     def _finish_observation(self, *, follow_options, monitor, accepted):
-        """Retire the native invocation before publishing its selected receipt."""
+        """Retire the invocation and publish its confirmed result."""
         before = self.record
         call = self._call
         stoppable = self.detached or call is None
@@ -649,13 +642,13 @@ class Run:
                 queried, lost = current, True
         stopped = failure is None or isinstance(failure, asyncio.CancelledError) and stoppable and self._observation_stopped
         status, delivery = (before, {}) if known else reply or (None, None)
-        if not known and status is not None and status.state.is_terminal:
-            if status is not accepted or status.output_pending is None:
+        if status is not None and status.state.is_terminal:
+            if not known and (status is not accepted or status.output_pending is None):
                 interrupted = self._record_received(
                     self._publish_status, status, before=queried, interrupted=interrupted,
                     recover_unobserved=self._release_files is not None,
                 )
-        elif not known and (status is not None or monitor and not self.state.is_terminal):
+        elif status is not None or monitor and not self.state.is_terminal:
             message = str(failure) if failure is not None else None
             if status is None:
                 message, queried = ("Observation detached" if stopped else message), before
@@ -713,7 +706,7 @@ class Run:
         return facts, interrupted or close_interrupt
 
     def _execute(self, *, request=None, handles=(), on_submitted=None, submit_only=False):
-        """Own acceptance, native observation and finalization on the caller."""
+        """Coordinate launch, observation and finalization on the caller."""
         starting = request is not None
         accepted = None
         error = self._exception = None
