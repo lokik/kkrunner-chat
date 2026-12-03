@@ -40,12 +40,12 @@ def _drain_cancellation(future):
     return interrupted
 
 
-def _notify(callback, *args):
+def _notify(callback, message, *args):
     if callback is not None:
         try:
             callback(*args)
         except Exception:
-            _logger.exception("Run callback failed")
+            _logger.exception(message)
 
 
 class Run:
@@ -312,8 +312,6 @@ class Run:
         Rejected entry does not consume a handle. Once admitted, the caller
         owns all staging handles, the observation, and file settlement.
         """
-        from kkrunner.client.file_session import prepare_submission
-
         if start:
             if self._spec is None or self.record.store is not None:
                 raise SubmissionNotStarted("An observation-only Run cannot submit")
@@ -339,6 +337,8 @@ class Run:
         complete = not start
         try:
             if start:
+                from kkrunner.client.file_session import prepare_submission
+
                 if self.manager is not None:
                     self._adopt_submission_namespace()
                 else:
@@ -451,13 +451,15 @@ class Run:
             self._native_scope = "closing"
             cancellation = self._cancel_future
             self._control_lock.notify_all()
-        interrupted = _drain_cancellation(cancellation)
-        if self._call is None:
-            return None, interrupted
-        facts, error, close_interrupt = wait_on_client_loop(self._call.close, cancel_on_interrupt=False)
-        self._call = None
-        if error is not None:
-            _logger.warning("Backend observation cleanup failed: %s", error)
+        try:
+            interrupted = _drain_cancellation(cancellation)
+        finally:
+            facts = close_interrupt = None
+            if self._call is not None:
+                facts, error, close_interrupt = wait_on_client_loop(self._call.close, cancel_on_interrupt=False)
+                self._call = None
+                if error is not None:
+                    _logger.warning("Backend observation cleanup failed: %s", error)
         return facts, interrupted or close_interrupt
 
     def _reconcile_observation(self, before, reply, failure, retired, *, monitor, accepted,
@@ -506,10 +508,7 @@ class Run:
             raise interrupted from failure
         if monitor and not stopped and not isinstance(failure, Exception):
             raise failure
-        if close_interrupt is not None:
-            raise close_interrupt
-        if interrupted is not None:
-            raise interrupted
+        return interrupted or close_interrupt
 
     def _execute(self, *, request=None, on_submitted=None, submit_only=False):
         """Native scope only. The lifecycle owner settles files afterwards."""
@@ -525,7 +524,7 @@ class Run:
             try:
                 if starting:
                     accepted, interrupted = self._launch(request, follow_options=options, submit_only=submit_only)
-                    _notify(on_submitted, self)
+                    _notify(on_submitted, "Submission observer failed", self)
                     if interrupted is not None:
                         raise interrupted
                 monitor = not submit_only
@@ -547,7 +546,7 @@ class Run:
                         failure = exc
                     finally:
                         retired, close_interrupt = self._retire_observation()
-                    self._reconcile_observation(
+                    interrupted = self._reconcile_observation(
                         before, reply, failure, retired, monitor=monitor, accepted=accepted,
                         follow_options=options, interrupted=interrupted, close_interrupt=close_interrupt,
                         stoppable=stoppable, live=call is not None)
@@ -631,7 +630,7 @@ class Run:
         self._exception = ProcessingPending(pending) if error is None and pending is not None else error
         if complete:
             self.result, self._settled = result, True
-            _notify(self.callback, record, result)
+            _notify(self.callback, "Completion observer failed", record, result)
         if self._exception is not None:
             raise self._exception
         return result
