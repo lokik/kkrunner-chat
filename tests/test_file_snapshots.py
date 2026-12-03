@@ -195,7 +195,7 @@ def test_snapshot_literal_names_patterns_and_roles(tmp_path):
                 "stdout1.log": b"unrelated", "nested/deep/one.dat": b"nested member"}
     for name, data in contents.items():
         (source_root / name).write_bytes(data)
-    run = replace(run, files=replace(run.files, input_declarations=(*run.files.inputs, inputs), outputs=named_outputs(
+    run = replace(run, files=replace(run.files, input_declarations=(entry("input.inp"), inputs), outputs=named_outputs(
         (*run.files.outputs.entries, entry("nested/**/*.dat", kind="pattern"), member),
         caches=(*run.files.outputs.caches, tree), stdout=stream,
         uncollected=(entry("ignored*.dat", kind="pattern"),))))
@@ -205,7 +205,7 @@ def test_snapshot_literal_names_patterns_and_roles(tmp_path):
     assert snapshot_file(run, "result[1].dat") == contents["renamed.dat"]
     for name in ("stdout[1].log", "nested/deep/one.dat", "cache.bin"):
         assert snapshot_file(run, name) == contents[name]
-    for forbidden in (actual, source, Path(stream.local_path), Path(tree.local_path), local / "input.dat",
+    for forbidden in (actual, source, Path(stream.local_path), Path(tree.local_path), local / "input.inp",
                       local / "tree[1]/.hidden/data", local / "TAUDIR/file.dat", local / "TAUDIR/.hidden/file.dat"):
         with pytest.raises(ValueError, match="overlaps"):
             snapshot_file(run, member, destination=forbidden)
