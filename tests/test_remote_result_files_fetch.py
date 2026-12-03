@@ -458,7 +458,9 @@ def test_failed_discovery_never_starts_or_retries_transfer(tmp_path, monkeypatch
                 assert all(item.availability_state == "failed" and item.availability_message for item in outputs.failed_declarations)
                 assert not any(item.kind in ("pattern", "tree") for item in found.namespace_entries())
                 assert outputs.publish_results(retry_failed=True) is outputs
-                assert discover_result_files(found)[0] is found
+                with monkeypatch.context() as patch:
+                    patch.setattr(availability, "discover_members", lambda *_a, **_kw: pytest.fail("rediscovery"))
+                    assert discover_result_files(found)[0] is found
             else:
                 assert outputs.first_failed_file is None
         (root / "tree").mkdir()
