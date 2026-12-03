@@ -549,7 +549,8 @@ class RunStore:
                 and not self._layout_marker.is_file()):
             raise CorruptRunRecord(
                 self.directory, "Unsupported unmarked run store; finish or recover existing "
-                "runs with their original KKRunner version and archive the old store", store=self,
+                "runs with their original KKRunner version and archive the old store offline "
+                "with kkrunner --store PATH store archive backup.zip --delete", store=self,
             )
 
     def _path(self, record):

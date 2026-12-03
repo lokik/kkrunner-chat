@@ -14,6 +14,9 @@ Client commands
    kkrunner --store /path/to/runs follow RUN_ID --from-start
    kkrunner --store /path/to/runs cancel RUN_ID
 
+If omitted, ``--store`` selects the default user run store. Specify the
+project run store explicitly when maintaining project history.
+
 To work with a backend handle directly (without the metadata, download state,
 and postprocessing ownership of a saved run), use ``--remote-id`` with
 ``job.backend_id``.
@@ -38,6 +41,25 @@ endpoint and stream paths instead.
 Following a saved run leaves its file collection and history to the run owner.
 Replaying finished output uses only captured local stream versions that remain
 current; replaced output is not presented as the historical calculation.
+
+Store maintenance
+-----------------
+
+.. code-block:: console
+
+   kkrunner store check
+   kkrunner store forget RUN_ID --force
+   kkrunner --store /path/to/runs store archive backup.zip --delete
+
+Check reports active records and layout or record errors. Forget removes
+history without cancelling the execution; use the corrupt active record's
+filename with ``--force`` if its ID cannot be decoded.
+
+Close all clients using the store before archiving. Archive writes a new ZIP
+outside the store without interpreting its contents. Without ``--delete``
+the original remains untouched. Deletion requires confirmation after successful
+archiving; ``--yes`` skips the prompt. Running jobs are not cancelled.
+If interrupted during archive writing, remove the incomplete ZIP and retry.
 
 Help and parser construction remain lightweight. Applications may provide
 their own CLI over KKRunner's backend and persistence APIs.

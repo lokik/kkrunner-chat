@@ -145,6 +145,29 @@ kkrunner --store /path/to/runs follow RUN_ID --from-start
 
 Use `status` or `cancel` instead of `follow` to check or stop a job.
 The same commands work for local, SSH and scheduler jobs.
+
+Without `--store`, the CLI uses the default user run store. To inspect or
+recover a local store:
+
+```sh
+kkrunner store check
+kkrunner store forget RUN_ID --force
+kkrunner --store /path/to/runs store archive backup.zip --delete
+```
+
+`check` reports unreadable active records and incompatible layouts without
+changing the store. A corrupt active record can be forgotten by its filename
+with `--force`. Forgetting a run does not cancel its native execution.
+
+Close all clients using a store before archiving it. The ZIP is written to a
+new file outside the store, even if its layout is unsupported. Without
+`--delete` the original is retained. Deletion is confirmed interactively after
+the archive is complete; use `--delete --yes` for unattended operation.
+Deleting the store does not cancel executions or delete calculation files,
+but removes their recorded identities and file reservations from live history.
+An interrupted archive may leave an incomplete ZIP, but the original store is
+retained until archiving succeeds.
+
 See [CLI options](docs/command-line.rst).
 
 ## Choose how jobs are executed

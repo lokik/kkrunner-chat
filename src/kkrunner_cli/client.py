@@ -9,7 +9,7 @@ import sys
 
 
 def parser(root):
-    root.add_argument("--store", help="local RunStore directory for run IDs")
+    root.add_argument("--store", help="local RunStore directory (default: user run store)")
     root.add_argument("--host", help="SSH execution host (required for remote-id over SSH)")
     root.add_argument("--ssh-option", action="append", default=[], help="SSH option, repeatable")
     actions = root.add_subparsers(dest="action", required=True)
@@ -23,11 +23,11 @@ def parser(root):
                                 help="replay old output (default: only new output)")
             action.add_argument("--stdout-path", help="explicit backend stdout file (remote-id only)")
             action.add_argument("--stderr-path", help="explicit backend stderr file (remote-id only)")
+    from . import store
+    store.parser(actions.add_parser("store", help="inspect and maintain local run history"))
 
 
 def _record(args):
-    if args.store is None:
-        raise ValueError("run_id requires --store pointing to the client RunStore")
     from kkrunner.runs.records import RunStore
     return RunStore(args.store).get(args.run_id)
 
@@ -78,6 +78,9 @@ def _persisted(args):
     return record_facts(RunManager(record.store).cancel(record))
 
 def run(args):
+    if args.action == "store":
+        from . import store
+        return store.run(args)
     if args.remote_id:
         if args.store:
             raise ValueError("--store cannot be combined with --remote-id")
@@ -92,16 +95,19 @@ def run(args):
 
 
 def main(argv=None):
-    root = argparse.ArgumentParser(prog="kkrunner", description="Inspect, follow, and cancel execution runs.")
+    root = argparse.ArgumentParser(prog="kkrunner", description="Inspect, follow, and cancel execution runs; maintain local run history.")
     parser(root)
     args = root.parse_args(argv)
     from kkrunner.backends.contracts import ObservationUnavailable
+    from kkrunner.runs.records import ActiveRunDeletionError, CorruptRunRecord
     try:
         return run(args)
     except ObservationUnavailable as exc:
         detail = f"; output delivery failed: {exc.output_error}" if exc.output_error else ""
         root.exit(1, f"{root.prog}: {exc}{detail}\n")
-    except (ValueError, FileNotFoundError) as exc:
+    except (ActiveRunDeletionError, CorruptRunRecord, OSError) as exc:
+        root.exit(1, f"{root.prog}: {exc}\n")
+    except ValueError as exc:
         root.error(str(exc))
 
 
