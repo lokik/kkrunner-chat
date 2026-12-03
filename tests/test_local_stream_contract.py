@@ -13,30 +13,6 @@ import pytest
 from kkrunner.backends import DirectBackend
 
 
-@async_test
-async def test_attached_direct_short_producer_write_reports_file_error(tmp_path):
-    import io
-
-    class ShortSink(io.BytesIO):
-        def write(self, data):
-            return super().write(data[:1])
-
-    producer = ShortSink()
-    observed = io.BytesIO()
-    facts = await asyncio.wait_for(capture_stream(DirectBackend.stream,
-        {"directory": str(tmp_path), "argv": [sys.executable, "-c", "print('output')"],
-         "detached": False},
-        stdout=observed, stderr=io.BytesIO(), control=asyncio.StreamReader(),
-        files={"out": producer},
-    ), 5)
-    assert facts["state"] in ("finished", "failed")
-    assert facts["return_code"] is not None
-    assert facts["file_error"] == "Failed to write process output: Incomplete process output write"
-    assert "output_error" not in facts
-    assert producer.getvalue() == b"o"
-    assert observed.getvalue() == b""
-
-
 @pytest.mark.parametrize("exit_code, interruption", [(0, "cancel"), (7, "delivery_failure"), (7, "retire")])
 @async_test
 async def test_direct_late_cancel_during_output_drain_preserves_native_exit(tmp_path, monkeypatch, exit_code, interruption):
@@ -108,7 +84,7 @@ async def test_direct_late_cancel_during_output_drain_preserves_native_exit(tmp_
     assert (os.getcwd(), sys.stdout, sys.stderr, os.get_blocking(1), os.get_blocking(2)) == before
 
 
-@pytest.mark.parametrize("stop", ["cancel", "eof", "acceptance_failure", "descendant"])
+@pytest.mark.parametrize("stop", ["cancel", "eof", "acceptance_failure", "descendant", "short_write"])
 @async_test
 async def test_attached_direct_retires_owned_process_on_stop(tmp_path, monkeypatch, stop):
     from io import BytesIO
@@ -137,15 +113,23 @@ async def test_attached_direct_retires_owned_process_on_stop(tmp_path, monkeypat
         if stop == "acceptance_failure":
             raise OSError("acceptance failed")
 
+    class ShortSink(BytesIO):
+        def write(self, data):
+            return super().write(data[:1])
+
+    producer = ShortSink() if stop == "short_write" else None
+    sink = Sink()
     program = ("import subprocess, sys; subprocess.Popen([sys.executable, '-c', "
                "'import time; time.sleep(30)'])" if stop == "descendant"
+               else "print('output')" if producer is not None
                else "import time; print('ready'); time.sleep(30)")
     task = asyncio.create_task(capture_stream(DirectBackend.stream,
         {"directory": str(tmp_path), "argv": [sys.executable, "-u", "-c", program], "detached": False},
-        stdout=Sink(), stderr=BytesIO(), control=control, started=accepted,
+        stdout=sink, stderr=BytesIO(), control=control, started=accepted,
+        files={"out": producer} if producer is not None else None,
     ))
     try:
-        if stop != "acceptance_failure":
+        if stop not in ("acceptance_failure", "short_write"):
             await asyncio.wait_for(ready.wait(), 5)
             if stop == "descendant":
                 await asyncio.wait_for(asyncio.shield(children[0][1]), 5)
@@ -155,12 +139,18 @@ async def test_attached_direct_retires_owned_process_on_stop(tmp_path, monkeypat
             else:
                 control.feed_eof()
         facts = await asyncio.wait_for(task, 5)
-        assert facts["state"] == {"cancel": "cancelled", "descendant": "finished"}.get(stop, "failed")
         child, exited = children[0]
         assert exited.done() and child.returncode is not None
+        if producer is not None:
+            assert facts["state"] in ("finished", "failed") and facts["return_code"] is not None
+            assert facts["file_error"] == "Failed to write process output: Incomplete process output write"
+            assert "output_error" not in facts
+            assert producer.getvalue() == b"o" and sink.getvalue() == b""
+        else:
+            assert facts["state"] == {"cancel": "cancelled", "descendant": "finished"}.get(stop, "failed")
         if stop == "acceptance_failure":
             assert facts["error"] == "acceptance failed" and facts["remote_id"]
-        else:
+        elif producer is None:
             assert facts["return_code"] == (0 if stop == "descendant" else -signal.SIGTERM)
         if stop == "descendant":
             assert not facts.get("output_pending")
