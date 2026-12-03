@@ -2,11 +2,7 @@ from kkrunner import ExecutionSpec, Run, RunState, RunStore
 from kkrunner.backends import SupervisedBackend
 from kkrunner.runs.manager import RunManager
 
-import pytest
-
-
-@pytest.mark.parametrize("overlap", [True, False], ids=["same-output", "disjoint-outputs"])
-def test_concurrent_client_processes_reserve_outputs_atomically(tmp_path, monkeypatch, overlap):
+def test_concurrent_client_processes_reserve_outputs_atomically(tmp_path, monkeypatch):
     import subprocess
     import sys
     import time
@@ -23,7 +19,6 @@ from kkrunner.runs import DuplicateSubmissionError
 from kkrunner.runs.manager import RunManager
 
 root, name, output = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
-overlap = sys.argv[4] == "True"
 manager = RunManager(RunStore(root / "runs"))
 run = Run.create(
     ExecutionSpec.from_declarations(
@@ -35,7 +30,7 @@ run = Run.create(
          "    time.sleep(.05)\\n"
          "print(sys.argv[2])", str(root / "release"), name),directory=root / "work", output_file=root / "work" / output),
     backend=SupervisedBackend, tracked=manager, detached=True,
-    metadata={"test": {"task": "SCF" if overlap and name == "two" else "DOS", "dataset": "case"}},
+    metadata={"test": {"task": "SCF" if name == "two" else "DOS", "dataset": "case"}},
 )
 (root / ("ready-" + name)).touch()
 deadline = time.monotonic() + 20
@@ -53,8 +48,8 @@ else:
     decision.write_text("accepted " + run.id)
     assert run.wait().return_code == 0
 """
-    outputs = ("one.out", "one.out" if overlap else "two.out")
-    names = ("one", "two")
+    outputs = ("one.out", "one.out", "three.out")
+    names = ("one", "two", "three")
     children = []
 
     def await_markers(prefix):
@@ -67,7 +62,7 @@ else:
     try:
         for name, output in zip(names, outputs):
             children.append(subprocess.Popen(
-                [sys.executable, "-c", script, str(tmp_path), name, output, str(overlap)],
+                [sys.executable, "-c", script, str(tmp_path), name, output],
             ))
         await_markers("ready-")
         (tmp_path / "start").touch()
@@ -82,21 +77,20 @@ else:
                 child.kill()
                 child.wait(timeout=5)
 
-    assert [child.returncode for child in children] == [0, 0]
+    assert [child.returncode for child in children] == [0] * len(names)
     decisions = [(tmp_path / ("decision-" + name)).read_text().split() for name in names]
     accepted = {name: run_id for name, (status, run_id) in zip(names, decisions) if status == "accepted"}
     conflicts = [run_id for status, run_id in decisions if status == "conflict"]
-    assert len(accepted) == (1 if overlap else 2)
-    assert conflicts == (list(accepted.values()) if overlap else [])
+    assert len(accepted) == 2 and "three" in accepted
+    assert conflicts == [run_id for name, run_id in accepted.items() if name != "three"]
     store = RunStore(tmp_path / "runs")
     for name, output in zip(names, outputs):
         if name in accepted:
             assert store.get(accepted[name]).state == RunState.FINISHED
             assert (tmp_path / "work" / output).read_text().strip() == name
-    if overlap:
-        # A completed calculation must release its namespace for a new job.
-        manager = RunManager(store)
-        retry = Run.create(ExecutionSpec.from_declarations((sys.executable, "-c", "print(42)"),directory=tmp_path / "work", output_file="one.out"),
-                           backend=SupervisedBackend, tracked=manager)
-        assert retry.run().return_code == 0
-        assert (tmp_path / "work" / "one.out").read_text().strip() == "42"
+    # A completed calculation must release its namespace for a new job.
+    manager = RunManager(store)
+    retry = Run.create(ExecutionSpec.from_declarations((sys.executable, "-c", "print(42)"),directory=tmp_path / "work", output_file="one.out"),
+                       backend=SupervisedBackend, tracked=manager)
+    assert retry.run().return_code == 0
+    assert (tmp_path / "work" / "one.out").read_text().strip() == "42"
