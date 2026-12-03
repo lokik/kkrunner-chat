@@ -55,6 +55,10 @@ def test_failed_preparation_never_submits_and_releases_confirmed_reservation(tmp
     cancelled = stage in ("cancelled", "cancel_save")
     run = configured_run(execution_configuration("kkrunner"), spec, tracked=manager,
         preprocess=unexpected if saving else fail if stage == "callback" else None)
+    if stage == "before_save":
+        unused = configured_run(execution_configuration("kkrunner"), spec, tracked=manager, preprocess=unexpected)
+        unused.close()
+        assert unused._preprocess is None
     monkeypatch.setattr(file_session_module, "prepare_submission", unexpected if saving else fail)
     monkeypatch.setattr(run, "_submit_native", unexpected)
     if saving:
@@ -91,6 +95,7 @@ def test_failed_preparation_never_submits_and_releases_confirmed_reservation(tmp
         assert record.files.outputs.stdout.availability_state == "skipped"
     assert not store.runs(active=True)
     assert not manager.conflicts(RunRecord.new(directory=tmp_path, files=spec.files))
+    assert run._preprocess is None
     with store.observation_lock(record):
         pass
 

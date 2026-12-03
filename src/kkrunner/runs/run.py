@@ -301,6 +301,7 @@ class Run:
         if self._spec is None or record.store is not None:
             raise SubmissionNotStarted("An observation-only Run cannot submit")
         if record.state == RunState.CANCELLED and record.execution.backend_id is None:
+            self._preprocess = None
             raise asyncio.CancelledError("Run was cancelled before submission")
         if (record.state != RunState.NEW
                 or record.file_state != RunFileState.NEW or record.execution.backend_id is not None):
@@ -324,6 +325,7 @@ class Run:
                 raise asyncio.CancelledError("Run was cancelled before preprocessing")
             if self._preprocess is not None:
                 self._preprocess()
+                self._preprocess = None
             if self.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled during preprocessing")
             # The active submission owns output handles from the first file use.
@@ -428,7 +430,7 @@ class Run:
 
     def _finish_failed_submission(self, exc, *, handles=()):
         """Settle a rejected, cancelled or uncertain submission without notifying completion."""
-        self._spec = None
+        self._spec = self._preprocess = None
         record = self._record
         definitely_absent = (isinstance(exc, SubmissionNotStarted) or record.state == RunState.NEW
                              or (record.state == RunState.CANCELLED and record.execution.backend_id is None))
@@ -532,7 +534,7 @@ class Run:
 
     def close(self):
         """Discard an unused submission and release any observation reservation."""
-        self._spec = None
+        self._spec = self._preprocess = None
         self._release_observation()
 
     def add_output_listener(self, callback):
