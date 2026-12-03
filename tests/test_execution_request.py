@@ -325,86 +325,80 @@ def test_input_materialization_keeps_members_and_shared_roles(tmp_path, monkeypa
     assert FileManifest.from_dict(json.loads(json.dumps(encoded, default=str))) == files
 
 
-@pytest.mark.parametrize("role", ["literal", "both", "stdout", "input"])
-def test_literal_and_pattern_cleanup_and_discovery_keep_distinct_roles(tmp_path, role):
+def test_literal_and_pattern_cleanup_and_discovery_keep_distinct_roles(tmp_path):
     from kkrunner.files.availability import prepare_target_outputs, discover_result_files
 
-    literal, member = tmp_path / "result[1].dat", tmp_path / "result1.dat"
-    pattern = FileSpec(literal, kind="pattern")
-    options = {
-        "literal": dict(output_files=(FileSpec(literal),)),
-        "both": dict(output_files=(FileSpec(literal), pattern)),
-        "stdout": dict(output_file=literal, output_files=(FileSpec(literal), pattern)),
-        "input": dict(input_file=literal, output_files=(pattern,)),
-    }[role]
-    spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path, **options)
-    for path in (literal, member):
+    roles = ("literal", "both", "stdout", "input")
+    paths = {role: tmp_path / f"{role}[1].log" for role in roles}
+    members = {role: tmp_path / f"{role}1.log" for role in roles}
+    for path in (*paths.values(), *members.values()):
         path.write_text("stale")
+    spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path,
+        input_file=paths["input"], output_file=paths["stdout"],
+        output_files=(*(FileSpec(paths[role]) for role in ("literal", "both", "stdout")),
+                      *(FileSpec(paths[role], kind="pattern") for role in ("both", "stdout", "input"))))
     request = local_execution_request(spec)
-    assert request["output_declarations"] == [
-        *([[str(literal), "file"]] if role in ("literal", "both") else []),
-        *([[str(literal), "pattern"]] if role != "literal" else []),
-    ]
-    if role == "both":
-        # The same literal/pattern cleanup also covers exact, tree and pattern
-        # protection, including names with glob metacharacters.
-        protected = ("input.dat", "cache.dat", "restart-1.pot", "inputs[1]/data.dat")
-        stale = ("output.dat", "result-2.dat", "result-1.pot", "missing1.dat", "stdin1.dat")
-        for name in (*protected, *stale, "stdout", "outside/original.bin"):
-            path = tmp_path / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(name)
-        missing, stdin = tmp_path / "missing[1].dat", tmp_path / "stdin[1].dat"
-        link = tmp_path / "result-link.dat"
-        link.symlink_to(tmp_path / "outside/original.bin")
-        request.update(output_file=str(tmp_path / "stdout"), stdin=str(stdin))
-        request["protected_declarations"] = [
-            *([str(tmp_path / name), "file"] for name in (*protected[:2], missing.name)),
-            [str(tmp_path / "restart-*.pot"), "pattern"], [str(tmp_path / "inputs[1]"), "tree"],
-        ]
-        request["output_declarations"].extend([str(tmp_path / name), "pattern"] for name in ("**/*.dat", "result-*", "*.pot"))
-        for path in (tmp_path / "input.dat", tmp_path / "restart-1.pot", missing, stdin):
-            with pytest.raises(ValueError, match="conflicts with input/cache"):
-                prepare_target_outputs(dict(request, output_file=str(path)))
-        for path in (missing, tmp_path / "input.dat", tmp_path / protected[-1]):
-            with pytest.raises(ValueError, match="conflicts with input/cache"):
-                prepare_target_outputs(dict(request, output_declarations=[*request["output_declarations"],
-                    [str(tmp_path / "output.dat"), "file"], [str(path), "file"]]))
-        assert all((tmp_path / name).read_text() == name for name in (*protected, *stale))
-        assert not missing.exists() and not stdin.exists()
-        missing.write_text("primary")
-        stdin.write_text("stdin")
-    prepare_target_outputs(request)
-    if role == "both":
-        assert not link.is_symlink() and (tmp_path / "outside/original.bin").read_text() == "outside/original.bin"
-        assert all((tmp_path / name).read_text() == name for name in protected)
-        assert not any((tmp_path / name).exists() for name in stale)
-        assert (tmp_path / "stdout").read_text() == "stdout"
-        assert missing.read_text() == "primary" and stdin.read_text() == "stdin"
-    # Named streams are opened by the producer, not removed by generic cleanup.
-    assert literal.exists() is (role in ("input", "stdout"))
-    assert member.exists() is (role == "literal")
-    if role in ("input", "stdout"):
-        assert literal.read_text() == "stale"
-    if role == "literal":
-        assert member.read_text() == "stale"
-    if role == "stdout":
-        found, _ = discover_result_files(spec.files)
-        assert found.outputs.stdout.availability_state == "available"
-        assert not ordinary_outputs(found.outputs)
-        output, = found.outputs.failed_declarations
-        assert output.kind == "pattern" and output.availability_state == "failed"
-        assert found.outputs.first_failed_file is output
-        assert found.outputs.availability_state == "failed"
-        assert found.outputs.availability_message == output.availability_message
+    assert set(map(tuple, request["output_declarations"])) == {
+        *((str(paths[role]), "file") for role in ("literal", "both")),
+        *((str(paths[role]), "pattern") for role in ("both", "stdout", "input")),
+    }
 
-        member.write_text("output")
+    protected = ("input.dat", "cache.dat", "restart-1.pot", "inputs[1]/data.dat")
+    stale = ("output.dat", "result-2.dat", "result-1.pot", "missing1.dat", "stdin1.dat")
+    for name in (*protected, *stale, "outside/original.bin"):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(name)
+    missing, stdin = tmp_path / "missing[1].dat", tmp_path / "stdin[1].dat"
+    link = tmp_path / "result-link.dat"
+    link.symlink_to(tmp_path / "outside/original.bin")
+    request["stdin"] = str(stdin)
+    request["protected_declarations"].extend([
+        *([str(tmp_path / name), "file"] for name in (*protected[:2], missing.name)),
+        [str(tmp_path / "restart-*.pot"), "pattern"], [str(tmp_path / "inputs[1]"), "tree"],
+    ])
+    request["output_declarations"].extend([str(tmp_path / name), "pattern"] for name in ("**/*.dat", "result-*", "*.pot"))
+    for path in (tmp_path / "input.dat", tmp_path / "restart-1.pot", missing, stdin):
+        with pytest.raises(ValueError, match="conflicts with input/cache"):
+            prepare_target_outputs(dict(request, output_file=str(path)))
+    for path in (missing, tmp_path / "input.dat", tmp_path / protected[-1]):
+        with pytest.raises(ValueError, match="conflicts with input/cache"):
+            prepare_target_outputs(dict(request, output_declarations=[*request["output_declarations"],
+                [str(tmp_path / "output.dat"), "file"], [str(path), "file"]]))
+    assert all((tmp_path / name).read_text() == name for name in (*protected, *stale))
+    assert not missing.exists() and not stdin.exists()
+    missing.write_text("primary")
+    stdin.write_text("stdin")
+    prepare_target_outputs(request)
+    assert not link.is_symlink() and (tmp_path / "outside/original.bin").read_text() == "outside/original.bin"
+    assert all((tmp_path / name).read_text() == name for name in protected)
+    assert not any((tmp_path / name).exists() for name in stale)
+    assert missing.read_text() == "primary" and stdin.read_text() == "stdin"
+    assert {role for role, path in paths.items() if path.exists()} == {"input", "stdout"}
+    assert {role for role, path in members.items() if path.exists()} == {"literal"}
+    assert all(path.read_text() == "stale" for path in (paths["input"], paths["stdout"], members["literal"]))
+
+    # Restore the selected results, except the pattern sharing the named stream's spelling.
+    ordinary = {paths["literal"], paths["both"], members["both"], members["input"]}
+    for path in ordinary:
+        path.write_text("output")
+    for present in (False, True):
+        if present:
+            members["stdout"].write_text("output")
+            ordinary.add(members["stdout"])
         found, _ = discover_result_files(spec.files)
-        output, = ordinary_outputs(found.outputs)
-        assert found.outputs.stdout.availability_state == "available"
-        assert not found.outputs.failed_declarations
-        assert output.local_path == str(member) and output.kind == "file"
-        assert found.outputs.availability_state == "available"
+        outputs = found.outputs
+        assert outputs.stdout.availability_state == "available"
+        assert {Path(entry.local_path) for entry in ordinary_outputs(outputs)} == ordinary
+        assert outputs.availability_state == ("available" if present else "failed")
+        if present:
+            assert not outputs.failed_declarations
+        else:
+            failed, = outputs.failed_declarations
+            assert failed.local_path == str(paths["stdout"]) and failed.kind == "pattern"
+            assert failed.availability_state == "failed"
+            assert outputs.first_failed_file is failed
+            assert outputs.availability_message == failed.availability_message
 
 
 @pytest.mark.parametrize("argv, options, error, message", [
