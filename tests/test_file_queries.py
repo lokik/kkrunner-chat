@@ -224,15 +224,12 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory, m
                        or kind == "directory" and name == "TAU[1]")
             assert list(map(tuple, members)) == ([(path, kind)] if present else [])
         assert tuple(metadata[str(root / "file-link")]["fingerprint"]) == queries.stat_identity((tree / "a.dat").stat())
-    requested = [root / "file-link", root / "absent", paths[0], tree, root / "missing-link"]
-    entries = query_target_files(target, iter((*requested, requested[0])), digest=True)
-    assert list(entries) == list(map(str, requested))
-    linked, missing, regular, directory, dangling = entries.values()
-    assert missing == dangling == {"status": "missing"}
+    linked, directory, dangling = query_target_files(
+        target, [root / "file-link", tree, root / "missing-link"], digest=True).values()
+    assert dangling == selected[absent]
     assert stat.S_ISDIR(directory["fingerprint"].mode) and "digest" not in directory
-    assert isinstance(regular["fingerprint"], FileFingerprint)
-    assert regular["fingerprint"] == FileFingerprint.from_stat(paths[0].stat())
-    assert linked["digest"] == regular["digest"] == selected[a]["digest"]
+    assert selected[a]["fingerprint"] == FileFingerprint.from_stat(paths[0].stat())
+    assert linked == selected[a]
     assert query_target_files(target, []) == {}
     if factory is LocalTarget:
         denied = str(root / "denied")
@@ -284,10 +281,12 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory, m
         with pytest.raises(NotADirectoryError):
             queries.discover_members([(str(tree / "a.dat/child"), "tree"), (str(tree), "tree")])
         alias = tree / "alias"
-        alias.symlink_to(tree / "a.dat")
-        with pytest.raises(ValueError, match="Invalid directory member"):
-            queries.discover_members([(str(tree), "tree")])
-        alias.unlink()
+        for create in (lambda: alias.symlink_to(tree / "a.dat"),
+                       *((lambda: os.mkfifo(alias),) if hasattr(os, "mkfifo") else ())):
+            create()
+            with pytest.raises(ValueError, match="Invalid directory member"):
+                queries.discover_members([(str(tree), "tree")])
+            alias.unlink()
         walk = queries.directory_entries(tree, metadata=False)
         assert any(path == str(tree / "empty") and kind == "directory" for path, kind, _ in walk)
         moved = (tree / "empty").rename(tmp_path / "moved-empty")
