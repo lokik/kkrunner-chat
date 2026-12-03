@@ -229,12 +229,14 @@ def test_delayed_native_observation_cannot_replace_newer_evidence(tmp_path, monk
 def test_run_publishes_exit_received_during_owned_call_retirement(observation_failure, confirmed, monkeypatch, caplog):
     from kkrunner.backends.contracts import ObservationUnavailable
 
-    entered, observing = Event(), Event()
+    entered = Event()
     retired = []
     attached = observation_failure == "attached"
 
     class Target(TransportTarget):
         async def open_call(self, operation, request, on_output, **options):
+            released = asyncio.Event()
+
             async def invoke(emit):
                 await emit("started", {"state": "running", "remote_id": "job"})
                 entered.set()
@@ -242,41 +244,27 @@ def test_run_publishes_exit_received_during_owned_call_retirement(observation_fa
                     await emit("out", b"output", offset=0)
                     raise ObservationUnavailable("disconnected")
                 try:
-                    if attached:
-                        assert await asyncio.to_thread(observing.wait, 5)
-                        await emit("terminal", {"state": "failed", "return_code": 7, "output_error": "delivery failed"})
-                        return
-                    await asyncio.Future()
+                    await (released.wait() if attached else asyncio.Future())
                 except asyncio.CancelledError:
                     retired.append(run.state)
-                    if confirmed:
-                        await emit("terminal", {"state": "failed", "return_code": 7, "output_error": "delivery failed"})
-                    else:
+                    if not confirmed:
                         raise
+                await emit("terminal", {"state": "failed", "return_code": 7, "output_error": "delivery failed"})
 
             async def send(command):
                 if command == b"follow":
                     raise RuntimeError("observation control disconnected")
                 assert command == b"unfollow"
+                released.set()
 
             def receive(*_):
                 raise OSError("delivery failed")
 
-            call = Call(invoke, send, output=options["output"], on_output=receive)
-            if attached:
-                original = call.wait
-
-                async def wait(*args, **kwargs):
-                    if not kwargs.get("acceptance"):
-                        observing.set()
-                    return await original(*args, **kwargs)
-
-                call.wait = wait
-            return call
+            return Call(invoke, send, output=options["output"], on_output=receive)
 
     lost = observation_failure == "lost"
     run = native_call_run(BackendConfig("kkrunner" if lost else "direct"), Target(), detached=not attached)
-    if lost:
+    if lost or attached:
         run.add_output_listener(lambda *_: None)
 
     def status(*_):
