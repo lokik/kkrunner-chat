@@ -74,7 +74,6 @@ class RunFileState(str, Enum):
 class FailurePhase(str, Enum):
     """Diagnostic phase of native execution or client file failure."""
 
-    PREPROCESSING = "preprocessing"
     LAUNCH = "launch"
     EXECUTION = "execution"
     FILES = "files"

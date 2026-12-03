@@ -133,7 +133,8 @@ The file lifecycle starts in ``waiting``, enters ``preprocessing`` during
 preparation, then waits for producer publication before ``finalizing`` and ``ready``;
 processing ends in ``postprocessed`` (with a processor) or ``done``
 (without one). File preparation, transfer or processing failures set
-``file_state`` to ``failed`` without changing the native outcome. A run
+``file_state`` to ``failed`` without changing the native outcome.
+A failed preparation has native state ``new`` and file failure phase ``files``. A run
 remains active for reservation purposes until its file lifecycle is terminal.
 The processor receives the native outcome, including unsuccessful exits.
 ``failed`` and ``cancelled`` are terminal. ``unknown`` means observation is

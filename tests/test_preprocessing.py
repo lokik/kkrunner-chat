@@ -78,7 +78,7 @@ def test_failed_preparation_never_submits_and_releases_confirmed_reservation(tmp
     record = run.record
     assert (record.state, record.file_state) == ((RunState.CANCELLED, RunFileState.DONE)
                                                 if cancelled else (RunState.NEW, RunFileState.FAILED))
-    assert record.file_failure_phase == (None if cancelled else FailurePhase.PREPROCESSING)
+    assert record.file_failure_phase == (None if cancelled else FailurePhase.FILES)
     assert record.file_message == (None if cancelled else str(error))
     assert record.execution.backend_id is None and record.files.outputs.captured_at is None
     assert record.failure_phase is None and record.message is None
@@ -126,7 +126,7 @@ def test_orphan_preprocessing_is_recovered_without_backend_query(tmp_path, monke
     recovered, = manager.refresh((snapshot,))
     assert recovered.state == (RunState.CANCELLED if cancelled else RunState.NEW)
     assert recovered.file_state == (RunFileState.DONE if cancelled else RunFileState.FAILED)
-    assert recovered.file_failure_phase == (None if cancelled else FailurePhase.PREPROCESSING)
+    assert recovered.file_failure_phase == (None if cancelled else FailurePhase.FILES)
     assert recovered.execution.backend_id is None
     assert recovered.files.outputs.stdout.availability_state == "skipped"
     assert recovered.files.outputs.captured_at is None
