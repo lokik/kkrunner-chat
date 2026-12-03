@@ -13,7 +13,7 @@ from ._helpers import save_snapshot
 
 from tests._helpers import capture_output_fixture
 from kkrunner import RunFileState
-from kkrunner.execution import ExecutionStatus
+from kkrunner.execution import ExecutionStatus, FailurePhase
 from kkrunner import RunState, RunStore
 from kkrunner.backends import SupervisedBackend
 
