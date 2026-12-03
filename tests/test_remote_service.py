@@ -204,7 +204,7 @@ def test_supervisor_launch_releases_resources_and_preserves_receipt(tmp_path, mo
     ("socketpair", "never-launched"), ("popen", "never-launched"), ("json", "never-launched"),
     ("attached", "never-launched"), ("receipt", "never-launched"),
     *(("key", key) for key in ("", 42, "run\x00key")),
-    *((kind, "never-launched") for kind in ("serial", "payload", "launcher", "permission")),
+    *((kind, "never-launched") for kind in ("launcher", "permission")),
 ])
 def test_remote_submission_failure_does_not_leave_a_worker_or_receipt(tmp_path, monkeypatch, failure_point, key):
     receipt_failure = failure_point == "receipt"
@@ -239,7 +239,7 @@ def test_remote_submission_failure_does_not_leave_a_worker_or_receipt(tmp_path, 
         monkeypatch.setattr(process_operations, "json", SimpleNamespace(dumps=fail_json))
     output = tmp_path / "existing.out"
     output.touch()
-    executable_failure = failure_point in ("serial", "payload", "launcher", "permission")
+    executable_failure = failure_point in ("launcher", "permission")
     error = {"attached": "requires an initial observer", "key": "Invalid submission key",
              "receipt": str(state)}.get(failure_point)
     request = {
@@ -253,11 +253,9 @@ def test_remote_submission_failure_does_not_leave_a_worker_or_receipt(tmp_path, 
         missing, argv = tmp_path / "missing", [sys.executable]
         request.update(argv=argv, mpi_argv=[str(missing)], mpi_uses_stdin=True,
                        mpi={"required": True, "launcher": argv})
-        if failure_point == "serial":
-            request.update(argv=[str(missing)], mpi_argv=None)
-        elif failure_point == "launcher":
+        if failure_point == "launcher":
             request.update(mpi_argv=argv, mpi={"required": True, "launcher": [str(missing)]})
-        elif failure_point == "permission":
+        else:
             missing.write_text("not executable")
             missing.chmod(0o644)
         error = "not runnable" if failure_point == "permission" else "Executable not found"

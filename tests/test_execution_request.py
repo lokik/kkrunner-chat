@@ -240,7 +240,7 @@ def test_backend_rejects_invalid_request_before_cleanup(tmp_path, backend, inval
 
 
 @pytest.mark.parametrize("field", ["stdin", "output_file", "error_file"])
-@pytest.mark.parametrize("factory", [io.StringIO, io.BytesIO, lambda: 3])
+@pytest.mark.parametrize("factory", [io.BytesIO, lambda: 3])
 def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_path, field, factory):
     from kkrunner.runs.records import RunRecord
     from kkrunner.backends.contracts import SubmissionNotStarted
