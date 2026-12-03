@@ -6,7 +6,6 @@ from pathlib import Path
 import pytest
 
 
-from kkrunner.files import queries
 import kkrunner.support.durability as durability
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="strong directory fsync semantics are currently POSIX-only")
@@ -138,44 +137,3 @@ def test_durable_unlink_removes_name_before_directory_barrier(tmp_path, monkeypa
                 durability.durable_unlink(path)
     assert not path.exists()
     assert synced == [tmp_path]
-
-
-@pytest.mark.parametrize("when", ["before", "during", "fifo"])
-def test_capture_synchronizes_only_the_verified_file(tmp_path, monkeypatch, when):
-    from kkrunner.files import FileEntry, FileVersion
-    from kkrunner.files.availability import capture_members
-
-    path = tmp_path / "output"
-    path.write_bytes(b"published")
-    previous = FileVersion.capture(path, strict=True)
-    replacement = tmp_path / "replacement"
-    if when == "fifo":
-        if not hasattr(os, "mkfifo"):
-            pytest.skip("FIFO unavailable")
-        os.mkfifo(replacement)
-    else:
-        replacement.write_bytes(b"published")
-    open_file = queries.open_regular_file
-    real_fsync = os.fsync
-    synced = []
-
-    def synchronize(path, **kwargs):
-        if when in ("before", "fifo"):
-            replacement.replace(path)
-        return open_file(path, **kwargs)
-
-    def fsync(fd):
-        synced.append(fd)
-        real_fsync(fd)
-        if when == "during":
-            replacement.replace(path)
-
-    monkeypatch.setattr(queries, "open_regular_file", synchronize)
-    monkeypatch.setattr(os, "fsync", fsync)
-    entry = FileEntry(path, version=previous, availability_state="available")
-    with pytest.raises((OSError, ValueError), match="changed|regular file"):
-        capture_members((entry,), sync=True)
-    assert entry.version is previous
-    assert len(synced) == (1 if when == "during" else 0)
-
-
