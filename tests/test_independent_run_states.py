@@ -383,57 +383,94 @@ def test_refresh_observes_native_exit_while_listener_is_stalled(tmp_path, monkey
     assert run.refresh() == RunState.FAILED
 
 
-@pytest.mark.parametrize("route, state, code", [
-    ("cancelled", RunState.CANCELLED, None),
-    ("sync_failure", RunState.FAILED, 17),
-    ("shared_failure", RunState.FAILED, 17),
-    ("remote_failure", RunState.FINISHED, 0),
+@pytest.mark.parametrize("route, state, code, producer_error, cleanup, collect", [
+    ("cancelled", RunState.CANCELLED, None, None, False, True),
+    ("sync_failure", RunState.FAILED, 17, None, False, True),
+    ("shared_failure", RunState.FAILED, 17, None, False, True),
+    ("remote_failure", RunState.FINISHED, 0, None, False, True),
+    *(("missing", state, code, None, False, True) for state, code in (
+        (RunState.FINISHED, 0), (RunState.FINISHED, 1),
+        (RunState.CANCELLED, None), (RunState.FAILED, None))),
+    ("output_error", RunState.FINISHED, 0, "not published", False, True),
+    ("output_error", RunState.FINISHED, 0, "publisher lost", True, False),
+    ("output_error", RunState.FINISHED, 0, "", True, True),
+    ("cleanup", RunState.FINISHED, 0, None, True, True),
 ])
-def test_collection_keeps_native_outcome_and_existing_file_diagnostics(tmp_path, monkeypatch, route, state, code):
+def test_collection_keeps_native_outcome_and_existing_file_diagnostics(
+    tmp_path, monkeypatch, route, state, code, producer_error, cleanup, collect,
+):
     from kkrunner.files import availability
+    from kkrunner.runs.processing import finish_files
 
-    manager = RunManager(RunStore(tmp_path / "runs"))
+    tracked = route in ("cancelled", "sync_failure", "shared_failure", "remote_failure")
     remote = route in ("shared_failure", "remote_failure")
+    manager = RunManager(RunStore(tmp_path / "runs")) if tracked else None
     client = execution_configuration(SupervisedBackend, target=SshTarget("cluster") if remote else None)
-    path = tmp_path / "run.out"
-    path.write_text("diagnostic")
-    files = FileManifest(outputs=named_outputs(stdout=FileEntry(
-        path, "/remote/run.out" if remote else None, availability_state="pending")),
+    path = tmp_path / "stdout"
+    if tracked or producer_error is not None:
+        path.write_text("diagnostic")
+    files = FileManifest(outputs=named_outputs(
+        () if tracked else (FileEntry(tmp_path / "optional.out", optional=True),),
+        stdout=FileEntry(path, "/remote/stdout" if remote else None, availability_state="pending")),
         mapping=FileMapping(tmp_path, "/remote", shared_filesystem=route == "shared_failure") if remote else None)
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path,
-        target=client.target, backend=client.backend, remote_directory="/remote" if remote else None,
-        files=files, processing_required=not remote))
-    record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
-                           execution=record.execution.submitted("native-job"))
+    record = RunRecord.new(directory=tmp_path, target=client.target, backend=client.backend,
+        remote_directory="/remote" if remote else None, files=files, processing_required=tracked and not remote)
+    if tracked:
+        record = manager.store.save(record)
+        record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
+                               execution=record.execution.submitted("native-job"))
+        def call(target, operation, identity):
+            assert operation.method == "acknowledge" and identity == "native-job"
+            return True
+        monkeypatch.setattr(type(client.target), "call", call)
     if remote:
-        files = files.with_outputs(files.outputs.publish_results({
-            str(path): {"availability": ("failed", "file observation failed")}}))
-        record = save_snapshot(record, files=files)
-
-    def call(target, operation, identity):
-        assert operation.method == "acknowledge" and identity == "native-job"
-        return True
-    monkeypatch.setattr(type(client.target), "call", call)
+        record = save_snapshot(record, files=files.with_outputs(files.outputs.publish_results({
+            str(path): {"availability": ("failed", "file observation failed")}})))
     if route == "sync_failure":
         def fail_sync(path, fingerprint):
             raise OSError("cannot synchronize diagnostic")
         monkeypatch.setattr(availability, "sync_file_data", fail_sync)
-
+    if cleanup or producer_error is not None:
+        monkeypatch.setattr(file_session_module, "validate_collection",
+            lambda *a, **k: pytest.fail("A known publication or cleanup failure must not start discovery"))
     phase = FailurePhase.EXECUTION if state == RunState.FAILED else None
-    saved = manager.collect_files(record.update_native(ExecutionStatus(
-        state, return_code=code, failure_phase=phase, message="native outcome")))
+    record = record.update_native(ExecutionStatus(state, return_code=code, failure_phase=phase,
+                                                  message="native outcome", file_error=producer_error))
+    close_error = OSError("close failed") if cleanup else None
+    if tracked:
+        saved = manager.collect_files(record)
+        assert manager.store.get(record.id) == saved
+    else:
+        saved, error = finish_files(record, close_error=close_error, collect=collect)
+        assert (error is not None) == (route != "missing" or code == 0)
     assert (saved.state, saved.return_code, saved.failure_phase, saved.message) == (
         state, code, phase, "native outcome")
-    assert path.read_text() == "diagnostic"
+    stdout = saved.files.outputs.stdout
     if route == "cancelled":
-        assert saved.file_state == RunFileState.DONE
-        assert saved.files.outputs.stdout.version.is_current(path)
+        assert saved.file_state == RunFileState.DONE and stdout.version.is_current(path)
+    elif route == "missing":
+        assert stdout.availability_state == ("failed" if code == 0 else "skipped")
     else:
-        assert saved.file_state == RunFileState.FAILED
-        assert saved.file_failure_phase == (FailurePhase.FILES if route == "sync_failure" else FailurePhase.DISCOVERY)
-        assert ("cannot synchronize diagnostic" if route == "sync_failure" else "file observation failed") in saved.file_message
-        assert saved.files.outputs.captured_at is None
-    assert manager.store.get(record.id) == saved
+        assert saved.file_state == RunFileState.FAILED and saved.files.outputs.captured_at is None
+        expected_phase, message = {
+            "sync_failure": (FailurePhase.FILES, "cannot synchronize diagnostic"),
+            "shared_failure": (FailurePhase.DISCOVERY, "file observation failed"),
+            "remote_failure": (FailurePhase.DISCOVERY, "file observation failed"),
+            "cleanup": (FailurePhase.DISCOVERY, "close failed"),
+            "output_error": (FailurePhase.OUTPUT, producer_error),
+        }[route]
+        assert saved.file_failure_phase == expected_phase
+        if tracked:
+            assert message in saved.file_message
+        else:
+            assert stdout.availability_state == "failed"
+            assert str(error) == saved.file_message == message
+            if producer_error is None:
+                assert error is close_error
+            else:
+                assert stdout.availability_message == producer_error
+    if tracked or producer_error is not None:
+        assert path.read_text() == "diagnostic"
 
 
 @pytest.mark.parametrize("route", ["untracked", "remote", "refresh", "reattach", "commit_failure"])
