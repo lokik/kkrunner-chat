@@ -106,32 +106,6 @@ def test_lifecycle_moves_single_record_and_preserves_history_order(tmp_path, mon
     assert store.runs(active=True) == (resumed,) and store.runs(active=False) == (newer,)
 
 
-@pytest.mark.parametrize("newest", [False, True])
-def test_limited_history_validates_selected_day_but_skips_later_days(tmp_path, newest):
-    store = RunStore(tmp_path / "runs")
-    selected_day, skipped_day = (2, 1) if newest else (1, 2)
-    good = store.save(_record(store, tmp_path, "good", RunState.FINISHED,
-                             f"2025-01-{selected_day:02d}T12:00:00+00:00"))
-    bad = store.save(_record(store, tmp_path, "bad", RunState.FINISHED,
-                            f"2025-01-{selected_day:02d}T08:00:00+00:00"))
-    skipped = store.save(_record(store, tmp_path, "skipped", RunState.FINISHED,
-                                f"2025-01-{skipped_day:02d}T10:00:00+00:00"))
-    store._path(skipped).write_text("invalid json")
-    running = store.save(_record(store, tmp_path, "running", RunState.RUNNING, "2025-01-03T10:00:00+00:00"))
-    assert store.runs(active=True) == (running,)
-    running = store._update(running, lambda current: replace(current, message="observed"))
-    assert store.get(running.id) == running
-    proposed = replace(running, id=dated_id("proposed", running.created_at), state=RunState.NEW)
-    assert RunManager(store).conflicts(proposed) == (running,)
-    assert good in store.runs(active=False, newest=newest, limit=2)
-    store._path(bad).write_text("invalid json")
-    with pytest.raises(CorruptRunRecord):
-        store.runs(active=False, newest=newest, limit=1)
-    errors = []
-    assert store.runs(active=False, newest=newest, limit=1, on_error=errors.append) == (good,)
-    assert [error.path for error in errors] == [store._path(bad)]
-
-
 def _named_record(manager, tmp_path, run_id):
     record = RunRecord.new(store=manager.store,
         directory=tmp_path / run_id,

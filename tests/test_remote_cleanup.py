@@ -129,16 +129,10 @@ def test_remote_cleanup_respects_selected_manifest_paths_and_kinds(tmp_path, mon
     assert all(path.read_text() == "data" for path in kept)
     assert wrong_file.is_dir() and external.parent.is_dir()
 
-
-def test_target_cleanup_validates_paths_before_using_symbolic_confirmation_keys(tmp_path, monkeypatch):
-    import os
-
-    monkeypatch.setenv("HOME", str(tmp_path))
-    path = tmp_path / "result.out"
-    path.write_text("result")
-    symbolic, absolute = "~/result.out", str(path)
-    (tmp_path / "nested").mkdir()
-    traversal = str(tmp_path / "nested" / ".." / path.name)
+    monkeypatch.setenv("HOME", str(work))
+    path = wrong_directory
+    symbolic, absolute = "~/" + path.name, str(path)
+    traversal = str(work / "output" / ".." / path.name)
     scandir = os.scandir
 
     def check_root(path):

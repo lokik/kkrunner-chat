@@ -230,10 +230,13 @@ def test_history_order_filters_and_limits_with_timestamp_ties(tmp_path, memory):
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     records = []
     for day, hour, running in ((3, 0, True), (1, 0, False), (2, 17, True), (2, 12, False),
-                               (2, 12, True), (2, 12, False), (3, 0, False), (1, 8, True)):
+                               (2, 12, True), (2, 12, False), (3, 0, False), (1, 8, True),
+                               (1, 12, False), (3, 12, False)):
         timestamp = f"2026-01-{day:02d}T{hour:02d}:00:00+00:00"
-        record = store.save(replace(RunRecord.new(store=store, directory=tmp_path),
-                                    id=dated_id(created_at=timestamp), created_at=timestamp))
+        identity = dated_id(created_at=timestamp)
+        record = store.save(replace(RunRecord.new(store=store, directory=tmp_path,
+            files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(tmp_path / identity),)))),
+            id=identity, created_at=timestamp))
         if not running:
             record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0)
         records.append(record)
@@ -250,6 +253,31 @@ def test_history_order_filters_and_limits_with_timestamp_ties(tmp_path, memory):
                 assert store.runs(active=active, newest=newest, limit=limit) == expected[:limit]
     with pytest.raises(ValueError):
         store.runs(limit=-1)
+    if not memory:
+        from kkrunner.runs import CorruptRunRecord
+
+        running = next(record for record in records if record.is_active)
+        for newest in (False, True):
+            history = store.runs(active=False, newest=newest)
+            good, bad, *_, skipped = history
+            bad_path, skipped_path = store._path(bad), store._path(skipped)
+            original = {path: path.read_bytes() for path in (bad_path, skipped_path)}
+            try:
+                skipped_path.write_text("invalid json")
+                assert good in store.runs(active=False, newest=newest, limit=2)
+                assert running in store.runs(active=True)
+                running = store._update(running, lambda current: replace(current, message=str(newest)))
+                proposed = RunRecord.new(directory=tmp_path, files=running.files)
+                assert RunManager(store).conflicts(proposed) == (running,)
+                bad_path.write_text("invalid json")
+                with pytest.raises(CorruptRunRecord):
+                    store.runs(active=False, newest=newest, limit=1)
+                errors = []
+                assert store.runs(active=False, newest=newest, limit=1, on_error=errors.append) == (good,)
+                assert [error.path for error in errors] == [bad_path]
+            finally:
+                for path, data in original.items():
+                    path.write_bytes(data)
 
 
 @pytest.mark.parametrize("memory", [False, True])

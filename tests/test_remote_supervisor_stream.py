@@ -87,6 +87,7 @@ def _registered(streams):
     (True, False, False, {"state": "failed", "return_code": 7}),
     (True, False, True, {"state": "failed", "return_code": 7}),
     (False, True, False, {"state": "cancelled", "return_code": -15}),
+    ("unsubscribe", False, False, {"state": "finished", "return_code": 0}),
 ])
 @async_test
 async def test_supervisor_replays_and_delivers_live_output(
@@ -119,6 +120,34 @@ async def test_supervisor_replays_and_delivers_live_output(
             ("directory", output.parent),
             *([("directory", error.parent)] if separate_directory else []),
         ]
+        if resume == "unsubscribe":
+            draining, release = asyncio.Event(), asyncio.Event()
+            original = asyncio.StreamWriter.drain
+
+            async def drain(writer):
+                if any(c.writer is writer for c in streams._connections) and not draining.is_set():
+                    draining.set()
+                    await release.wait()
+                await original(writer)
+
+            monkeypatch.setattr(asyncio.StreamWriter, "drain", drain)
+            reader, writer = await asyncio.open_unix_connection(streams.socket_path)
+            try:
+                writer.write(b'{"command":"observe","output":true,"offsets":{"out":0,"err":0}}\n')
+                await writer.drain()
+                await asyncio.wait_for(draining.wait(), 2)
+                follower, = _registered(streams)
+                writer.write(b"unfollow\n")
+                await writer.drain()
+                await async_wait_until(lambda: not follower.enabled, timeout=2, interval=0)
+                release.set()
+                await asyncio.wait_for(streams.finish(terminal), 2)
+                assert [item async for item in receive(reader)] == [("terminal", 0, dict(terminal, output_drained=False))]
+            finally:
+                release.set()
+                writer.close()
+                await writer.wait_closed()
+            return
         if resume and not separate_directory:
             import json
 
@@ -164,44 +193,6 @@ async def test_supervisor_replays_and_delivers_live_output(
         if not merged:
             assert error.read_bytes() == b"warning"
     finally:
-        await streams.finish()
-
-
-@async_test
-async def test_replay_rechecks_subscription_after_drain(tmp_path, monkeypatch, _socket_path):
-    streams = _streams(tmp_path / "out", None)
-    await streams.start(_socket_path())
-    await streams.publish("out", b"saved")
-    draining = asyncio.Event()
-    release = asyncio.Event()
-    original = asyncio.StreamWriter.drain
-
-    async def drain(writer):
-        if any(c.writer is writer for c in streams._connections) and not draining.is_set():
-            draining.set()
-            await release.wait()
-        await original(writer)
-
-    monkeypatch.setattr(asyncio.StreamWriter, "drain", drain)
-    reader, writer = await asyncio.open_unix_connection(streams.socket_path)
-    try:
-        writer.write(b'{"command":"observe","output":true,"offsets":{"out":0,"err":0}}\n')
-        await writer.drain()
-        await asyncio.wait_for(draining.wait(), 2)
-        follower = next(iter(_registered(streams)))
-        writer.write(b"unfollow\n")
-        await writer.drain()
-
-        await async_wait_until(lambda: not follower.enabled, timeout=2, interval=0)
-        release.set()
-        await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
-        assert [item async for item in receive(reader)] == [
-            ("terminal", 0, {"state": "finished", "return_code": 0, "output_drained": False}),
-        ]
-    finally:
-        release.set()
-        writer.close()
-        await writer.wait_closed()
         await streams.finish()
 
 
