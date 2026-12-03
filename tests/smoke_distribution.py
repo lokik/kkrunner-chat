@@ -48,9 +48,11 @@ assert manager.store.get(run.id).project_id == project.id
 assert manager.store.get(run.id).state == RunState.FINISHED
 assert manager.store.get(run.id).file_state == RunFileState.READY
 restarted = RunManager(project_repository=ProjectRepository(projects.directory))
-assert restarted.retry_postprocessing(run.id, lambda outcome: int(Path(outcome.output_file).read_text())) == 43
-assert restarted.store.get(run.id).state == RunState.FINISHED
-assert restarted.store.get(run.id).file_state == RunFileState.POSTPROCESSED
+committed, result = restarted.retry_postprocessing(run.id, lambda outcome: int(Path(outcome.output_file).read_text()))
+assert result == 43
+assert restarted.store.get(run.id) == committed
+assert committed.state == RunState.FINISHED
+assert committed.file_state == RunFileState.POSTPROCESSED
 
 local, remote = root / "local", root / "remote"
 local.mkdir()
