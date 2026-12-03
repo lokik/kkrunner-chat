@@ -70,11 +70,10 @@ def test_result_plan_classifies_missing_declarations(tmp_path, monkeypatch, remo
             assert invalid.outputs is outputs and not outputs.members
         if remote:
             requests = {(str(target / "*.dat"), "pattern"): None}
-            for reply in ([], [[], []]):
-                monkeypatch.setattr(transport, "call", lambda *a, **k: reply)
-                with pytest.raises(ValueError, match="Discovery response does not match request count"):
-                    availability.observe_members(requests, target=transport)
-                assert tuple(requests.values()) == (None,)
+            monkeypatch.setattr(transport, "call", lambda *a, **k: [])
+            with pytest.raises(ValueError, match="Discovery response does not match request count"):
+                availability.observe_members(requests, target=transport)
+            assert tuple(requests.values()) == (None,)
 
 
 @pytest.mark.parametrize("kind", ["empty", "uncollected", "remote_only", "output", "cache", "failed"])

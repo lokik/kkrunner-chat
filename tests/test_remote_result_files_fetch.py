@@ -424,7 +424,7 @@ def test_frozen_collection_preserves_published_members_and_requirements(tmp_path
 @pytest.mark.parametrize("role, failure", [
     ("output", "permission"), ("cache", "permission"),
     ("directory_only", "pattern"), ("earlier_pattern", "pattern"), ("earlier_pattern", "tree"),
-    *(("output", reply) for reply in ("incomplete", "outside", "wrong-kind")),
+    *(("output", reply) for reply in ("incomplete", "excess", "outside", "wrong-kind")),
 ])
 def test_failed_discovery_never_starts_or_retries_transfer(tmp_path, monkeypatch, role, failure):
     from kkrunner.files.queries import discover_members
@@ -434,7 +434,7 @@ def test_failed_discovery_never_starts_or_retries_transfer(tmp_path, monkeypatch
     bad = FileEntry(local / "bad*.dat", remote / "bad*.dat", kind="pattern")
     if failure == "tree":
         bad = FileEntry(local / "missing-tree", remote / "missing-tree", kind="tree")
-    malformed = failure in ("incomplete", "outside", "wrong-kind")
+    malformed = failure in ("incomplete", "excess", "outside", "wrong-kind")
     declarations = (bad, FileEntry(local / "other*.dat", remote / "other*.dat", kind="pattern")) if malformed else (bad,)
     if role == "earlier_pattern":
         (remote / "first-one.dat").write_text("already discovered")
@@ -459,7 +459,8 @@ def test_failed_discovery_never_starts_or_retries_transfer(tmp_path, monkeypatch
             if malformed:
                 member = (str(remote / ("unrelated.dat" if failure == "outside" else "bad-one.dat")),
                           "directory" if failure == "wrong-kind" else "file")
-                return [[member]] if failure == "incomplete" else [[member], []]
+                return ([[member]] if failure == "incomplete" else
+                        [[member], [], []] if failure == "excess" else [[member], []])
         return original_call(self, operation, *args, **kwargs)
 
     monkeypatch.setattr(SshTarget, "call", discover)

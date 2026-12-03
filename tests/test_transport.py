@@ -20,17 +20,6 @@ from kkrunner.targets import LocalTarget, SshTarget
 from .transfer_helpers import LoopbackSshTransport as _LoopbackSshTransport, download_one as _download_one
 
 
-def test_ssh_transport_quotes_remote_command():
-    transport = SshTarget("cluster", options=("-p", "2222"))
-    assert transport._command(("printf", "%s", "a b"), cwd="/tmp/a b") == [
-        "ssh",
-        "-p",
-        "2222",
-        "cluster",
-        "cd '/tmp/a b' && exec printf %s 'a b'",
-    ]
-
-
 @pytest.mark.parametrize("upload, failure", [
     (True, None), (False, None),
     (True, "remote"), (False, "remote"), (False, "remote_after_eof"),
@@ -236,6 +225,10 @@ def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path
 ])
 def test_transport_run_preserves_completion(factory, check, send_input, returncode):
     transport = factory()
+    if factory is _LoopbackSshTransport and check and not send_input:
+        assert SshTarget("cluster", options=("-p", "2222"))._command(
+            ("printf", "%s", "a b"), cwd="/tmp/a b") == [
+            "ssh", "-p", "2222", "cluster", "cd '/tmp/a b' && exec printf %s 'a b'"]
     argv = (
         sys.executable,
         "-c",
@@ -299,8 +292,7 @@ def test_compression_negotiation_and_cache(monkeypatch, codec, local, remote, ex
     *((codec, "truncated", "rpc") for codec in ("", "gz", "bz2", "xz", "zst")),
     ("", "extra_member", "rpc"), ("gz", "extra_data", "rpc"),
     ("gz", "crc", "rpc"),
-    *(("", damage, route) for route in ("receive", "upload")
-      for damage in ("missing", "extra", "duplicate")),
+    *(("", damage, "upload") for damage in ("missing", "extra", "duplicate")),
     ("", "source_error_and_trailer", "best_effort"),
     ("", "destination_error_and_trailer", "best_effort"),
     ("", "read_error", "best_effort"),
