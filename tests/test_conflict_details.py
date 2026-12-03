@@ -325,7 +325,7 @@ def test_literal_mapping_root_alias_has_same_exclusion_and_reservation_semantics
     from kkrunner.files import FileMapping
     from kkrunner.files.availability import output_exclusion
     from kkrunner.files.snapshots import check_destination
-    from kkrunner.runs.conflicts import referenced_paths
+    from kkrunner.targets import SshTarget
 
     actual = tmp_path / "project[1]"
     actual.mkdir()
@@ -354,3 +354,16 @@ def test_literal_mapping_root_alias_has_same_exclusion_and_reservation_semantics
                 check_destination(files, source, path)
         else:
             assert check_destination(files, source, path) == path
+
+    # The remote root is literal even if its spelling contains glob characters.
+    for shared in (False, True):
+        mapping = FileMapping(actual, "/work[1]", filesystem_id="fs", shared_filesystem=shared)
+        owner = RunRecord.new(directory=actual, remote_directory="/work[1]", target=SshTarget("cluster"),
+            files=FileManifest(mapping=mapping, outputs=OutputFiles(declarations=(
+                FileEntry(actual / "*.dat", "/work[1]/*.dat", kind="pattern"),))))
+        for remote_root, expected in (("/work[1]", True), ("/work1", False)):
+            writer = RunRecord.new(directory=actual, remote_directory="/work[1]", target=SshTarget("peer"),
+                files=FileManifest(mapping=mapping, outputs=OutputFiles(declarations=(
+                    FileEntry(remote_path=remote_root + "/new.dat"),))))
+            assert submission_conflicts(owner, writer) is expected
+            assert submission_conflicts(writer, owner) is expected
