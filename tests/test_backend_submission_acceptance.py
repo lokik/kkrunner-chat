@@ -16,8 +16,16 @@ from kkrunner.backends.contracts import ObservationUnavailable, SubmissionNotSta
     ({"state": "failed"}, "unknown"), ({"state": "unknown"}, "unknown"),
     *[({"state": "failed", "failure_phase": "launch", "remote_id": invalid}, "unknown")
       for invalid in (True, 42, "", [])],
-    ([], "unknown"), ("invalid", "unknown"),
-    ({"remote_id": "accepted"}, "invalid_status"),
+    ([], "unknown"), ("invalid", "unknown"), (None, "unknown"),
+    *((reply | {"remote_id": "accepted"}, (ValueError, None)) for reply in (
+        {},
+        *({"state": state} for state in ("preprocessing", "collecting", "postprocessing", "submitting", "lost")),
+        *({"state": "failed", "failure_phase": phase} for phase in ("preprocessing", "files", "download", "postprocessing")),
+        {"state": "running", "output_pending": True},
+    )),
+    *(({"state": "finished", "remote_id": "accepted", name: value}, (TypeError, name)) for name, value in (
+        ("return_code", True), ("return_code", "7"), ("error", {}), ("file_error", 0), ("output_pending", 1),
+    )),
     ({"state": "running", "remote_id": "accepted", "mpi_warning": "without MPI"}, "warning"),
     ({"state": "failed", "failure_phase": "launch", "error": "cannot launch", "mpi_warning": "without MPI"}, "rejected"),
 ])
@@ -26,6 +34,9 @@ def test_submission_confirmation_preserves_identity_and_certainty(facts, certain
     from kkrunner.backends.contracts import confirm_submission
     from kkrunner.execution import MpiNotFoundWarning
 
+    if facts is None:
+        with pytest.raises(ValueError):
+            decode_job_status(facts)
     if certainty == "accepted":
         identity, status = confirm_submission(facts)
         assert identity == "accepted" and status == decode_job_status(facts)
@@ -39,8 +50,12 @@ def test_submission_confirmation_preserves_identity_and_certainty(facts, certain
         with warnings.catch_warnings(), pytest.raises(ObservationUnavailable) as exc:
             warnings.simplefilter("error", MpiNotFoundWarning)
             confirm_submission(facts)
-        assert exc.value.backend_id == ("accepted" if certainty in ("invalid_status", "warning") else None)
-        if certainty in ("invalid_status", "warning"):
-            assert isinstance(exc.value.__cause__, ValueError if certainty == "invalid_status" else MpiNotFoundWarning)
-
-
+        malformed = isinstance(certainty, tuple)
+        assert exc.value.backend_id == ("accepted" if malformed or certainty == "warning" else None)
+        if malformed:
+            error, message = certainty
+            assert isinstance(exc.value.__cause__, error)
+            if message:
+                assert message in str(exc.value.__cause__)
+        elif certainty == "warning":
+            assert isinstance(exc.value.__cause__, MpiNotFoundWarning)
