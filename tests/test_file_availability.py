@@ -13,57 +13,7 @@ from kkrunner.files.fingerprints import FileFingerprint
 from kkrunner.files.availability import discover_result_files, prepare_target_outputs
 
 
-def _prepare_outputs(outputs=(), *, patterns=(), protected_paths=(), protected_patterns=(), protected_directories=(), stdout=None, stdin=None):
-    """Invoke the single target-side operation used by every backend."""
-    return prepare_target_outputs({
-        "output_file": None if stdout is None else str(stdout),
-        "error_file": None,
-        "output_declarations": [[str(p), "file"] for p in outputs] + [[str(p), "pattern"] for p in patterns],
-        "protected_declarations": [[str(p), "file"] for p in protected_paths]
-        + [[str(p), "pattern"] for p in protected_patterns]
-        + [[str(p), "tree"] for p in protected_directories],
-        "stdin": None if stdin is None else str(stdin),
-    })
 from kkrunner.files.manifest import FileEntry, FileManifest
-
-
-def test_clear_outputs_preserves_exact_and_pattern_protected_files(tmp_path):
-    protected = ("input.dat", "cache.dat", "restart-1.pot")
-    stale = ("output.dat", "result-2.dat", "result-1.pot", "missing1.dat", "stdin1.dat")
-    for name in (*protected, *stale):
-        (tmp_path / name).write_text(name)
-    stream = tmp_path / "stdout"
-    stream.write_text("old stream")
-    directory = tmp_path / "inputs[1]"
-    directory.mkdir()
-    member = directory / "data.dat"
-    member.write_text("input")
-    missing, stdin = tmp_path / "missing[1].dat", tmp_path / "stdin[1].dat"
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    original, link = outside / "original.bin", tmp_path / "result-link.dat"
-    original.write_text("important")
-    link.symlink_to(original)
-    policy = dict(patterns=(tmp_path / "**" / "*.dat", tmp_path / "result-*", tmp_path / "*.pot"),
-                  protected_directories=(directory,),
-                  protected_paths=(*(tmp_path / name for name in protected[:2]), missing),
-                  protected_patterns=(tmp_path / "restart-*.pot",), stdin=stdin)
-    for path in (tmp_path / "input.dat", tmp_path / "restart-1.pot", missing, stdin):
-        with pytest.raises(ValueError, match="conflicts with input/cache"):
-            _prepare_outputs(stdout=path, **policy)
-    for conflicting in (missing, tmp_path / "input.dat", member):
-        with pytest.raises(ValueError, match="conflicts with input/cache"):
-            _prepare_outputs((tmp_path / "output.dat", conflicting), **policy)
-    assert all((tmp_path / name).read_text() == name for name in (*protected, *stale))
-    assert not missing.exists() and not stdin.exists()
-    missing.write_text("primary")
-    stdin.write_text("stdin")
-    _prepare_outputs(stdout=stream, **policy)
-    assert not link.is_symlink() and original.read_text() == "important"
-    assert member.read_text() == "input"
-    assert {path.name: path.read_text() for path in tmp_path.iterdir() if path.is_file()} == (
-        {name: name for name in protected} | {"stdout": "old stream", missing.name: "primary",
-                                              stdin.name: "stdin"})
 
 
 @pytest.mark.parametrize("kind", ["hardlink", "symlink", "wildcard", "file", "tree", "descendant_alias", "stat_error",
@@ -125,7 +75,7 @@ def test_cleanup_rejects_conflicts_before_deleting_any_output(tmp_path, monkeypa
         assert descendant.is_symlink() and descendant.read_bytes() == b"input"
 
 
-@pytest.mark.parametrize("route", ["discovery", "fresh", "frozen", "changed"])
+@pytest.mark.parametrize("route", ["discovery", "fresh", "frozen"])
 def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp_path, monkeypatch, route):
     from kkrunner.files.availability import snapshot_result_files, capture_local_manifest, materialize_local_manifest
     from kkrunner.files import versions
@@ -166,14 +116,9 @@ def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp
         discovered, observed = discover_result_files(files)
     else:
         observed = FileVersion.capture(stream, digest=False)
-        discovered = files if route == "fresh" else materialize_local_manifest(files)
+        discovered = materialized = files if route == "fresh" else materialize_local_manifest(files)
         if route != "fresh":
             assert discovered.input.version is discovered.outputs.stdout.version is None
-        if route == "changed":
-            stream.write_text("changed after parsing")
-            with pytest.raises(FileVersionCaptureError, match="File identity changed before capture"):
-                capture_local_manifest(discovered, versions={str(stream): observed})
-            return
         if route == "frozen":
             (tmp_path / "out1.dat").write_text("appeared after discovery")
         with monkeypatch.context() as patch:
@@ -209,6 +154,10 @@ def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp
     assert all(version.is_current(path) for path, version in captured.outputs.versions_by_path().items())
     assert set(map(Path, captured.outputs.versions_by_path())) == {stream, output, literal}
     assert captured.outputs.uncollected == files.outputs.uncollected
+    if route == "frozen":
+        stream.write_text("changed after parsing")
+        with pytest.raises(FileVersionCaptureError, match="File identity changed before capture"):
+            capture_local_manifest(materialized, versions={str(stream): observed})
 
 
 @pytest.mark.parametrize("kind", ["pattern", "tree"])

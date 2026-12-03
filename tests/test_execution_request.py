@@ -346,7 +346,42 @@ def test_literal_and_pattern_cleanup_and_discovery_keep_distinct_roles(tmp_path,
         *([[str(literal), "file"]] if role in ("literal", "both") else []),
         *([[str(literal), "pattern"]] if role != "literal" else []),
     ]
+    if role == "both":
+        # The same literal/pattern cleanup also covers exact, tree and pattern
+        # protection, including names with glob metacharacters.
+        protected = ("input.dat", "cache.dat", "restart-1.pot", "inputs[1]/data.dat")
+        stale = ("output.dat", "result-2.dat", "result-1.pot", "missing1.dat", "stdin1.dat")
+        for name in (*protected, *stale, "stdout", "outside/original.bin"):
+            path = tmp_path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(name)
+        missing, stdin = tmp_path / "missing[1].dat", tmp_path / "stdin[1].dat"
+        link = tmp_path / "result-link.dat"
+        link.symlink_to(tmp_path / "outside/original.bin")
+        request.update(output_file=str(tmp_path / "stdout"), stdin=str(stdin))
+        request["protected_declarations"] = [
+            *([str(tmp_path / name), "file"] for name in (*protected[:2], missing.name)),
+            [str(tmp_path / "restart-*.pot"), "pattern"], [str(tmp_path / "inputs[1]"), "tree"],
+        ]
+        request["output_declarations"].extend([str(tmp_path / name), "pattern"] for name in ("**/*.dat", "result-*", "*.pot"))
+        for path in (tmp_path / "input.dat", tmp_path / "restart-1.pot", missing, stdin):
+            with pytest.raises(ValueError, match="conflicts with input/cache"):
+                prepare_target_outputs(dict(request, output_file=str(path)))
+        for path in (missing, tmp_path / "input.dat", tmp_path / protected[-1]):
+            with pytest.raises(ValueError, match="conflicts with input/cache"):
+                prepare_target_outputs(dict(request, output_declarations=[*request["output_declarations"],
+                    [str(tmp_path / "output.dat"), "file"], [str(path), "file"]]))
+        assert all((tmp_path / name).read_text() == name for name in (*protected, *stale))
+        assert not missing.exists() and not stdin.exists()
+        missing.write_text("primary")
+        stdin.write_text("stdin")
     prepare_target_outputs(request)
+    if role == "both":
+        assert not link.is_symlink() and (tmp_path / "outside/original.bin").read_text() == "outside/original.bin"
+        assert all((tmp_path / name).read_text() == name for name in protected)
+        assert not any((tmp_path / name).exists() for name in stale)
+        assert (tmp_path / "stdout").read_text() == "stdout"
+        assert missing.read_text() == "primary" and stdin.read_text() == "stdin"
     # Named streams are opened by the producer, not removed by generic cleanup.
     assert literal.exists() is (role in ("input", "stdout"))
     assert member.exists() is (role == "literal")
