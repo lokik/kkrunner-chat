@@ -267,19 +267,19 @@ class RunRecord:
             return "status"
         return "recover" if self.is_active and self.state == RunState.SUBMITTING else None
 
-    def collection_phase(self, *, explicit=False):
-        """Return the pending phase, a phase to reopen on explicit retry, or None."""
+    def collection_pending(self, *, explicit=False):
+        """Whether collection or cancelled processing needs file ownership."""
         if self.state.is_terminal and (
             self.file_state.is_finalizing or (
                 self.state == RunState.CANCELLED
                 and self.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
             )
         ):
-            return self.file_state
+            return True
         if not explicit or self.file_state == RunFileState.DONE or self.files.outputs.captured_at is not None:
-            return None
+            return False
         if self.file_state == RunFileState.FAILED:
-            return RunFileState.FINALIZING
+            return True
         if not self.state.is_terminal:
             raise ValueError("File collection requires a confirmed exit")
         raise ValueError("Backend output has not been confirmed ready for collection")

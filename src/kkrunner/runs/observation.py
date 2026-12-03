@@ -100,7 +100,7 @@ def apply_file_observation(record, *, status=None, before=None, collect=False,
     if status is not None and (status.output_pending is not None or not record.native_observation_pending):
         record = record.update_native(status, before=before)
         status = None
-    if status is None and not record.collection_phase():
+    if status is None and not record.collection_pending():
         return record
     with ExitStack() as ownership:
         owned = None
@@ -112,7 +112,7 @@ def apply_file_observation(record, *, status=None, before=None, collect=False,
                 record = record.update_native(status, before=before, recover_unobserved=owned is not None)
             elif owned is not None:
                 record = resolve_record(record, store)
-        if owned is not None and record.collection_phase():
+        if owned is not None and record.collection_pending():
             return finish_observed_files(
                 record, ownership, collect=collect, retrieve_ended=retrieve_ended,
             )
@@ -166,11 +166,11 @@ def _refresh_owned(record, *, retrieve_ended):
             raise
 
         # A stale completion request does not become a native status query.
-        query = None if record.collection_phase() else latest.native_query
+        query = None if record.collection_pending() else latest.native_query
         if owned is not None:
             if query == "recover":
                 latest, query = _recover_submission_owned(latest)
-            if latest.collection_phase():
+            if latest.collection_pending():
                 return finish_observed_files(latest, ownership, retrieve_ended=retrieve_ended), None
         return latest, query
 
@@ -194,7 +194,7 @@ def refresh_records(records, *, already_read=False, retrieve_ended=False):
         while True:
             query = record.native_query
             if (record.file_state == RunFileState.PREPROCESSING
-                    or record.collection_phase() or query == "recover"):
+                    or record.collection_pending() or query == "recover"):
                 record, query = _refresh_owned(record, retrieve_ended=retrieve_ended)
                 break
             if query or fresh:

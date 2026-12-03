@@ -723,7 +723,7 @@ def test_collection_preserves_previous_identity(tmp_path, case):
             mapping=FileMapping(local, remote), output_sync=FileSyncPolicy.CHANGED if case == "retained" else FileSyncPolicy.ALWAYS),
     )
     if case == "same":
-        record = record.update_native(ExecutionStatus(RunState.RUNNING)).update_files(file_state=RunFileState.WAITING)
+        record = record.update_native(ExecutionStatus(RunState.RUNNING))
     record = record.update_native(ExecutionStatus(RunState.CANCELLED if case == "same" else RunState.FINISHED,
                                                 return_code=None if case == "same" else 0))
     confirmed, error = finish_files(record)
