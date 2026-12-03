@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import shutil
 import sys
-from tempfile import NamedTemporaryFile
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from kkrunner.runs.manager import RunManager
@@ -70,20 +69,18 @@ def _archive(source, destination):
     if not source.is_dir():
         raise FileNotFoundError(f"No run store at {source}")
 
-    # Publish only a complete ZIP, without replacing an existing destination.
-    with NamedTemporaryFile(dir=destination.parent, delete=False) as stream:
-        temporary = Path(stream.name)
-        try:
+    # Open exclusively before cleanup can remove anything.
+    stream = open(destination, "xb", opener=lambda path, flags: os.open(path, flags, 0o600))
+    try:
+        with stream:
             with ZipFile(stream, "w", compression=ZIP_DEFLATED) as archive:
                 _write_tree(archive, source, source)
             stream.flush()
             os.fsync(stream.fileno())
-            stream.close()
-            os.link(temporary, destination)
-            fsync_directory(destination.parent)
-        finally:
-            stream.close()
-            temporary.unlink()
+        fsync_directory(destination.parent)
+    except BaseException:
+        destination.unlink()
+        raise
     return destination
 
 
