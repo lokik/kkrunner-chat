@@ -17,7 +17,7 @@ from threading import Condition, RLock
 
 from kkrunner.backends.contracts import ObservationUnavailable, confirm_submission
 from kkrunner.client import backend_execution
-from kkrunner.client.output import OutputObservers, output_receiver
+from kkrunner.client.output import OutputObservers, output_receiver, output_options
 
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState
 from kkrunner.files.streams import _close_distinct
@@ -205,16 +205,6 @@ class Run:
     def _publish_status(self, status, *, before=None, backend_id=None):
         return self._commit_record(RunRecord.update_native, status, before=before, backend_id=backend_id,
                                    recover_unobserved=self._call is None and self._release_files is not None)
-
-    def _configure_observation(self, *, starting=False):
-        record = self._record
-        stdout, stderr = record.files.outputs.stream_paths(remote=not record.execution.target.is_local)
-        return {
-            "stdout_path": stdout,
-            "stderr_path": stderr,
-            "stdout_offset": 0 if starting or stdout is not None else None,
-            "stderr_offset": 0 if starting or stderr is not None else None,
-        }
 
     def _finish(self, *, handles=(), error=None, complete=True):
         """Close acquired resources once; only an observer consumes the result."""
@@ -617,11 +607,11 @@ class Run:
             retired, close_interrupt = self._retire_observation()
 
         lost = False
-        if reply is None or call is not None and reply[0].output_pending is None:
+        if reply is None:
             current = self.record
             if retired is not None and current.execution.backend_id is not None:
                 reply, before = retired, current
-            elif monitor and reply is None and isinstance(failure, Exception) and current.native_query == "status":
+            elif monitor and isinstance(failure, Exception) and current.native_query == "status":
                 try:
                     reply = backend_execution.recover_observation(current.execution, failure, observe_status=call is None)
                 except Exception:
@@ -642,8 +632,7 @@ class Run:
         if monitor and delivery is not None:
             try:
                 backend_execution.complete_output(
-                    before.execution.target, delivery, self._output_observers.emit_bytes,
-                    state=status.state, failure_phase=status.failure_phase,
+                    before.execution.target, status, delivery, self._output_observers.emit_bytes,
                     output_pending=False if status is before else status.output_pending,
                     subscription=self._output_observers, follow_options=follow_options, lost=lost,
                     replay=interrupted is close_interrupt is None and (failure is None or isinstance(failure, Exception)),
@@ -694,7 +683,9 @@ class Run:
         accepted = None
         error = self._exception = None
         try:
-            follow_options = self._configure_observation(starting=starting)
+            record = self._record
+            follow_options = output_options(*record.files.outputs.stream_paths(
+                remote=not record.execution.target.is_local), from_start=True, live=starting)
             with self._control_lock:
                 prelaunch = self._cancel_future if starting else None
                 self._native_scope = "open"
