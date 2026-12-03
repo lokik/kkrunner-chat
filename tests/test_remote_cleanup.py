@@ -1,4 +1,4 @@
-from tests._helpers import named_outputs, ordinary_outputs
+from tests._helpers import named_outputs
 from kkrunner.files import OutputFiles
 """Guarded remote deletion operates on exact persisted files, without a remote install."""
 from types import SimpleNamespace

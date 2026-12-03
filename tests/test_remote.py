@@ -3,12 +3,12 @@ from kkrunner.execution import ExecutionStatus
 from kkrunner.files import queries
 from tests._helpers import paired_directories
 from tests._helpers import ordinary_outputs
-from ._helpers import input_version, input_versions
+from ._helpers import input_version
 from tests._helpers import execution_configuration, configured_run
 
 import kkrunner.client.file_session as file_session_module
 from kkrunner.files import OutputFiles
-from ._helpers import attached_file_fixture, file_fixture
+from ._helpers import file_fixture
 from ._helpers import mapped_file_session, discover_and_collect
 
 import sys
