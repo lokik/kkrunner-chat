@@ -483,7 +483,7 @@ def test_failed_discovery_never_starts_or_retries_transfer(tmp_path, monkeypatch
         # baselines, preserving published files and older diagnostics.
         previous = replace(entry("old*", kind="pattern"), availability_state="failed", availability_message="previous error")
         published = replace(entry("stdout"), availability_state="available")
-        literal = entry("first-one.dat")
+        literal = replace(bad, kind="file")
         remote_failed = FileEntry(remote_path="/remote/failed*", kind="pattern", availability_state="failed", availability_message="older error")
         cache = entry("cache", kind="tree")
         scratch = entry("scratch", kind=kind)

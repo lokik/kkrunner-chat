@@ -166,6 +166,9 @@ def test_corrupt_history_requires_explicit_recovery(tmp_path, damage, newest, ac
     errors = []
     assert store.runs(**listing, on_error=errors.append) == (good,)
     assert len(errors) == 1
+    limited = []
+    assert store.runs(**listing, limit=1, on_error=limited.append) == (good,)
+    assert [error.path for error in limited] == [errors[0].path]
     assert [path.read_bytes() for path in damaged_paths] == original
 
     if damage != "invalid":

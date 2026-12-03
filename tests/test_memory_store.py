@@ -221,14 +221,12 @@ def test_history_order_filters_and_limits_with_timestamp_ties(tmp_path, store):
     with pytest.raises(ValueError):
         store.runs(limit=-1)
     if store.durable:
-        from kkrunner.runs import CorruptRunRecord
-
         running = next(record for record in records if record.is_active)
         for newest in (False, True):
             history = store.runs(active=False, newest=newest)
-            good, bad, *_, skipped = history
-            bad_path, skipped_path = store._path(bad), store._path(skipped)
-            original = {path: path.read_bytes() for path in (bad_path, skipped_path)}
+            good, *_, skipped = history
+            skipped_path = store._path(skipped)
+            original = skipped_path.read_bytes()
             try:
                 skipped_path.write_text("invalid json")
                 assert good in store.runs(active=False, newest=newest, limit=2)
@@ -236,15 +234,8 @@ def test_history_order_filters_and_limits_with_timestamp_ties(tmp_path, store):
                 running = store._update(running, lambda current: replace(current, message=str(newest)))
                 proposed = RunRecord.new(directory=tmp_path, files=running.files)
                 assert RunManager(store).conflicts(proposed) == (running,)
-                bad_path.write_text("invalid json")
-                with pytest.raises(CorruptRunRecord):
-                    store.runs(active=False, newest=newest, limit=1)
-                errors = []
-                assert store.runs(active=False, newest=newest, limit=1, on_error=errors.append) == (good,)
-                assert [error.path for error in errors] == [bad_path]
             finally:
-                for path, data in original.items():
-                    path.write_bytes(data)
+                skipped_path.write_bytes(original)
 
 
 def test_reservations_bind_only_on_success_and_distinguish_store_identity(tmp_path, monkeypatch, store):
