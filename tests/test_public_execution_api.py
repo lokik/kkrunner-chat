@@ -325,8 +325,8 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
     def preprocess():
         assert run.file_state == RunFileState.PREPROCESSING and not source.exists()
         assert run.record.store is store
+        assert run.refresh() == RunState.NEW and run.file_state == RunFileState.PREPROCESSING
         if peer:
-            assert peer.refresh((run.record,))[0].file_state == RunFileState.PREPROCESSING
             competitor = Run.create(ExecutionSpec.from_declarations(("unused",), directory=tmp_path,
                 input_file=source, output_file="other.out"), tracked=peer)
             with monkeypatch.context() as patch:
