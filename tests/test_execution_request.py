@@ -43,8 +43,7 @@ def mapped_request(spec, *, selected_entries=(), **options):
     return project_request(spec, directory, files, selected={entry.remote_path: entry for entry in selected_entries}, **options)
 
 
-@pytest.mark.parametrize("selection", [(), ("input.dat", "restart.dat")])
-def test_remote_request_maps_only_selected_inputs_and_protects_declarations(tmp_path, selection, monkeypatch):
+def test_remote_request_maps_only_selected_inputs_and_protects_declarations(tmp_path, monkeypatch):
     source = tmp_path / "output.dat"
     with source.open("wb") as stream:
         stream.write(b"before submission")
@@ -57,51 +56,51 @@ def test_remote_request_maps_only_selected_inputs_and_protects_declarations(tmp_
                          FileSpec("absent[1]", kind="directory", optional=True)), output_file=stream,
             cache_files=("restart*", FileSpec("cache[1]", kind="directory")),
         )
-        selected = (FileEntry(tmp_path / name, "/remote/job/" + name) for name in selection)
-        config = BackendConfig("psij", {"executor_name": "pbs", "url": "local://pbs"})
-        request = mapped_request(spec, selected_entries=selected, backend=config,
-                                 detached=True, submission_key="test-run")
-        assert request["backend_options"] == dict(config.options)
-        assert request["submission_key"] == "test-run" and request["detached"] is True
-        assert request["mpi_uses_stdin"] is False
-        assert json.loads(json.dumps(request)) == request
-        assert not {"staging", "local_root", "client_sync"} & request.keys()
-        assert request["directory"] == "/remote/job"
-        assert request["output_file"] == "/remote/job/output.dat"
-        assert spec.stdout is stream
-        assert request["argv"] == ["program", *(
-            "/remote/job/" + name if name in selection else name
-            for name in ("input.dat", "restart.dat", "unmapped.dat"))]
-        assert request["mpi_argv"] == ["parallel",
-            "/remote/job/input.dat" if selection else str(tmp_path / "input.dat")]
-        assert request["protected_declarations"] == [
-            *([ "/remote/job/" + name, "file"] for name in selection),
-            *([] if selection else [["/remote/job/input.dat", "file"]]),
-            ["/remote/job/absent.dat", "file"], ["/remote/job/absent[1]", "tree"],
-            ["/remote/job/restart*", "pattern"],
-            ["/remote/job/cache[1]", "tree"],
-        ]
-        assert "input_file" not in request
+        for selection in ((), ("input.dat", "restart.dat")):
+            selected = (FileEntry(tmp_path / name, "/remote/job/" + name) for name in selection)
+            config = BackendConfig("psij", {"executor_name": "pbs", "url": "local://pbs"})
+            request = mapped_request(spec, selected_entries=selected, backend=config,
+                                     detached=True, submission_key="test-run")
+            assert request["backend_options"] == dict(config.options)
+            assert request["submission_key"] == "test-run" and request["detached"] is True
+            assert request["mpi_uses_stdin"] is False
+            assert json.loads(json.dumps(request)) == request
+            assert not {"staging", "local_root", "client_sync"} & request.keys()
+            assert request["directory"] == "/remote/job"
+            assert request["output_file"] == "/remote/job/output.dat"
+            assert spec.stdout is stream
+            assert request["argv"] == ["program", *(
+                "/remote/job/" + name if name in selection else name
+                for name in ("input.dat", "restart.dat", "unmapped.dat"))]
+            assert request["mpi_argv"] == ["parallel",
+                "/remote/job/input.dat" if selection else str(tmp_path / "input.dat")]
+            assert request["protected_declarations"] == [
+                *([ "/remote/job/" + name, "file"] for name in selection),
+                *([] if selection else [["/remote/job/input.dat", "file"]]),
+                ["/remote/job/absent.dat", "file"], ["/remote/job/absent[1]", "tree"],
+                ["/remote/job/restart*", "pattern"],
+                ["/remote/job/cache[1]", "tree"],
+            ]
+            assert "input_file" not in request
         assert spec.argv == ("program", "input.dat", "restart.dat", "unmapped.dat")
         assert spec.files.input.local_path == str(tmp_path / "input.dat")
         assert source.read_bytes() == b""
         stream.flush()
         assert source.read_bytes() == b"before submission"
-    if not selection:
-        from kkrunner.files.paths import file_path
-        from types import SimpleNamespace
+    from kkrunner.files.paths import file_path
+    from types import SimpleNamespace
 
-        monkeypatch.setenv("HOME", str(tmp_path / "home"))
-        named = SimpleNamespace(name="output.dat")
-        assert file_path(named, tmp_path, required=True) == str(source)
-        named.name = "~/output.dat"
-        assert file_path(named, tmp_path) == str(tmp_path / "~/output.dat")
-        assert file_path(named.name, tmp_path) == str(tmp_path / "home/output.dat")
-        assert file_path(Path("subdir/result.dat"), tmp_path) == str(tmp_path / "subdir/result.dat")
-        assert file_path(None, tmp_path, required=True) is None
-        assert file_path(object(), tmp_path) is None
-        with pytest.raises(ValueError, match="named file"):
-            file_path(object(), tmp_path, required=True)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    named = SimpleNamespace(name="output.dat")
+    assert file_path(named, tmp_path, required=True) == str(source)
+    named.name = "~/output.dat"
+    assert file_path(named, tmp_path) == str(tmp_path / "~/output.dat")
+    assert file_path(named.name, tmp_path) == str(tmp_path / "home/output.dat")
+    assert file_path(Path("subdir/result.dat"), tmp_path) == str(tmp_path / "subdir/result.dat")
+    assert file_path(None, tmp_path, required=True) is None
+    assert file_path(object(), tmp_path) is None
+    with pytest.raises(ValueError, match="named file"):
+        file_path(object(), tmp_path, required=True)
 
 
 def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
@@ -148,11 +147,8 @@ def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
         assert request["protected_declarations"] == [[str(tmp_path / "input"), "file"]]
 
 
-@pytest.mark.parametrize("form, build", [
-    ("string", local_execution_request), ("path", mapped_request),
-    ("iterator", local_execution_request), ("iterator", mapped_request),
-])
-def test_command_and_file_declarations_are_normalized_once(tmp_path, form, build):
+@pytest.mark.parametrize("form", ["string", "path", "iterator"])
+def test_command_and_file_declarations_are_normalized_once(tmp_path, form):
     from kkrunner.backends.support.messages import validate_request
 
     cache = FileSpec("cache.bin", optional=True)
@@ -184,16 +180,19 @@ def test_command_and_file_declarations_are_normalized_once(tmp_path, form, build
     assert [Path(e.local_path).name for e in ordinary_outputs(spec.files.outputs)] == ["result.dat"]
     assert Path(spec.files.outputs.caches[0].local_path).name == str(cache)
     assert spec.files.outputs.caches[0].optional
-    request = build(spec)
-    assert request["argv"] == list(spec.argv) and request["mpi_argv"] == list(spec.mpi_argv)
-    before = json.loads(json.dumps(request))
-    assert validate_request(request) is None and request == before
-    if form == "iterator":
-        assert request["mpi"]["launcher"] == list(mpi_config)
-        with pytest.raises(ValueError, match="must be required"):
-            validate_request(dict(request, mpi=dict(request["mpi"], required=False)))
-        request["mpi"]["launcher"].append("extra")
-        assert spec.mpi.launcher == mpi_config
+    builders = (local_execution_request, mapped_request) if form == "iterator" else (
+        (local_execution_request,) if form == "string" else (mapped_request,))
+    for build in builders:
+        request = build(spec)
+        assert request["argv"] == list(spec.argv) and request["mpi_argv"] == list(spec.mpi_argv)
+        before = json.loads(json.dumps(request))
+        assert validate_request(request) is None and request == before
+        if form == "iterator":
+            assert request["mpi"]["launcher"] == list(mpi_config)
+            with pytest.raises(ValueError, match="must be required"):
+                validate_request(dict(request, mpi=dict(request["mpi"], required=False)))
+            request["mpi"]["launcher"].append("extra")
+            assert spec.mpi.launcher == mpi_config
 
 
 @pytest.mark.parametrize("backend, invalid", [

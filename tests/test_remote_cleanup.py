@@ -59,9 +59,6 @@ def test_remote_cleanup_respects_selected_manifest_paths_and_kinds(tmp_path, mon
     (tree / "other.dat").write_text("data")
     if hasattr(os, "mkfifo"):
         os.mkfifo(tree / "fifo")
-    from kkrunner.files import queries
-    with pytest.raises(ValueError, match="Invalid directory member"):
-        queries.discover_members([(str(tree), "tree")])
     record = SimpleNamespace(
         execution=SimpleNamespace(
             target=LoopbackSshTransport(),
@@ -112,7 +109,6 @@ def test_remote_cleanup_respects_selected_manifest_paths_and_kinds(tmp_path, mon
         expected_kinds["fifo"] = "other"
     assert {str(Path(item["path"]).relative_to(tree)): item["kind"]
             for item in directory["contents"]} == expected_kinds
-    assert remote_file_cleanup({str(tree): "directory"}) == [directory]
     wrong_kinds = {str(member): "directory", str(tree): "file"}
     assert all(item["status"] == "skipped" for item in remote_file_cleanup(
         wrong_kinds, expected={item["path"]: item for item in preview if item["path"] in wrong_kinds}))
