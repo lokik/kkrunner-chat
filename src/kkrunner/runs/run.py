@@ -591,10 +591,10 @@ class Run:
             finally:
                 self._observer = None
 
-        replay_only = monitor and call is None and not before.native_observation_pending
+        observe_native = call is not None or before.native_observation_pending
         reply = failure = interrupted = None
         try:
-            if monitor and not replay_only and not (stoppable and self._observation_stopped):
+            if monitor and observe_native and not (stoppable and self._observation_stopped):
                 reply, failure, interrupted = wait_on_client_loop(
                     observe, backend_execution.follow_native, before.execution, self._output_observers.emit_bytes,
                     subscription=self._output_observers, follow_options=follow_options, call=call,
@@ -605,19 +605,17 @@ class Run:
             retired, close_interrupt = self._retire_observation()
 
         lost = False
-        if reply is None and not replay_only:
+        if reply is None and observe_native:
             current = self.record
             if retired is not None and current.execution.backend_id is not None:
                 reply, before = retired, current
             elif monitor and isinstance(failure, Exception) and current.native_query == "status":
-                try:
+                with suppress(Exception):
                     reply = backend_execution.recover_observation(current.execution, failure, observe_status=call is None)
-                except Exception:
-                    pass
                 if reply is not None:
                     before, lost = current, True
         stopped = failure is None or isinstance(failure, asyncio.CancelledError) and stoppable and self._observation_stopped
-        status, delivery = reply or (None, None)
+        status, delivery = reply or (None, None if observe_native else {})
         if status is not None and status.state.is_terminal:
             if status is not accepted or status.output_pending is None:
                 interrupted = self._record_received(self._publish_status, status, before=before, interrupted=interrupted)
@@ -627,12 +625,11 @@ class Run:
                 partial(self._commit_record, RunRecord.observation_lost, message=message),
                 status, before=before, interrupted=interrupted,
             )
-        if monitor and (replay_only or delivery is not None):
-            delivery = {} if replay_only else delivery
+        if monitor and delivery is not None:
             try:
                 backend_execution.complete_output(
                     before.execution.target, status or before, delivery, self._output_observers.emit_bytes,
-                    output_pending=False if replay_only else status.output_pending,
+                    output_pending=status.output_pending if status is not None else False,
                     subscription=self._output_observers, follow_options=follow_options, lost=lost,
                     replay=interrupted is close_interrupt is None and (failure is None or isinstance(failure, Exception)),
                     wait=partial(run_on_client_loop_sync, observe),
@@ -647,10 +644,11 @@ class Run:
                 _logger.warning("Output delivery failed: %s", failure.output_error)
             elif self.state.is_terminal and isinstance(failure, Exception):
                 _logger.warning("Output observation interrupted: %s", failure)
-        if monitor and interrupted is not None:
-            raise interrupted from failure
-        if monitor and not stopped and not isinstance(failure, Exception):
-            raise failure
+        if monitor:
+            if interrupted is not None:
+                raise interrupted from failure
+            if not stopped and not isinstance(failure, Exception):
+                raise failure
         return interrupted or close_interrupt
 
     def _retire_observation(self):
