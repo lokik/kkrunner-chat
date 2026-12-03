@@ -13,19 +13,6 @@ from kkrunner.execution import MpiSpec
 from kkrunner.backends.support import process as mpi_runtime
 
 
-def prepared_argv(monkeypatch, tmp_path, mpi, *available):
-    """Use a real relative PATH on the execution host, not a second lookup mock."""
-    for name in ("serial", "parallel", *available):
-        path = tmp_path / name
-        path.touch()
-        path.chmod(0o755)
-    monkeypatch.setenv("PATH", ".")
-    argv, _, _ = mpi_runtime.prepare_mpi({"argv": ["serial"], "mpi_argv": ["parallel"],
-                                        "directory": str(tmp_path),
-                                        "mpi_uses_stdin": True, "mpi": asdict(mpi)})
-    return tuple(argv)
-
-
 @pytest.mark.parametrize("slurm, available, expected, count, affinity", [
     (True, ("srun", "mpirun"), "srun", True, None),
     (True, ("mpirun", "mpiexec"), "mpirun", True, None),
@@ -45,10 +32,40 @@ def test_mpi_launcher_selection_and_probe_order(monkeypatch, tmp_path, slurm, av
             monkeypatch.delattr(os, "sched_getaffinity", raising=False)
         else:
             monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: affinity, raising=False)
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    for name in ("serial", "parallel", *available):
+        path = second / name
+        path.touch()
+        path.chmod(0o755)
+    blocked = first / "serial"
+    blocked.touch()
+    blocked.chmod(0o644)
+    monkeypatch.setenv("PATH", os.pathsep.join(("first", "second", "first")))
     options = () if count in (True, "auto") else ("-n" if slurm else "-np", str(count))
-    assert prepared_argv(monkeypatch, tmp_path, MpiSpec.from_value(count), *available) == (
+    request = dict(argv=["serial"], mpi_argv=["parallel"], directory=str(tmp_path),
+                   mpi_uses_stdin=True, mpi=asdict(MpiSpec.from_value(count)))
+    assert tuple(mpi_runtime.prepare_mpi(request)[0]) == (
         ("serial",) if expected == "serial" else (expected, *options, "parallel")
     )
+    if expected == "serial" and os.name == "posix":
+        def prepare(name="serial"):
+            return mpi_runtime.prepare_mpi({"argv": [name], "directory": str(tmp_path)})[0]
+
+        for name in ("./second/serial", "second/serial"):
+            assert prepare(name) == [name]
+        with monkeypatch.context() as patch:
+            patch.setenv("PATH", "elsewhere")
+            with pytest.raises(FileNotFoundError, match="Executable not found"):
+                prepare()
+            assert prepare("./second/serial") == ["./second/serial"]
+        (second / "serial").unlink()
+        with pytest.raises(PermissionError, match="not runnable"):
+            prepare()
+        blocked.unlink()
+        with pytest.raises(FileNotFoundError, match="Executable not found"):
+            prepare()
 
 
 def test_mpi_spec_distinguishes_required_auto_and_explicit_launchers(tmp_path):

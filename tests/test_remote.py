@@ -549,21 +549,25 @@ def test_mapped_result_download_respects_source_root(tmp_path, inside, tree):
     files = FileManifest(
         outputs=OutputFiles(declarations=(FileEntry(destination, mapped, kind="tree" if tree else "file"),)),
         mapping=FileMapping(local, remote), output_sync=FileSyncPolicy.ALWAYS)
-    session = file_fixture(_OperationLoopbackTransport(), files)
-    status = ExecutionStatus(RunState.FINISHED, return_code=0)
+    from kkrunner.runs.records import RunRecord
+    from kkrunner.runs.processing import finish_files
+
+    record = RunRecord.new(directory=local, remote_directory=remote, target=_OperationLoopbackTransport(),
+                           files=files).update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+    completed, error = finish_files(record)
+    outputs = completed.files.outputs
     if inside:
-        result = discover_and_collect(session, status, sync=False)
+        assert error is None
         assert (destination / "data" if tree else destination).read_bytes() == b"payload"
-        assert ordinary_outputs(result.outputs)[0].availability_state == "available"
+        assert ordinary_outputs(outputs)[0].availability_state == "available"
     else:
-        with pytest.raises(ValueError):
-            discover_and_collect(session, status, sync=False)
+        assert isinstance(error, ValueError)
         assert not destination.exists()
         if tree:
-            assert not ordinary_outputs(session.files.outputs)
-            failed, = session.files.outputs.failed_declarations
+            assert not ordinary_outputs(outputs)
+            failed, = outputs.failed_declarations
         else:
-            failed, = ordinary_outputs(session.files.outputs)
+            failed, = ordinary_outputs(outputs)
         assert failed.local_path == str(destination) and failed.availability_state == "failed"
     assert source.read_bytes() == b"payload"
 
