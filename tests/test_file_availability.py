@@ -216,7 +216,7 @@ def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp
     ("finished", None, 1, "skipped", None, False, True),
     ("cancelled", None, None, "skipped", None, False, True),
     ("failed", "execution", None, "skipped", None, False, True),
-    ("failed", "output", None, "failed", None, False, True),
+    ("finished", None, 0, "failed", "not published", False, True),
     ("finished", None, 0, "failed", "publisher lost", True, False),
     ("finished", None, 0, "failed", "", True, True),
     ("finished", None, 0, "failed", None, True, True),
@@ -233,32 +233,31 @@ def test_local_stream_discovery_preserves_producer_outcome(tmp_path, monkeypatch
         stdout=FileEntry(path, availability_state="pending")))
     status = ExecutionStatus(RunState(outcome), return_code=code,
         failure_phase=None if phase is None else FailurePhase(phase),
-        message="not published" if phase == "output" else None, file_error=producer_error)
+        file_error=producer_error)
 
     def unexpected(*args, **kwargs):
         pytest.fail("A known publication or cleanup failure must not start discovery")
 
-    if phase == "output":
+    if producer_error is not None:
         path.write_text("unpublished")
-        monkeypatch.setattr(availability, "discover_members", unexpected)
-    record = RunRecord.new(directory=tmp_path, files=files).update_native(status)
-    if cleanup and producer_error is None:
-        record = replace(record, file_failure_phase=FailurePhase.OUTPUT)
-    if cleanup:
+    if cleanup or producer_error is not None:
         monkeypatch.setattr(file_session, "validate_collection", unexpected)
+    record = RunRecord.new(directory=tmp_path, files=files).update_native(status)
     close_error = OSError("close failed") if cleanup else None
     finished, error = finish_files(record, close_error=close_error, collect=collect)
     assert finished.files.outputs.stdout.availability_state == expected
     assert (error is not None) == (expected == "failed")
-    if phase == "output":
-        assert finished.files.outputs.stdout.availability_message == "not published"
-        assert ordinary_outputs(finished.files.outputs)[0].availability_state == "skipped"
-    if cleanup:
+    assert (finished.state, finished.return_code, finished.failure_phase) == (status.state, code, status.failure_phase)
+    if cleanup or producer_error is not None:
         assert str(error) == finished.file_message == ("close failed" if producer_error is None else producer_error)
         assert finished.file_failure_phase == (FailurePhase.DISCOVERY if producer_error is None else FailurePhase.OUTPUT)
         assert finished.file_state.value == "failed"
+        assert finished.files.outputs.captured_at is None
         if producer_error is None:
             assert error is close_error
+        else:
+            assert path.read_text() == "unpublished"
+            assert finished.files.outputs.stdout.availability_message == producer_error
 
 
 @pytest.mark.parametrize("kind", ["pattern", "tree"])
