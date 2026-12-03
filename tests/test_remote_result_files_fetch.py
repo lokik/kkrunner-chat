@@ -413,6 +413,7 @@ def test_frozen_collection_preserves_published_members_and_requirements(tmp_path
 ])
 def test_failed_discovery_never_starts_or_retries_transfer(tmp_path, monkeypatch, role, failure):
     from kkrunner.files.queries import discover_members
+    from kkrunner.files import availability
     from kkrunner.files.availability import discover_result_files
     from kkrunner.files.fingerprints import FileFingerprint
 
