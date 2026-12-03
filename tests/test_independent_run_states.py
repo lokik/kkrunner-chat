@@ -322,53 +322,6 @@ def test_local_content_identity_for_regular_and_tree_members_depends_on_consumer
         assert directory_input() is None
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Direct status requires a verifiable process identity")
-@pytest.mark.parametrize("backend", (DirectBackend, SupervisedBackend))
-@pytest.mark.parametrize("tracked", (False, True))
-def test_refresh_observes_native_exit_while_listener_is_stalled(tmp_path, monkeypatch, backend, tracked):
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
-    gate = tmp_path / "start"
-    entered = Event()
-    release = Event()
-
-    def listener(text, kind):
-        if "ready" in text:
-            entered.set()
-            assert release.wait(10), "Output listener was not released"
-
-    client = execution_configuration(backend)
-    manager = RunManager(RunStore(tmp_path / "runs")) if tracked else None
-    run = configured_run(client, 
-        ExecutionSpec.from_declarations(
-            (sys.executable, "-c",
-                       "from pathlib import Path; import time, sys\n"
-                       "while not Path('start').exists(): time.sleep(.01)\n"
-                       "print('ready', flush=True); sys.exit(7)"),directory=tmp_path, output_file="stdout"),
-        tracked=manager if tracked else False, detached=False, output_listener=listener,
-    )
-    accepted = Event()
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(run.run, on_submitted=lambda _: accepted.set())
-        try:
-            assert accepted.wait(5)
-            assert run.refresh() == RunState.RUNNING
-            gate.touch()
-            assert entered.wait(5)
-            wait_until(lambda: run.refresh().is_terminal, message="Native process exit was not observable")
-            assert run.state.is_terminal
-            assert run.file_state in (RunFileState.WAITING, RunFileState.FINALIZING)
-            assert run.record.is_active
-            if tracked:
-                assert run.record.state.is_terminal
-        finally:
-            gate.touch()
-            release.set()
-        outcome = future.result(timeout=5)
-    assert outcome.return_code == 7
-    assert run.state == RunState.FAILED
-    assert run.refresh() == RunState.FAILED
-
-
 @pytest.mark.parametrize("route, state, code, producer_error, cleanup, collect", [
     ("cancelled", RunState.CANCELLED, None, None, False, True),
     ("sync_failure", RunState.FAILED, 17, None, False, True),

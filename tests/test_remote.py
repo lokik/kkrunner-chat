@@ -472,42 +472,37 @@ def test_remote_cache_transfers_only_changed_members_and_needed_directories(
             assert (local / name / "data").read_bytes() == (remote / name / "data").read_bytes()
 
 
-@pytest.mark.parametrize("initial", [None, "different length"])
-def test_missing_policy_never_overwrites_a_late_destination(tmp_path, initial, transfer_log):
+def test_missing_policy_never_overwrites_a_late_destination(tmp_path, transfer_log):
     from kkrunner.files import FileEntry, FileManifest
 
     local, remote = paired_directories(tmp_path)
-    local_file, remote_file = local / "result.dat", remote / "result.dat"
-    remote_file.write_text("remote")
-    destination, replacement = local_file, "local!"
-    if initial is not None:
-        destination.write_text(initial)
+    missing, existing = local / "missing.dat", local / "existing.dat"
+    for path in (missing, existing):
+        (remote / path.name).write_text("remote")
+    existing.write_text("different length")
     observed = []
 
     class Target(LoopbackFileTransfer):
         def call(self, operation, *args, **kwargs):
             result = super().call(operation, *args, **kwargs)
-            if operation.function is _query_files and str(remote_file) in args[0]:
+            if operation.function is _query_files and str(remote / missing.name) in args[0]:
                 observed.append(kwargs.get("digest", False))
-                if len(observed) == 1:
-                    destination.write_text(replacement)
+                for path in (missing, existing):
+                    path.write_text("local!")
             return result
 
-    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_file, remote_file),)),
+    files = FileManifest(outputs=OutputFiles(declarations=tuple(
+        FileEntry(path, remote / path.name) for path in (missing, existing))),
         mapping=FileMapping(local, remote), output_sync=FileSyncPolicy.MISSING)
     session = file_fixture(Target(), files)
-    status = ExecutionStatus(RunState.FINISHED, return_code=0)
-    if initial is None:
-        with pytest.raises(FileExistsError):
-            discover_and_collect(session, status, sync=False)
-    else:
-        discover_and_collect(session, status, sync=False)
-    assert observed == [False if initial is None else {str(remote_file): len(initial)}]
-    assert any(path == destination for _, path in transfer_log.downloads) == (initial is None)
-    entry, = ordinary_outputs(session.files.outputs)
-    assert entry.availability_state == ("failed" if initial is None else "skipped")
-    assert entry.version is None
-    assert destination.read_text() == replacement
+    with pytest.raises(FileExistsError):
+        discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0), sync=False)
+    assert observed == [{str(remote / existing.name): len("different length")}]
+    assert transfer_log.downloads == [(remote / missing.name, missing)]
+    assert {entry.local_path: (entry.availability_state, entry.version)
+            for entry in ordinary_outputs(session.files.outputs)} == {
+                str(missing): ("failed", None), str(existing): ("skipped", None)}
+    assert missing.read_text() == existing.read_text() == "local!"
 
 
 @pytest.mark.parametrize("inside", [False, True])
