@@ -29,7 +29,7 @@ from kkrunner.runs.processing import (
     finish_files,
 )
 from kkrunner.runs.records import RunRecord
-from kkrunner.runs.stores import claim_file_ownership, resolve_record
+from kkrunner.runs.stores import claim_file_ownership, resolve_record, store_for
 from kkrunner.support.client_loop import require_sync_caller, run_on_client_loop_sync, wait_on_client_loop
 from kkrunner.targets.contracts import Operation
 
@@ -61,7 +61,7 @@ class Run:
         output_listener=None,
     ):
         if process_result is not None and not record.processing_required:
-            raise ValueError("Result processing was not declared in RunRecord")
+            raise ValueError("A result callback requires processing_required=True")
         # Only a pending remote submission needs a frozen local mapping root.
         self._submission_root = (str(Path(spec.mapping.local_root or Path.home()).expanduser().resolve())
                                  if spec is not None and record.store is None and record.state == RunState.NEW
@@ -102,7 +102,6 @@ class Run:
 
         from kkrunner.runs.base import ExecutionSpec
         from kkrunner.runs.manager import RunManager
-        from kkrunner.runs.model import WorkingDirectory
         from kkrunner.backends import configured_backend
         from kkrunner.targets import configured_target, require_persistable_target
 
@@ -136,19 +135,14 @@ class Run:
             require_persistable_target(target)
         elif project_id is not None:
             raise ValueError("Project membership requires a tracked Run")
-        if processing_required is False and process_result is not None:
-            raise ValueError("A result callback requires processing_required=True")
-
         submission_key = uuid4().hex if manager is not None else None
 
-        files = spec.files
-        directory = WorkingDirectory(spec.directory)
         if not target.is_local:
             spec.require_named_files(message="Remote execution requires named files")
         record = RunRecord.new(
-            files=files, metadata=metadata,
+            files=spec.files, metadata=metadata,
             processing_required=process_result is not None if processing_required is None else processing_required,
-            directory=directory, target=target, backend=backend,
+            directory=spec.directory, target=target, backend=backend,
             run_id=run_id, project_id=project_id, submission_key=submission_key,
             detached=detached,
         )
@@ -310,10 +304,10 @@ class Run:
         record = self._record
         if self._spec is None or record.store is not None:
             raise SubmissionNotStarted("An observation-only Run cannot submit")
-        if record.state == RunState.CANCELLED and record.execution.backend_id is None:
-            self._preprocess = None
-            raise asyncio.CancelledError("Run was cancelled before submission")
         if not record.can_submit:
+            if record.state == RunState.CANCELLED and record.execution.backend_id is None:
+                self._preprocess = None
+                raise asyncio.CancelledError("Run was cancelled before submission")
             raise RuntimeError(f"Run is already {record.state.value}")
         from kkrunner.client.file_session import prepare_submission
 
@@ -378,15 +372,14 @@ class Run:
             )
         with self._lock:
             record = self._record
-            if self.manager is not None and record.state == RunState.CANCELLED:
-                raise asyncio.CancelledError("Run was cancelled before reservation")
             proposed = replace(record, files=files, execution=replace(record.execution, directory=directory)) if remote else record
             if self.manager is None:
-                # The resolved namespace is authoritative even if staging is cancelled.
                 self._record = proposed
                 return
-        # The prospective namespace is not authoritative until reservation commits.
-        self._claim_observation()
+            if record.state == RunState.CANCELLED:
+                raise asyncio.CancelledError("Run was cancelled before reservation")
+            # Claim before releasing the cancellation gate; publish only after reserve.
+            self._claim_observation()
         reserved = None
         try:
             reserved = self.manager.reserve(proposed)
@@ -410,17 +403,18 @@ class Run:
 
     def _claim_observation(self):
         with self._lock:
-            store = self._record.store
+            record = self._record
             if self._release_files is None:
-                default = self.manager.store if store is None and self.manager is not None else store
-                self._release_files = claim_file_ownership(self._record, default)[1].release if default is not None else lambda: None
-            try:
-                if store is not None:
-                    self._record = resolve_record(self._record, store)
-            except BaseException as exc:
-                self._exception = exc
-                self._release_observation()
-                raise
+                store = store_for(record, self.manager.store if self.manager is not None else None)
+                self._release_files = claim_file_ownership(record, store)[1].release if store is not None else lambda: None
+            if record.store is not None:
+                try:
+                    self._record = resolve_record(record, record.store)
+                except BaseException as exc:
+                    self._exception = exc
+                    self._release_observation()
+                    raise
+            return self._record
 
     def _release_observation(self):
         with self._lock:
@@ -434,18 +428,16 @@ class Run:
             raise RuntimeError("Run observation already completed; use a fresh handle")
         # A rejected claim has not started an observation and must not consume
         # this handle's resources. Only the owner may proceed.
-        self._claim_observation()
-        record = self._record
+        record = self._claim_observation()
         observe_native = record.is_active and record.native_observation_pending
-        if observe_native:
-            try:
-                if record.execution.backend_id is None:
-                    raise RuntimeError("Run has not been submitted")
-                if not record.execution.available:
-                    raise ValueError("Unsupported backend or transport; only local history is available")
-            except BaseException:
-                self._release_observation()
-                raise
+        try:
+            if observe_native and record.execution.backend_id is None:
+                raise RuntimeError("Run has not been submitted")
+            if observe_native and not record.execution.available:
+                raise ValueError("Unsupported backend or transport; only local history is available")
+        except BaseException:
+            self._release_observation()
+            raise
         if observe_native or (record.file_state.is_finalizing and self._output_observers.enabled
                               and record.execution.target.available):
             return self._execute()
