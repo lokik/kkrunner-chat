@@ -210,11 +210,7 @@ def drive_native(job, *, request=None, submit_only=False, on_submitted=None):
     """Isolate native observation from application file finalization."""
     from unittest.mock import patch
 
-    original = job._finish
-
-    def finish(*, handles=(), error=None, complete=True):
-        if not complete:
-            return original(handles=handles, error=error, complete=False)
+    def finish(*, error=None, **_):
         if error is not None:
             raise error
 
