@@ -320,7 +320,7 @@ def test_local_content_identity_for_regular_and_tree_members_depends_on_consumer
     finally:
         if stream is not None:
             stream.close()
-    assert result.return_code == 0
+    assert result.return_code == 0 and run._preprocess is None
     assert result.input_file == (None if mutated else str(source))
     assert result.output_file == str(output)
     assert run.record.files.outputs.captured_at is not None
