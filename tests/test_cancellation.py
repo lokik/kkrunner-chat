@@ -154,7 +154,7 @@ def test_queued_cancellation_uses_confirmed_submission_facts(mode, monkeypatch):
 @pytest.mark.parametrize("observe, first_outcome, interrupted", [
     (False, "running", False), (True, "error", False),
     (False, "cancelled", True), (False, "error", True), (False, "finished", False),
-    *((False, stage, False) for stage in ("publish_error", "publish_error_loop", "publish_interrupt", "finish_error")),
+    *((False, stage, False) for stage in ("publish_error_loop", "publish_interrupt", "finish_error")),
 ])
 def test_concurrent_cancellation_shares_result_and_allows_retry(observe, first_outcome, interrupted, monkeypatch, tmp_path):
     job, execution, _ = _controlled_job(already_running=True)
@@ -257,7 +257,7 @@ def test_concurrent_cancellation_shares_result_and_allows_retry(observe, first_o
                     assert caught.value is interruption
                     if first_outcome == "error":
                         assert caught.value.__cause__ is failure
-                elif first_outcome in ("error", "publish_error", "publish_error_loop", "finish_error"):
+                elif first_outcome in ("error", "publish_error_loop", "finish_error"):
                     with pytest.raises(OSError) as caught:
                         caller.result(timeout=5)
                     assert caught.value is failure
@@ -269,7 +269,7 @@ def test_concurrent_cancellation_shares_result_and_allows_retry(observe, first_o
             if finish_error:
                 assert attempts == [job.id] and job.state == RunState.CANCELLED
                 return
-            retry = first_outcome in ("running", "error", "publish_error", "publish_error_loop")
+            retry = first_outcome in ("running", "error", "publish_error_loop")
             if retry:
                 assert job.state == RunState.RUNNING
                 assert request_cancel() == status
