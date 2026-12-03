@@ -486,7 +486,8 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
 @pytest.mark.parametrize("role, policy, scenario", [
     ("output", "always", "changed"), ("cache", "always", "changed"),
     ("cache", "missing", "changed"), ("output", "always", "required"),
-    ("output", "always", "optional"),
+    ("output", "always", "optional"), ("output", "always", "failed"),
+    ("output", "always", "unknown_code"),
 ])
 def test_frozen_collection_preserves_published_members_and_requirements(tmp_path, role, policy, scenario):
     from kkrunner.files.versions import FileVersionCaptureError
@@ -498,12 +499,23 @@ def test_frozen_collection_preserves_published_members_and_requirements(tmp_path
     patterns = tuple(FileEntry(local / pattern, remote / pattern, kind="pattern",
                                optional=scenario == "optional")
                      for pattern in ("*-1.dat", "second-*.dat"))
+    literals = ()
+    if scenario != "changed":
+        optionalities = ((False, True), (True, False)) if scenario == "required" else ((scenario == "optional",),)
+        for index, flags in enumerate(optionalities):
+            path = local / f"previous-{index}"
+            path.write_text("previous result")
+            literals += tuple(FileEntry(path, remote / path.name, optional=flag) for flag in flags)
     files = FileManifest(outputs=OutputFiles(
-        declarations=patterns if role == "output" else (),
+        declarations=(*literals, *patterns) if role == "output" else (),
         caches=patterns if role == "cache" else ()),
         mapping=FileMapping(local, remote), output_sync=FileSyncPolicy(policy))
     session = file_fixture(LoopbackFileTransfer(), files)
-    frozen = discover_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0))
+    code = {"failed": 1, "unknown_code": None}.get(scenario, 0)
+    frozen = discover_fixture(session, ExecutionStatus(RunState.FAILED if code == 1 else RunState.FINISHED, return_code=code))
+    assert frozen.outputs.declarations is None
+    literal_paths = {entry.local_path for entry in literals}
+    assert {entry.local_path: entry.optional for entry in frozen.outputs.entries if entry.local_path in literal_paths} == dict.fromkeys(literal_paths, scenario != "required")
     version = None
     if scenario != "required":
         first.write_text(first.name)
@@ -539,7 +551,7 @@ def test_frozen_collection_preserves_published_members_and_requirements(tmp_path
         if role == "cache":
             assert all(entry.availability_state == "available" for entry in completed.outputs.caches)
         else:
-            assert [entry.availability_state for entry in completed.outputs.entries] == ["available", "skipped"]
+            assert [entry.availability_state for entry in completed.outputs.entries] == ["skipped"] * len(literal_paths) + ["available", "skipped"]
     versions = session.files.outputs.versions_by_path()
     if version is not None:
         assert versions[str(first)] == version
@@ -549,6 +561,10 @@ def test_frozen_collection_preserves_published_members_and_requirements(tmp_path
         assert first.read_text() == "another producer"
         assert second.read_text() == second.name
     assert not (local / "second-later.dat").exists()
+    for entry in session.files.outputs.entries:
+        if entry.local_path in literal_paths:
+            assert Path(entry.local_path).read_text() == "previous result"
+            assert entry.availability_state == ("failed" if scenario == "required" else "skipped")
 
 
 @pytest.mark.parametrize("role", ["output", "cache", "directory_only"])
