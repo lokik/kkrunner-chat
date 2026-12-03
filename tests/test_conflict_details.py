@@ -4,9 +4,9 @@ from tests._helpers import reserve_submitting
 from tests._helpers import named_outputs
 import pytest
 
-from kkrunner import ExecutionSpec, RunManager, RunStore
+from kkrunner import RunManager, RunStore
 from kkrunner.files import FileEntry, FileManifest, OutputFiles
-from kkrunner.runs.conflicts import FileReference, conflicting_files, file_reference_overlaps, submission_conflicts
+from kkrunner.runs.conflicts import FileReference, conflicting_files, submission_conflicts
 
 
 @pytest.mark.parametrize("memory, filesystem", [(False, "host"), (True, "shared"), (False, "separate")])

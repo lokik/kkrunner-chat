@@ -1,23 +1,18 @@
 from kkrunner.runs.run import Run
 from kkrunner import ExecutionSpec
 from kkrunner.execution import FailurePhase
-from kkrunner.runs import run as run_module
 from kkrunner.targets import LocalTarget
 from types import SimpleNamespace
-from kkrunner import MemoryRunStore
 from kkrunner.files import FileVersion
-from tests._helpers import selected_outputs
-from kkrunner.runs import observation as run_observation
-from tests._helpers import named_outputs, ordinary_outputs
+from tests._helpers import named_outputs
 from tests._helpers import execution_configuration, configured_run
 
 import kkrunner.client.file_session as file_session_module
 from kkrunner.files import OutputFiles
 
 
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 
-from tests._helpers import live_cancel
 
 import pytest
 
@@ -30,7 +25,7 @@ from kkrunner import RunState, RunStore
 from kkrunner.execution import ExecutionStatus
 from kkrunner.runs.manager import RunManager
 from kkrunner.runs.records import RunRecord
-from kkrunner.backends import DirectBackend, SupervisedBackend
+from kkrunner.backends import SupervisedBackend
 
 
 @pytest.mark.parametrize("stage", ["done", "discovering", "processed", "download_failed", "abandoned"])
