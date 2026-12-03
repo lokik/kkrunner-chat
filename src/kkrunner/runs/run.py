@@ -358,8 +358,9 @@ class Run:
 
         except BaseException as exc:
             return self._finish(handles=handles, error=exc, complete=False)
-        return self._execute(request=request, handles=handles, submit_only=submit_only,
-                                    on_submitted=on_submitted)
+        accepted, error = self._execute(request=request, submit_only=submit_only,
+                                        on_submitted=on_submitted)
+        return self._finish(handles=handles, error=error, complete=accepted and not submit_only)
 
     def _adopt_submission_namespace(self):
         """Resolve the namespace once and adopt it with the required reservation."""
@@ -435,10 +436,11 @@ class Run:
         except BaseException:
             self._release_observation()
             raise
+        error = None
         if observe_native or (record.file_state.is_finalizing and self._output_observers.enabled
                               and record.execution.target.available):
-            return self._execute()
-        return self._finish()
+            _, error = self._execute()
+        return self._finish(error=error)
 
     def run(self, *, validate_inputs=None, on_submitted=None):
         """Execute and wait in the calling thread."""
@@ -669,8 +671,8 @@ class Run:
                     _logger.warning("Backend observation cleanup failed: %s", error)
         return facts, interrupted or close_interrupt
 
-    def _execute(self, *, request=None, handles=(), on_submitted=None, submit_only=False):
-        """Coordinate launch, observation and finalization on the caller."""
+    def _execute(self, *, request=None, on_submitted=None, submit_only=False):
+        """Perform native operations and return (accepted, error)."""
         starting = request is not None
         accepted = None
         error = self._exception = None
@@ -709,7 +711,7 @@ class Run:
                 raise interrupted
         except BaseException as exc:
             error = exc
-        return self._finish(handles=handles, error=error, complete=(not starting or accepted is not None) and not submit_only)
+        return accepted is not None, error
 
     def _apply_observation(self, status, before, *, collect=False):
         """An independent observation may settle files only when no owner is active."""

@@ -193,14 +193,9 @@ def save_snapshot(record, *, backend_id=None, store=None, **fields):
 
 def drive_native(job, *, request=None, submit_only=False, on_submitted=None):
     """Isolate native observation from application file finalization."""
-    from unittest.mock import patch
-
-    def finish(*, error=None, **_):
-        if error is not None:
-            raise error
-
-    with patch.object(job, "_finish", finish):
-        job._execute(request=request, submit_only=submit_only, on_submitted=on_submitted)
+    _, error = job._execute(request=request, submit_only=submit_only, on_submitted=on_submitted)
+    if error is not None:
+        raise error
     return job.record
 
 
