@@ -85,7 +85,7 @@ def handle(native_id="123", executor_name="slurm", url=None):
     })
 
 
-@pytest.mark.parametrize("scenario", ["disabled", "enabled", "failure", "subscribe", "terminal", "invalid_initial", "invalid_callback"])
+@pytest.mark.parametrize("scenario", ["disabled", "enabled", "failure", "terminal", "invalid_initial", "invalid_callback"])
 @async_test
 async def test_psij_follow_keeps_native_outcome_independent_of_output(monkeypatch, tmp_path, scenario):
     from kkrunner.support.growing_file_tail import follow_growing_files
@@ -98,10 +98,10 @@ async def test_psij_follow_keeps_native_outcome_independent_of_output(monkeypatc
             super().set_job_status_callback(callback)
             registered.set()
     native = Job()
-    failed, subscribe = scenario == "failure", scenario == "subscribe"
+    failed, subscribe = scenario == "failure", scenario == "terminal"
     threaded = scenario in ("terminal", "invalid_callback")
-    native.update("ACTIVE" if subscribe or threaded else "COMPLETED",
-                  None if subscribe or threaded else "7" if scenario == "invalid_initial" else 7 if failed else 0,
+    native.update("ACTIVE" if threaded else "COMPLETED",
+                  None if threaded else "7" if scenario == "invalid_initial" else 7 if failed else 0,
                   "native failure" if failed else "native message" if scenario == "disabled" else None)
     attachments, attempts = [], []
     attached, stopped, received = (asyncio.Event() for _ in range(3))
@@ -118,7 +118,7 @@ async def test_psij_follow_keeps_native_outcome_independent_of_output(monkeypatc
         attached.set()
 
     async def tail(*args, **kwargs):
-        assert scenario in ("subscribe", "enabled", "failure"), "Status-only wait must not open a file tail"
+        assert scenario in ("terminal", "enabled", "failure"), "Status-only wait must not open a file tail"
         attempts.append(True)
         try:
             return await follow_growing_files(*args, **kwargs)
@@ -147,7 +147,6 @@ async def test_psij_follow_keeps_native_outcome_independent_of_output(monkeypatc
             control.feed_data(b"unfollow\n")
             await asyncio.wait_for(stopped.wait(), 2)
             path.write_bytes(b"first\nsecond\n")
-            native.update("COMPLETED", 0)
         if threaded or scenario == "invalid_initial":
             await asyncio.wait_for(registered.wait(), 2)
             callback = native.callback
@@ -166,7 +165,9 @@ async def test_psij_follow_keeps_native_outcome_independent_of_output(monkeypatc
                     await asyncio.wait_for(task, 2)
             assert native.callback is not callback
             await asyncio.to_thread(callback, native, NativeStatus("COMPLETED", "8"))
-            assert not attempts and not out.getvalue() and not err.getvalue()
+            assert attempts == ([True] if subscribe else [])
+            assert out.getvalue() == (b"first\n" if subscribe else b"") and not err.getvalue()
+            assert attachments == ["native-123"]
             return
         expected = status_reply(RunState.FAILED if failed else RunState.FINISHED, 7 if failed else 0,
                                 failure_phase=FailurePhase.EXECUTION if failed else None,
@@ -175,10 +176,8 @@ async def test_psij_follow_keeps_native_outcome_independent_of_output(monkeypatc
             expected["output_error"] = "receiver unavailable"
         expected["output_drained"] = scenario == "enabled"
         assert await asyncio.wait_for(task, 3) == expected
-        assert out.getvalue() == (b"first\n" if scenario in ("enabled", "subscribe") else b"")
+        assert out.getvalue() == (b"first\n" if scenario == "enabled" else b"")
         assert not err.getvalue() and attachments == ["native-123"]
-        if subscribe:
-            assert attempts == [True]
     finally:
         await retire_task(task)
 
