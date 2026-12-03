@@ -134,7 +134,8 @@ def test_direct_mpi_selects_payload_and_stdin_without_touching_protected_input(
 
     monkeypatch.setattr(os, "sched_getaffinity", lambda _: {0, 1}, raising=False)
     monkeypatch.delenv("SLURM_NODELIST", raising=False)
-    monkeypatch.setenv("PATH", str(tmp_path))
+    if mode in ("required_missing", "auto_missing"):
+        monkeypatch.setenv("PATH", str(tmp_path))
     command = (sys.executable, "-c", "import sys; print(sys.stdin.read())")
     launcher = (sys.executable, "-c", "import os,sys; os.execv(sys.argv[1], sys.argv[1:])")
     mpi = {"disabled": False, "explicit": launcher, "serial_explicit": ("missing-launcher",),
