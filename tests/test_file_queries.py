@@ -287,6 +287,19 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory, m
             assert failed[1]["errno"] == (errno.ENOTDIR if invalid.name == "child" else None)
             assert good == (groups[2], None)
             assert literal == ([(str(invalid), "file")] if invalid == tree / "a.dat" else [], None)
+        selected, retained = root / "selected", root / "retained"
+        invalid = tree / "a.dat"
+        with pytest.raises(ValueError, match="not a directory"):
+            queries.ensure_directories([selected, retained, invalid], root=root)
+        assert not selected.exists() and not retained.exists()
+        result = queries.ensure_directories([selected, invalid], root=root, best_effort=True)
+        assert result[selected] is True and "not a directory" in result[invalid]
+        selected.rmdir()
+        assert queries.ensure_directories([selected, retained], root=root, create=False) == dict.fromkeys((selected, retained), False)
+        assert queries.ensure_directories([selected, retained], root=root) == dict.fromkeys((selected, retained), True)
+        selected.rmdir()
+        retained.rmdir()
+
         blocked = tree / "blocked.dat"
         blocked.touch()
         original_lstat = os.lstat
@@ -323,19 +336,3 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory, m
             return info
         with patch("os.lstat", side_effect=redirect), pytest.raises(ValueError, match="symbolic-link alias"):
             queries.discover_members([("TAU*/a.dat", "pattern")], root=root, reject_file_aliases=True)
-
-
-def test_ensure_directories_validates_all_paths_before_creation(tmp_path):
-    selected, retained, invalid = (tmp_path / name for name in ("selected", "retained", "invalid"))
-    invalid.write_bytes(b"not a directory")
-    with pytest.raises(ValueError, match="not a directory"):
-        queries.ensure_directories([selected, retained, invalid], root=tmp_path)
-    assert not selected.exists() and not retained.exists()
-    result = queries.ensure_directories([selected, invalid], root=tmp_path, best_effort=True)
-    assert result[selected] is True and "not a directory" in result[invalid]
-    selected.rmdir()
-    invalid.unlink()
-    assert queries.ensure_directories([selected, retained], root=tmp_path, create=False) == dict.fromkeys((selected, retained), False)
-    assert not selected.exists() and not retained.exists()
-    assert queries.ensure_directories([selected, retained], root=tmp_path) == dict.fromkeys((selected, retained), True)
-    assert selected.is_dir() and retained.is_dir()

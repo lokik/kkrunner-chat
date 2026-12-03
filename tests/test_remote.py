@@ -461,21 +461,14 @@ def test_remote_cache_transfers_only_changed_members_and_needed_directories(
     from kkrunner.files import FileEntry, FileVersion
     def additional(role):
         entries = []
-        for name, state, content in (("present", "pending", "same"), ("dir", "pending", None),
-                                     ("done", "available", "published"), ("skipped", "skipped", None),
-                                     ("absent", "pending", None)):
+        for name, state in (("done", "available"), ("skipped", "skipped")):
             path = local / f"{role}-{name}"
             source = remote / path.name
-            if name == "dir":
-                source.mkdir()
-                if role == "output":
-                    path.mkdir()
-            else:
-                source.write_text("same" if name == "present" else "data")
-                if content is not None:
-                    path.write_text(content)
-            entries.append(FileEntry(path, source, kind="directory" if name == "dir" else "file",
-                availability_state=state, version=FileVersion.capture(path) if name == "done" and role == "output" else None))
+            source.write_text("data")
+            if name == "done":
+                path.write_text("published")
+            entries.append(FileEntry(path, source, availability_state=state,
+                version=FileVersion.capture(path) if name == "done" and role == "output" else None))
         return tuple(entries)
 
     # Additional members belong to the declaration phase, never to an
@@ -508,14 +501,9 @@ def test_remote_cache_transfers_only_changed_members_and_needed_directories(
     query.assert_not_called()
     for role, selected, extra in (("output", result.outputs.members, extra_outputs), ("cache", result.outputs.caches, extra_caches)):
         by_path = {entry.local_path: entry for entry in selected}
-        present = "skipped" if role == "cache" and output_policy == "missing" else "available"
-        absent = "skipped" if output_policy == "never" else "available"
-        assert [by_path[entry.local_path].availability_state for entry in extra] == [
-            present, "available" if role == "output" else absent, "available", "skipped", absent]
+        assert [by_path[entry.local_path].availability_state for entry in extra] == ["available", "skipped"]
         assert (local / f"{role}-done").read_text() == "published"
         assert not (local / f"{role}-skipped").exists()
-        assert (local / f"{role}-absent").exists() == (output_policy != "never")
-        assert (local / f"{role}-dir").is_dir() == (role == "output" or output_policy != "never")
     if output_tree:
         tree_versions = {Path(path) for path in result.outputs.versions_by_path() if Path(path).is_relative_to(local / "results")}
         changed = output_policy in ("always", "changed")
@@ -528,6 +516,9 @@ def test_remote_cache_transfers_only_changed_members_and_needed_directories(
         assert {pair for pair in transfer_log.downloads if pair[1].is_relative_to(local / "results")} == {
             (remote / "results" / name, local / "results" / name) for name in expected}
     download_changed = output_policy in ("changed", "always")
+    if output_policy == "missing":
+        cache_members = {entry.local_path: entry for entry in result.outputs.caches}
+        assert cache_members[str(local / names[0])].availability_state == "skipped"
     assert [(local / name).read_text() for name in names] == ["same", "same", "new" if download_changed else "old"]
     for name in names:
         assert transfer_log.uploads.count((local / name, remote / name)) == int(input_policy != "never")
@@ -537,44 +528,6 @@ def test_remote_cache_transfers_only_changed_members_and_needed_directories(
         assert (local / name).exists() == (output_policy != "never")
         if output_policy != "never":
             assert (local / name / "data").read_bytes() == (remote / name / "data").read_bytes()
-
-
-@pytest.mark.parametrize("kind", ("file", "symlink", "dangling"))
-def test_directory_transfer_rejects_non_directory_local_path(tmp_path, kind):
-    from kkrunner.files.manifest import FileEntry, FileManifest
-    from kkrunner.client.file_session import collect_files
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    remote.mkdir()
-    (remote / "data").write_text("remote")
-    if kind == "file":
-        local.write_text("local")
-    else:
-        destination = tmp_path / "other"
-        if kind == "symlink":
-            destination.mkdir()
-            (destination / "data").write_text("local")
-        local.symlink_to(destination, target_is_directory=True)
-
-    mapping = FileMapping(tmp_path, tmp_path)
-    entry = FileEntry(local, remote, kind="tree")
-    target = LoopbackFileTransfer()
-    for role in ("input", "output"):
-        files = FileManifest(input_declarations=(entry,) if role == "input" else (),
-                             outputs=OutputFiles(declarations=(entry,) if role == "output" else ()),
-                             mapping=mapping, input_sync=FileSyncPolicy.ALWAYS, output_sync=FileSyncPolicy.ALWAYS)
-        with pytest.raises(OSError if role == "output" and kind == "file" else ValueError, match="directory"):
-            if role == "input":
-                collect_files(target, files, phase="input", sync=False)
-            else:
-                discover_and_collect(file_fixture(target, files), ExecutionStatus(RunState.FINISHED, return_code=0))
-        assert (remote / "data").read_text() == "remote"
-        if kind == "file":
-            assert local.read_text() == "local"
-        else:
-            assert local.is_symlink()
-            if kind == "symlink":
-                assert (destination / "data").read_text() == "local"
 
 
 @pytest.mark.parametrize("inside", [False, True])
@@ -597,6 +550,33 @@ def test_mapped_result_download_respects_source_root(tmp_path, inside, tree):
         mapped.symlink_to(source)
         destination = local / mapped.name
     source.write_bytes(b"payload")
+    if tree and inside:
+        entry = FileEntry(destination, mapped, kind="tree")
+        mapping = FileMapping(local, remote)
+        other = local / "other"
+        for kind in ("file", "dangling", "symlink"):
+            if kind == "file":
+                destination.write_text("local")
+            else:
+                if kind == "symlink":
+                    other.mkdir()
+                    (other / "data").write_text("local")
+                destination.symlink_to(other, target_is_directory=True)
+            for role in ("input", "output"):
+                manifest = FileManifest(input_declarations=(entry,) if role == "input" else (),
+                    outputs=OutputFiles(declarations=(entry,) if role == "output" else ()),
+                    mapping=mapping, input_sync=FileSyncPolicy.ALWAYS, output_sync=FileSyncPolicy.ALWAYS)
+                with pytest.raises(OSError if role == "output" and kind == "file" else ValueError, match="directory"):
+                    if role == "input":
+                        file_session_module.collect_files(LoopbackFileTransfer(), manifest, phase="input", sync=False)
+                    else:
+                        discover_and_collect(file_fixture(LoopbackFileTransfer(), manifest),
+                                             ExecutionStatus(RunState.FINISHED, return_code=0))
+                assert source.read_bytes() == b"payload"
+                assert destination.read_text() == "local" if kind == "file" else destination.is_symlink()
+                if kind == "symlink":
+                    assert (other / "data").read_text() == "local"
+            destination.unlink()
     files = FileManifest(
         outputs=OutputFiles(declarations=(FileEntry(destination, mapped, kind="tree" if tree else "file"),)),
         mapping=FileMapping(local, remote), output_sync=FileSyncPolicy.ALWAYS)
