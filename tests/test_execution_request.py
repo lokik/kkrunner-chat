@@ -401,6 +401,8 @@ def test_file_path_uses_names_without_flushing(tmp_path, monkeypatch):
         ((b"program",), None, TypeError), (("program",), (b"mpi",), TypeError),
     )),
     (("true",), {"mapping": {"local_root": "/local"}}, TypeError, "mapping"),
+    *((("true",), {name: "unsupported"}, ValueError, f"Invalid {name} file synchronization policy")
+      for name in ("input_sync", "output_sync")),
     *((("true",), {role: (value,) if role.endswith("files") else value}, ValueError, message)
       for role, value, message in (
         ("input_file", io.BytesIO(), "named file"), ("input_file", object(), "named file"),

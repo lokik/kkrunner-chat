@@ -163,7 +163,7 @@ jobs:
               'tests/test_backend_architecture.py',
               'tests/test_source_dependencies.py',
               'tests/test_cli.py',
-              'tests/test_run_model.py',
+              'tests/test_execution_request.py',
               'tests/test_run_record_schema.py',
               'tests/test_file_operations.py',
               'tests/test_file_versions.py',
