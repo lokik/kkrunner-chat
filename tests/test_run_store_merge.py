@@ -138,7 +138,6 @@ def test_stale_replies_cannot_reverse_producer_decision(tmp_path, error):
 @pytest.mark.parametrize("memory", [False, True])
 def test_store_preserves_captured_identity_and_timestamps_on_restore(tmp_path, monkeypatch, memory):
     from kkrunner.runs import records
-    from kkrunner.runs.files import _update_file_availabilities
 
     path = tmp_path / "out"
     path.write_text("unchanged")
@@ -162,15 +161,15 @@ def test_store_preserves_captured_identity_and_timestamps_on_restore(tmp_path, m
     completed = save_snapshot(captured, state=RunState.FINISHED, return_code=0, file_state=RunFileState.DONE)
     timestamp = "2099-01-01T00:00:00+00:00"
     monkeypatch.setattr(records, "_now", lambda: timestamp)
-    available = {str(path): ("available", None)}
-    unavailable = {str(path): ("failed", "unavailable")}
-    assert _update_file_availabilities(completed, available) == completed
-    failed = _update_file_availabilities(completed, unavailable)
+    available = {str(path): {"availability": ("available", None)}}
+    unavailable = {str(path): {"availability": ("failed", "unavailable")}}
+    assert completed.publish_restored_files(available) == completed
+    failed = completed.publish_restored_files(unavailable)
     assert failed.updated_at == timestamp
     assert failed.files.outputs.stdout.availability_state == "failed"
     monkeypatch.setattr(records, "_now", lambda: "2099-01-02T00:00:00+00:00")
-    assert _update_file_availabilities(completed, unavailable) == failed
-    restored = _update_file_availabilities(failed, available)
+    assert completed.publish_restored_files(unavailable) == failed
+    restored = failed.publish_restored_files(available)
     for current in (failed, restored):
         assert current.files.outputs.versions_by_path() == completed.files.outputs.versions_by_path()
         assert current.files.outputs.stdout.version.fingerprint == updated.fingerprint

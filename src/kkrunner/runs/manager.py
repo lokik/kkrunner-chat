@@ -206,9 +206,9 @@ class RunManager:
         with ExitStack() as ownership:
             store, _ = ownership.enter_context(file_ownership(run, self.store))
             current = resolve_record(run, store)
-            if not current.collection_pending(explicit=True):
-                return current
-            if current.file_state == RunFileState.FAILED:
+            if not current.collection_pending():
+                if current.file_state == RunFileState.DONE or current.files.outputs.captured_at is not None:
+                    return current
                 current = self._claim_file_phase(current, RunFileState.FINALIZING)
             current = run_observation.finish_observed_files(current, ownership, retrieve_ended=True)
             if current.file_state.is_finalizing:
