@@ -547,7 +547,7 @@ def test_output_globs_exclude_protected_and_uncollected_members(tmp_path, transf
          "from pathlib import Path; import sys; "
          "assert Path('file[1].pot').read_text() == 'file[1].pot'; "
          "assert not Path('scratch.dat').exists() and not Path('result-stale.dat').exists(); "
-         "assert Path('file-late.pot').read_text() == 'late input'; assert Path('restart-late.dat').read_text() == 'late cache'; "
+         "assert not Path('file-late.pot').exists(); assert Path('restart-late.dat').read_text() == 'late cache'; "
          "Path('file-late.pot').write_text('new result'); "
          "Path('restart-a.dat').write_text('new cache'); "
          "Path('scratch.dat').write_text('temporary'); "
@@ -564,7 +564,8 @@ def test_output_globs_exclude_protected_and_uncollected_members(tmp_path, transf
         assert files.input_declarations is None
         assert member.local_path == str(local / "file[1].pot") and member.kind == "file"
         assert member.availability_state == "available"
-        (producer / "file-late.pot").write_text("late input")
+        # Not a frozen input member: it is covered by output cleanup.
+        (producer / "file-late.pot").write_text("stale output")
         (producer / "restart-late.dat").write_text("late cache")
 
     outcome = run.run(validate_inputs=validate)
