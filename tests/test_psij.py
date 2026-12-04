@@ -267,7 +267,7 @@ def test_submit_preserves_native_identity_and_initial_status(monkeypatch, tmp_pa
 
     class Executor(NativeExecutor):
         def submit(self, job):
-            assert not stale.exists()
+            assert stale.read_bytes() == b"stale"
             assert cache.read_bytes() == b"restart"
             super().submit(job)
             job.status = None if initial is None else NativeStatus(initial, code, message)
