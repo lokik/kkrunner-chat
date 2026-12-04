@@ -36,6 +36,7 @@ class ExecutionRequest(_CommandRequest, total=False):
     stdin: Optional[str]
     output_file: Optional[str]
     error_file: Optional[str]
+    output_cleanup: dict[str, object]
 
 
 class _StatusFacts(TypedDict):
