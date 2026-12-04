@@ -188,7 +188,7 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
 @pytest.mark.parametrize("mode", ["raw", "tracked", "durable", "processor", "validator", "mutated"])
 def test_local_content_identity_for_regular_and_tree_members_depends_on_consumer(tmp_path, monkeypatch, mode):
     from pathlib import Path
-    from kkrunner.files import versions
+    from kkrunner.files import queries, versions
     from kkrunner import FileSpec
 
     mutated = mode == "mutated"
@@ -205,17 +205,24 @@ def test_local_content_identity_for_regular_and_tree_members_depends_on_consumer
     manager = (RunManager(RunStore(tmp_path / "runs")) if mode == "durable" else
                RunManager(MemoryRunStore()) if mode in ("tracked", "mutated") else False)
     hashed, events = [], []
-    original = versions.observe_file_contents
+    original = queries.observe_file_contents
+    observation = queries.file_observation
 
     def observe(path, *args, **kwargs):
-        if kwargs.get("digest", True):
-            hashed.append(Path(path).name)
         result = original(path, *args, **kwargs)
         if kwargs.get("sync"):
+            if kwargs.get("digest", True):
+                hashed.append(Path(path).name)
             events.append(("sync", Path(path)))
         return result
 
-    monkeypatch.setattr(versions, "observe_file_contents", observe)
+    def capture(path, fingerprint, *, digest=False):
+        if digest:
+            hashed.append(Path(path).name)
+        return observation(path, fingerprint, digest=digest)
+
+    monkeypatch.setattr(queries, "observe_file_contents", observe)
+    monkeypatch.setattr(queries, "file_observation", capture)
     if manager:
         update = manager.store._update
 
@@ -285,7 +292,9 @@ def test_local_content_identity_for_regular_and_tree_members_depends_on_consumer
             entry.version for entry in files.inputs if entry.version is not None}
         assert (tmp_path / "cache").read_text() == "new cache"
     expected_sync = [("sync", path) for path in (source, member, output)] if mode == "durable" else []
-    assert events == expected_sync + ([("capture", output)] if manager else [])
+    capture_event = [("capture", output)] if manager else []
+    assert sorted(events[:len(expected_sync)]) == sorted(expected_sync)
+    assert events[len(expected_sync):] == capture_event
     assert run.record.durable is (mode == "durable")
     assert output.read_text() == "output\n"
     if mode == "tracked":
@@ -381,13 +390,13 @@ def test_collection_keeps_native_outcome_and_existing_file_diagnostics(
         record = save_snapshot(record, files=files.with_outputs(files.outputs.publish_results(
             lambda entry: entry.with_availability("failed", "file observation failed") if entry.local_path == str(path) else entry)))
     if route == "sync_failure":
-        from kkrunner.files import versions
-        observe = versions.observe_file_contents
+        from kkrunner.files import queries
+        observe = queries.observe_file_contents
         def fail_sync(path, *args, **kwargs):
             if kwargs.get("sync"):
                 raise OSError("cannot synchronize diagnostic")
             return observe(path, *args, **kwargs)
-        monkeypatch.setattr(versions, "observe_file_contents", fail_sync)
+        monkeypatch.setattr(queries, "observe_file_contents", fail_sync)
     if cleanup or producer_error is not None:
         monkeypatch.setattr(file_session_module, "validate_collection",
             lambda *a, **k: pytest.fail("A known publication or cleanup failure must not start discovery"))
