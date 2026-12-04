@@ -382,8 +382,11 @@ def test_collection_keeps_native_outcome_and_existing_file_diagnostics(
     if tracked:
         record = save_snapshot(record, store=manager.store, state=RunState.RUNNING,
                                file_state=RunFileState.WAITING, backend_id="native-job")
-        def call(target, operation, identity):
-            assert operation.method == "acknowledge" and identity == "native-job"
+        def call(target, operation, *args, **kwargs):
+            from kkrunner.files.queries import discover_manifest
+            if route == "remote_failure" and operation.function is discover_manifest:
+                return discover_manifest(*args, **kwargs)
+            assert operation.method == "acknowledge" and args == ("native-job",) and not kwargs
             return True
         monkeypatch.setattr(type(client.target), "call", call)
     if remote:
@@ -419,7 +422,7 @@ def test_collection_keeps_native_outcome_and_existing_file_diagnostics(
         assert stdout.availability_state == ("failed" if code == 0 else "skipped")
     else:
         assert saved.file_state == RunFileState.FAILED
-        assert (saved.files.outputs.captured_at is not None) == (tracked and route != "remote_failure")
+        assert (saved.files.outputs.captured_at is not None) == tracked
         assert stdout.availability_state == "failed"
         expected_phase, message = {
             "sync_failure": (FailurePhase.FILES, "cannot synchronize diagnostic"),
