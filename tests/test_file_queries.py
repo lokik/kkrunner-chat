@@ -307,8 +307,8 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory, m
                     raise OSError(error_number, "denied", denied)
                 return stat_file(path, *args, **kwargs)
 
-            with monkeypatch.context() as patch:
-                patch.setattr(queries.os, "stat", inspect)
+            with monkeypatch.context() as context:
+                context.setattr(queries.os, "stat", inspect)
                 results = queries.query_files(iter(requested), digest=True)
             assert list(results) == list(dict.fromkeys(requested))
             assert results[absent] is None
@@ -374,7 +374,7 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory, m
                 yield entries()
 
         with patch("os.scandir", side_effect=fail_member):
-            manifest, failures = _discover(target, [(str(tree / "*.dat"), "pattern")], root)
+            manifest, failures = _discover(target, [(glob.escape(tree.name) + "/*.dat", "pattern")], root)
         assert str(tree / "a.dat") in manifest and failures and "cannot inspect member" in failures[0][1]["availability_message"]
         blocked.unlink()
         alias = tree / "alias"
