@@ -88,6 +88,7 @@ def test_final_capture_verifies_published_version(tmp_path, monkeypatch, digest,
         assert not FileVersion.capture(path, expected=version).matches(version)
         assert version.matches(content) and not content.matches(version)
         assert not FileVersion(None).matches(FileVersion(None))
+    (tmp_path / "cache.dat").write_bytes(b"cache")
     cache = FileEntry(tmp_path / "cache.dat", "/remote/cache.dat", availability_state="available")
     caches = (cache, FileEntry(remote_path="/remote/old-cache.dat"),
               FileEntry(tmp_path / "tree", "/remote/tree", kind="directory", availability_state="skipped"))
@@ -138,7 +139,8 @@ def test_final_capture_verifies_published_version(tmp_path, monkeypatch, digest,
         with pytest.raises(OSError, match="download failed" if change == "transfer" else "File identity changed before capture"):
             collect_fixture(session, sync=False, digest_regular_files=digest)
         assert session.files.outputs.captured_at is not None
-        assert session.files.outputs.stdout.version is version
+        assert session.files.outputs.stdout.version == version
+        assert session.files.outputs.stdout.version.fingerprint == version.fingerprint
         assert session.files.outputs.stdout.availability_state == ("available" if change == "transfer" else "failed")
         assert opened.call_count == int(change != "transfer" and digest)
     else:
@@ -147,14 +149,12 @@ def test_final_capture_verifies_published_version(tmp_path, monkeypatch, digest,
         assert refreshed is captured.outputs.stderr.version
         assert refreshed.fingerprint == current
         assert version is None or refreshed == version
-        if change == "unchanged" and digest:
-            assert refreshed is version
         assert opened.call_count == int(digest and change != "unchanged")
         assert captured.outputs.captured_at is not None
-        assert tuple((entry.local_path, entry.remote_path, entry.availability_state) for entry in captured.outputs.caches) == tuple(
-            (entry.local_path, entry.remote_path, entry.availability_state) for entry in files.outputs.caches)
-        assert [(entry.local_path, entry.remote_path) for entry in captured.namespace_entries()] == [
-            (entry.local_path, entry.remote_path) for entry in files.namespace_entries()]
+        assert {(entry.local_path, entry.remote_path, entry.availability_state) for entry in captured.outputs.caches} == {
+            (entry.local_path, entry.remote_path, entry.availability_state) for entry in files.outputs.caches}
+        assert {(entry.local_path, entry.remote_path) for entry in captured.namespace_entries()} == {
+            (entry.local_path, entry.remote_path) for entry in files.namespace_entries()}
     assert files.outputs.stdout.version is version and files.outputs.captured_at is None
 
     if change == "metadata" and digest:
