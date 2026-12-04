@@ -72,18 +72,6 @@ class FileSyncPolicy(str, Enum):
     MISSING = "missing"
     NEVER = "never"
 
-    def should_transfer(self, source_exists: bool, destination_exists: bool, *, same_content: bool) -> bool:
-        """Decide transfer from presence and verified equality, not digests.
-
-        Only CHANGED needs content equality when both files exist.
-        The caller handles missing mandatory files separately.
-        """
-        if self == FileSyncPolicy.NEVER or not source_exists:
-            return False
-        if self == FileSyncPolicy.ALWAYS or not destination_exists:
-            return True
-        return self == FileSyncPolicy.CHANGED and not same_content
-
 
 def _sync_policy(name, value):
     try:

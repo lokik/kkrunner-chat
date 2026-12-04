@@ -137,9 +137,15 @@ def quote_pattern_root(path, root):
     return path
 
 
+@portable
 def path_matches(path, pattern, *, include_hidden=False, prefix=False):
     """Match prepared names, or test whether a glob can reach inside a tree."""
-    if not has_file_magic(pattern):
+    import glob
+    from pathlib import PurePath
+    from fnmatch import fnmatchcase
+    from functools import lru_cache
+
+    if not glob.has_magic(pattern):
         return path == pattern or (prefix and PurePath(path) in PurePath(pattern).parents)
     components, parts = PurePath(path).parts, PurePath(pattern).parts
 
@@ -190,8 +196,12 @@ def local_path_identities(path):
     return tuple(dict.fromkeys((path, entry, real)))
 
 
+@portable
 def _split_glob_prefix(pattern, *, complete_components=False):
     """Decode literal glob tokens, stopping at the first wildcard."""
+    import os
+    import re
+
     end = re.match(r"(?:[^*?\[]|\[[*?\[]\])*", pattern).end()
     if complete_components and end < len(pattern):
         end = pattern.rfind(os.sep, 0, end) + 1

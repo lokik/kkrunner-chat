@@ -41,13 +41,13 @@ def loopback_file_transport(monkeypatch):
     """
     monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
 
-    from kkrunner.files.queries import discover_members
+    from kkrunner.files.queries import discover_manifest
     from kkrunner.files.transfer import archive_compressions, send_archive
 
     original_sync = SshTarget.call
 
     def call_sync(self, operation, *args, **kwargs):
-        if operation.function in (discover_members, archive_compressions):
+        if operation.function in (discover_manifest, archive_compressions):
             return LocalTarget().call(operation, *args, **kwargs)
         return original_sync(self, operation, *args, **kwargs)
 
@@ -243,7 +243,7 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
 def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, state, route, failure):
     from subprocess import CalledProcessError
     from kkrunner.backends import SupervisedBackend
-    from kkrunner.files.queries import discover_members, query_files
+    from kkrunner.files.queries import discover_manifest, query_files
     from kkrunner.files.transfer import send_archive
 
     local, remote = paired_directories(tmp_path)
@@ -285,7 +285,7 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
         if operation.method == "acknowledge":
             acknowledgements.append(args[0])
             return True
-        if operation.function in (discover_members, query_files):
+        if operation.function in (discover_manifest, query_files):
             assert not retry and not attempts, "No source observation after the selection checkpoint"
         return call(target, operation, *args, **kwargs)
 
@@ -384,7 +384,7 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
 @pytest.mark.parametrize("role", ["output", "cache", "directory_only", "batch", "mixed", "tree",
                                   "local", "incomplete", "excess", "outside", "wrong-kind"])
 def test_failed_discovery_preserves_independent_members(tmp_path, monkeypatch, role):
-    from kkrunner.files.queries import discover_members
+    from kkrunner.files.queries import discover_manifest
     from kkrunner.runs.processing import read_captured_result, CapturedResultUnavailable
     from kkrunner.client import file_session
     from kkrunner.client.file_session import collect_files
@@ -403,31 +403,34 @@ def test_failed_discovery_preserves_independent_members(tmp_path, monkeypatch, r
         probe_files = FileManifest(outputs=OutputFiles(declarations=(first, *missing)), mapping=mapping)
         if not local_only:
             previous = local / "previous"
-            previous.write_text("previous result")
             literal = FileEntry(previous, remote / previous.name)
             for require_outputs, optionalities in ((True, (False, True)), (True, (True,)), (False, (False,))):
+                previous.write_text("previous result")
                 declarations = tuple(replace(literal, optional=flag) for flag in optionalities)
-                captured, _ = collect_files(transport, replace(probe_files, output_sync=FileSyncPolicy.ALWAYS,
+                captured = collect_files(transport, replace(probe_files, output_sync=FileSyncPolicy.ALWAYS,
                     outputs=OutputFiles(declarations=declarations)),
                                             require_outputs=require_outputs, sync=False)
                 item, = captured.outputs.entries
                 required = require_outputs and not all(optionalities)
                 assert item.optional == (not required)
                 assert item.availability_state == ("failed" if required else "skipped")
-                assert previous.read_text() == "previous result"
-            previous.unlink()
+                if required:
+                    assert previous.read_text() == "previous result"
+                else:
+                    assert not previous.exists()
+            previous.unlink(missing_ok=True)
         for require_outputs in (True, False):
-            found, _ = collect_files(transport, probe_files, require_outputs=require_outputs, sync=False)
+            found = collect_files(transport, probe_files, require_outputs=require_outputs, sync=False)
             result = found.outputs
             assert result.declarations is None
             member = next(entry for entry in ordinary_outputs(result) if entry.local_path == str(local / "first-one.dat"))
-            assert member.availability_state == ("pending" if not local_only else "available")
+            assert member.availability_state == ("available" if local_only else "pending")
             assert [entry.kind for entry in ordinary_outputs(result) if entry is not member] == (
                 ["directory"] if not require_outputs else [])
             if local_only:
                 literal = FileEntry(local / "missing.dat", optional=True)
                 duplicate = FileEntry(literal.local_path, availability_state="skipped")
-                combined, _ = collect_files(transport, probe_files.with_outputs(OutputFiles(declarations=(literal, duplicate))),
+                combined = collect_files(transport, probe_files.with_outputs(OutputFiles(declarations=(literal, duplicate))),
                                          require_outputs=require_outputs, sync=False)
                 entry, = combined.outputs.entries
                 assert entry.optional == (not require_outputs)
@@ -440,7 +443,7 @@ def test_failed_discovery_preserves_independent_members(tmp_path, monkeypatch, r
                            for _, entry in result.failed_declarations)
                 assert not any(entry.kind in ("pattern", "tree") for entry in found.namespace_entries())
                 with monkeypatch.context() as patch:
-                    patch.setattr(file_session, "discover_members",
+                    patch.setattr(file_session, "discover_manifest",
                                   lambda *a, **k: pytest.fail("A failed expansion is not a new discovery request"))
                     with pytest.raises(ValueError, match="already been collected"):
                         collect_files(transport, found, sync=False)
@@ -475,24 +478,27 @@ def test_failed_discovery_preserves_independent_members(tmp_path, monkeypatch, r
     retry = False
 
     def discover(self, operation, *args, **kwargs):
-        if operation.function is discover_members:
+        if operation.function is discover_manifest:
             assert not retry
             if role == "batch":
                 raise PermissionError("cannot expand source")
-            groups = original(self, operation, *args, **kwargs)
+            manifest, diagnostics, transfers = original(self, operation, *args, **kwargs)
             if role == "incomplete":
-                return groups[:-1]
+                return manifest, diagnostics
             if role == "excess":
-                return [*groups, ([], None)]
+                return manifest, diagnostics, transfers, None
             if role in ("outside", "wrong-kind"):
-                index = args[0].index((str(bad.remote_path), "pattern"))
-                groups[index] = ([(str(remote / "outside" if role == "outside" else remote / "bad-one.dat"),
-                                   "file" if role == "outside" else "directory", None)], None)
-                return groups
-            if role not in ("directory_only", "tree"):
-                groups[args[0].index((str(bad.remote_path), "pattern"))] = (
-                    [], {"errno": 13, "message": "cannot expand source"})
-            return groups
+                from dataclasses import asdict
+                name = "outside" if role == "outside" else "bad-one.dat"
+                member = FileEntry(local / name, remote / name, kind="file" if role == "outside" else "directory",
+                                   availability_state="available")
+                manifest.append(("output", asdict(member)))
+            elif role not in ("directory_only", "tree"):
+                from dataclasses import asdict
+                diagnostics = [(group, entry) for group, entry in diagnostics if entry["remote_path"] != bad.remote_path]
+                diagnostics.append(("cache" if role == "cache" else "output",
+                                    asdict(bad.with_availability("failed", "cannot expand source"))))
+            return manifest, diagnostics, transfers
         return original(self, operation, *args, **kwargs)
 
     def transfer(*args, **kwargs):
@@ -635,7 +641,7 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
     original_open, original_read, original_stream = os.open, queries.open_regular_file, SshTarget.call_stream
 
     def call(target, operation, *args, **kwargs):
-        assert operation.function is not queries.discover_members
+        assert operation.function is not queries.discover_manifest
         return original_call(target, operation, *args, **kwargs)
 
     def sync(path):

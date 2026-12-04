@@ -74,13 +74,6 @@ def test_remote_request_maps_only_selected_inputs_and_protects_declarations(tmp_
                 for name in ("input.dat", "restart.dat", "unmapped.dat"))]
             assert request["mpi_argv"] == ["parallel",
                 "/remote/job/input.dat" if selection else str(tmp_path / "input.dat")]
-            assert request["protected_declarations"] == [
-                *([ "/remote/job/" + name, "file"] for name in selection),
-                *([] if selection else [["/remote/job/input.dat", "file"]]),
-                ["/remote/job/absent.dat", "file"], ["/remote/job/absent[1]", "tree"],
-                ["/remote/job/restart*", "pattern"],
-                ["/remote/job/cache[1]", "tree"],
-            ]
             assert "input_file" not in request
         assert spec.argv == ("program", "input.dat", "restart.dat", "unmapped.dat")
         assert spec.files.input.local_path == str(tmp_path / "input.dat")
@@ -144,7 +137,7 @@ def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
         assert files.input is files.stdin and files.input.write
         request = local_execution_request(ExecutionSpec.from_declarations(
             ("unused",), directory=tmp_path, input_files=(handle,)))
-        assert request["protected_declarations"] == [[str(tmp_path / "input"), "file"]]
+        assert "protected_declarations" not in request
 
 
 @pytest.mark.parametrize("form", ["string", "path", "iterator"])
@@ -197,11 +190,7 @@ def test_command_and_file_declarations_are_normalized_once(tmp_path, form):
 
 @pytest.mark.parametrize("backend, invalid", [
     ("direct", "path"), ("supervised", "detachment"), ("psij", "mpi_stdin"), ("slurm", "path"),
-    *(("direct", ("protected_declarations", pair, diagnostic)) for pair, diagnostic in (
-        *(([path, "file"], "canonical absolute paths") for path in (None, "", 3, "relative", "/work/../file")),
-        (["/work/file", "invalid"], "kind or pair"), (["/work/file"], "kind or pair"), ("/work/file", "kind or pair"),
-      )),
-    ("direct", ("output_declarations", ["/work/file", "invalid"], "kind or pair")),
+
 ])
 def test_backend_rejects_invalid_request_before_cleanup(tmp_path, backend, invalid):
     from tests._helpers import capture_stream
@@ -213,13 +202,10 @@ def test_backend_rejects_invalid_request_before_cleanup(tmp_path, backend, inval
     stale.touch()
     request = {
         "argv": [sys.executable, "-c", "pass"], "directory": str(tmp_path),
-        "detached": backend != "direct", "output_declarations": [[str(stale), "file"]],
+        "detached": backend != "direct",
     }
-    if isinstance(invalid, tuple):
-        field, pair, diagnostic = invalid
-        request.setdefault(field, []).append(pair)
-    elif invalid == "path":
-        request["output_declarations"].append(["relative", "tree"])
+    if invalid == "path":
+        request["output_file"] = "relative"
         diagnostic = "canonical absolute paths"
     elif invalid == "detachment":
         del request["detached"]
@@ -272,7 +258,7 @@ def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_p
             with pytest.raises(SubmissionNotStarted, match=message):
                 getattr(run, operation)()
             assert run.backend_id is None and not (tmp_path / "launched").exists()
-            assert stale.read_text() == "previous result"
+            assert not stale.exists()
 
 
 @pytest.mark.parametrize("mode", ["overlap", "reverse", "named", "missing_named", "missing_optional"])
@@ -295,7 +281,8 @@ def test_input_materialization_keeps_members_and_shared_roles(tmp_path, monkeypa
         input_files=(FileSpec(first, kind="file", optional=not named),))
     spec = ExecutionSpec.from_declarations(("program",), directory=tmp_path, **options)
     _, session = mapped_file_session(execution_configuration(target=LocalTarget()), spec)
-    calls, original = [], os.lstat
+    from kkrunner.files import queries
+    calls, original = [], queries.file_observation
 
     def observe(path, *args, **kwargs):
         if os.fspath(path) in (str(first), str(second)):
@@ -305,11 +292,10 @@ def test_input_materialization_keeps_members_and_shared_roles(tmp_path, monkeypa
     if overlap:
         def collect(*args, **kwargs):
             with monkeypatch.context() as patch:
-                patch.setattr(os, "lstat", observe)
-                captured, transfers = collect_files(*args, **kwargs)
-            assert not transfers
+                patch.setattr(queries, "file_observation", observe)
+                captured = collect_files(*args, **kwargs)
             assert sorted(calls) == sorted(entry.local_path for entry in captured.inputs) == sorted(map(str, (first, second)))
-            return captured, transfers
+            return captured
         monkeypatch.setattr(file_session_module, "collect_files", collect)
     request, files = file_session_module.prepare_submission(session.record, spec=spec, sync=False)
     assert files.input_declarations is None
@@ -329,7 +315,7 @@ def test_input_materialization_keeps_members_and_shared_roles(tmp_path, monkeypa
 
 
 def test_literal_and_pattern_cleanup_and_discovery_keep_distinct_roles(tmp_path, monkeypatch):
-    from kkrunner.files.availability import prepare_target_outputs
+    from kkrunner.files.queries import clear_target_outputs
 
     roles = ("literal", "both", "stdout", "input")
     paths = {role: tmp_path / f"{role}[1].log" for role in roles}
@@ -341,10 +327,11 @@ def test_literal_and_pattern_cleanup_and_discovery_keep_distinct_roles(tmp_path,
         output_files=(*(FileSpec(paths[role]) for role in ("literal", "both", "stdout")),
                       *(FileSpec(paths[role], kind="pattern") for role in ("both", "stdout", "input"))))
     request = local_execution_request(spec)
-    assert set(map(tuple, request["output_declarations"])) == {
+    request["output_declarations"] = [
         *((str(paths[role]), "file") for role in ("literal", "both")),
         *((str(paths[role]), "pattern") for role in ("both", "stdout", "input")),
-    }
+    ]
+    request["protected_declarations"] = [(str(paths["input"]), "file")]
 
     protected = ("input.dat", "cache.dat", "restart-1.pot", "inputs[1]/data.dat")
     stale = ("output.dat", "result-2.dat", "result-1.pot", "missing1.dat", "stdin1.dat")
@@ -365,7 +352,7 @@ def test_literal_and_pattern_cleanup_and_discovery_keep_distinct_roles(tmp_path,
     tree.mkdir()
     def reject(protected, selected, message, error=ValueError, **fields):
         with pytest.raises(error, match=message):
-            prepare_target_outputs(dict(request, protected_declarations=protected,
+            clear_target_outputs(dict(request, protected_declarations=protected,
                 output_declarations=[[str(old), "file"], *selected], **fields))
         assert old.read_text() == old.name and source.read_text() == source.name and tree.is_dir()
 
@@ -376,9 +363,8 @@ def test_literal_and_pattern_cleanup_and_discovery_keep_distinct_roles(tmp_path,
     reject([[str(tmp_path / "input*.dat"), "pattern"]] * 2, [[str(alias), "file"]], "conflicts with input/cache")
     alias.unlink()
     alias.symlink_to(source)
-    reject(exact, [[str(alias), "file"]], "conflicts with input/cache")
-    assert alias.read_text() == source.name
-    alias.unlink()
+    clear_target_outputs(dict(request, protected_declarations=exact, output_declarations=[[str(alias), "file"]]))
+    assert not alias.is_symlink() and source.read_text() == source.name
     descendant = tree / "missing"
     for kind in ("file", "tree"):
         reject([[str(descendant), kind]], [[str(tree), "tree"]], "Directory output contains input/cache")
@@ -387,8 +373,8 @@ def test_literal_and_pattern_cleanup_and_discovery_keep_distinct_roles(tmp_path,
     alias.symlink_to(tree, target_is_directory=True)
     reject([[str(alias / descendant.name), "file"]], [[str(tree), "tree"]], "Directory output contains input/cache")
     assert descendant.is_symlink() and descendant.read_text() == source.name
-    reject([], [[str(alias), "tree"]], "symbolic link")
-    alias.unlink()
+    clear_target_outputs(dict(request, protected_declarations=[], output_declarations=[[str(alias), "tree"]]))
+    assert not alias.is_symlink() and tree.is_dir()
     descendant.unlink()
     tree.rmdir()
     for directory in (str(tmp_path), "//" + str(tmp_path).lstrip("/")):
@@ -403,21 +389,21 @@ def test_literal_and_pattern_cleanup_and_discovery_keep_distinct_roles(tmp_path,
     with monkeypatch.context() as patch:
         patch.setattr(os, "stat", inaccessible)
         with pytest.raises(PermissionError, match="cannot inspect input"):
-            prepare_target_outputs(dict(request, protected_declarations=exact, output_declarations=[[str(old), "file"]]))
+            clear_target_outputs(dict(request, protected_declarations=exact, output_declarations=[[str(old), "file"]]))
     assert old.read_text() == old.name and source.read_text() == source.name
     tree.rmdir()
     for path in (tmp_path / "input.dat", tmp_path / "restart-1.pot", missing, stdin):
         with pytest.raises(ValueError, match="conflicts with input/cache"):
-            prepare_target_outputs(dict(request, output_file=str(path)))
+            clear_target_outputs(dict(request, output_file=str(path)))
     for path in (missing, tmp_path / "input.dat", tmp_path / protected[-1]):
         with pytest.raises(ValueError, match="conflicts with input/cache"):
-            prepare_target_outputs(dict(request, output_declarations=[*request["output_declarations"],
+            clear_target_outputs(dict(request, output_declarations=[*request["output_declarations"],
                 [str(tmp_path / "output.dat"), "file"], [str(path), "file"]]))
     assert all((tmp_path / name).read_text() == name for name in (*protected, *stale))
     assert not missing.exists() and not stdin.exists()
     missing.write_text("primary")
     stdin.write_text("stdin")
-    prepare_target_outputs(request)
+    clear_target_outputs(request)
     assert not link.is_symlink() and (tmp_path / "outside/original.bin").read_text() == "outside/original.bin"
     assert all((tmp_path / name).read_text() == name for name in protected)
     assert not any((tmp_path / name).exists() for name in stale)
@@ -434,7 +420,7 @@ def test_literal_and_pattern_cleanup_and_discovery_keep_distinct_roles(tmp_path,
         if present:
             members["stdout"].write_text("output")
             ordinary.add(members["stdout"])
-        found, _ = collect_files(LocalTarget(), spec.files, sync=False)
+        found = collect_files(LocalTarget(), spec.files, sync=False)
         outputs = found.outputs
         assert outputs.stdout.availability_state == "available"
         assert {Path(entry.local_path) for entry in ordinary_outputs(outputs)} == ordinary

@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING
 from kkrunner.backends.contracts import Backend
 from kkrunner.backends.support.messages import collect_statuses, process_exit_reply, status_reply, validate_request
 from kkrunner.backends.support.process import collect_piped_process, finish_owned_task, prepare_mpi, start_piped_process, stop_process_group
-from kkrunner.files.availability import prepare_target_outputs
 from kkrunner.files.streams import deliver_output, open_new_output
 from kkrunner.support.decorators import depends_on, portable
 from kkrunner.support.growing_file_tail import controlled_named_files
@@ -81,7 +80,7 @@ class DirectBackend(Backend):
 
     @staticmethod
     @portable
-    @depends_on(controlled_named_files, open_new_output, wait_detached_process, prepare_target_outputs, validate_request, prepare_mpi, direct_identity, status_reply, start_piped_process, stop_process_group, deliver_output, process_exit_reply, collect_piped_process, finish_owned_task)
+    @depends_on(controlled_named_files, open_new_output, wait_detached_process, validate_request, prepare_mpi, direct_identity, status_reply, start_piped_process, stop_process_group, deliver_output, process_exit_reply, collect_piped_process, finish_owned_task)
     async def stream(
         request: ExecutionRequest, *,
         emit: Callable[..., Awaitable[None]],
@@ -136,7 +135,6 @@ class DirectBackend(Backend):
                         os.fstat(stdin if isinstance(stdin, int) else stdin.fileno())
                     except (AttributeError, OSError, ValueError, TypeError) as exc:
                         raise ValueError("Detached stdin requires a file descriptor") from exc
-            prepare_target_outputs(request)
             stopping = None
             tasks = []
             with ExitStack() as resources, ExitStack() as launch_resources:

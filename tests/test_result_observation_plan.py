@@ -11,123 +11,58 @@ from kkrunner.files import transport
 from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping, FileSyncPolicy, OutputFiles
 
 
-@pytest.mark.parametrize("request_digests, shared_source, disappear, during_digest", [
-    (False, False, False, False), (True, True, False, False), (False, True, True, False),
-    (True, False, False, True), (True, False, True, True),
-    (False, False, False, "late_destination"),
-    *((True, True, missing, policy) for policy, missing in (
-        (FileSyncPolicy.MISSING, False), (FileSyncPolicy.MISSING, True),
-        (FileSyncPolicy.ALWAYS, False), (FileSyncPolicy.CHANGED, False))),
+@pytest.mark.parametrize("policy, mutate", [
+    *((policy, None) for policy in FileSyncPolicy),
+    (FileSyncPolicy.CHANGED, "source"), (FileSyncPolicy.ALWAYS, "source"),
+    (FileSyncPolicy.MISSING, "late-destination"),
 ])
-def test_changed_inputs_do_not_reopen_comparison(tmp_path, monkeypatch, request_digests, shared_source, disappear, during_digest):
-    from pathlib import Path
-    from contextlib import nullcontext
+def test_input_discovery_and_destination_synchronization_are_independent(tmp_path, monkeypatch, policy, mutate):
+    from kkrunner.files import queries
     from kkrunner.files.versions import FileVersion
 
     local, remote = paired_directories(tmp_path)
-    stable = isinstance(during_digest, FileSyncPolicy)
-    policy = during_digest if stable else FileSyncPolicy.MISSING if during_digest == "late_destination" else FileSyncPolicy.CHANGED
-    late_destination = during_digest == "late_destination"
-    entries = {}
-    for name in (("one",) if during_digest and not stable else ("one", "two")):
-        source, target = local / ("shared" if shared_source else name), remote / name
-        source.write_text("shared" if stable else "same" if during_digest else "different size")
-        if not late_destination and not (stable and disappear):
-            target.write_text(name if stable else "same")
-        entries[str(target)] = FileEntry(source, target)
-    caches = ()
-    if stable:
-        (remote / "empty").touch()
-        (remote / "directory").mkdir()
-        for name in ("empty", "absent", "directory"):
-            entries[str(remote / name)] = FileEntry(local / name, remote / name, optional=True)
-        for root in (local, remote):
-            (root / "cache").write_text("cache")
-        caches = (FileEntry(local / "cache", remote / "cache"),)
-    from kkrunner.files import queries, versions
-    sources = set(entry.local_path for entry in entries.values())
-    observed, uploads, reads = [], [], []
-    observation, put_files, contents = queries.file_observation, transport.put_files, versions.observe_file_contents
-
-    def change(path):
-        if disappear:
-            Path(path).unlink()
-        else:
-            Path(path).write_text("different" if during_digest else "same")
-
-    def observe(path, fingerprint, **kwargs):
-        observed.append(path)
-        return observation(path, fingerprint, **kwargs)
+    source = local / "shared"
+    source.write_text("same")
+    (remote / "one").write_text("same")
+    if mutate != "late-destination":
+        (remote / "two").write_text("diff")
+    entries = tuple(FileEntry(source, remote / name) for name in ("one", "two", "three"))
+    files = FileManifest(mapping=FileMapping(local, remote), input_declarations=entries, input_sync=policy)
+    remote_queries, copied = [], []
+    upload = transport.put_files
 
     class Target(LoopbackFileTransfer):
         def call(self, operation, *args, **kwargs):
-            result = super().call(operation, *args, **kwargs)
-            if operation.function is queries.discover_members:
-                if late_destination:
-                    (remote / "one").write_text("another producer")
-                elif not during_digest:
-                    for path in sources:
-                        change(path)
-            return result
+            if operation.function is queries.discover_manifest:
+                remote_queries.append(tuple(args[0]))
+                if mutate == "source":
+                    source.write_text("changed after discovery")
+                reply = super().call(operation, *args, **kwargs)
+                if mutate == "late-destination":
+                    (remote / "two").write_text("another producer")
+                return reply
+            return super().call(operation, *args, **kwargs)
 
-    def digest(path, before, **kwargs):
-        reads.append(str(path))
-        if during_digest and not late_destination and not stable:
-            change(path)
-        return contents(path, before, **kwargs)
+    def transfer(target, pairs, **kwargs):
+        pairs = tuple(pairs)
+        copied.extend(pairs)
+        return upload(target, pairs, **kwargs)
 
-    def upload(target, pairs, **kwargs):
-        pairs = list(pairs)
-        uploads.extend(pairs)
-        return put_files(target, pairs, **kwargs)
-
-    monkeypatch.setattr(queries, "file_observation", observe)
-    monkeypatch.setattr(transport, "put_files", upload)
-    monkeypatch.setattr(versions, "observe_file_contents", digest)
-    files = FileManifest(mapping=FileMapping(local, remote), input_declarations=tuple(entries.values()),
-                         input_sync=policy, outputs=OutputFiles(caches=caches))
+    monkeypatch.setattr(transport, "put_files", transfer)
     target = Target()
-    retained = during_digest and disappear
-    with nullcontext() if stable or retained else pytest.raises(OSError):
-        captured, transfers = file_session_module.collect_files(target, files, phase="input", sync=False,
-                                                                digest_regular_files=request_digests)
-        captured, error = file_session_module.transfer_files(target, captured, uploads=transfers, sync=False)
-        if error is not None:
-            raise error
-    if stable:
-        assert error is None
-        assert all(member.version is not None for member in captured.input_members)
-        assert all(path in {entry.remote_path for entry in captured.input_members} for path in transfers)
-        assert reads.count(str(local / "shared")) == int(disappear or policy != FileSyncPolicy.MISSING)
-        assert len(observed) == len(set(observed))
-        assert [entry.remote_path for entry in captured.inputs] == [str(remote / name) for name in ("one", "two", "empty")]
-        monkeypatch.setattr(queries, "file_observation", observation)
-        monkeypatch.setattr(versions, "observe_file_contents", contents)
-        for entry in captured.input_members:
-            assert entry.version.fingerprint == FileVersion.capture(entry.remote_path, digest=False).fingerprint
-            assert entry.cache_only == (entry.remote_path == str(remote / "cache"))
-            if not entry.cache_only:
-                assert entry.version.digest == FileVersion.capture(entry.remote_path).digest
-        assert [(remote / name).read_text() for name in ("one", "two")] == (
-            ["shared"] * 2 if disappear or policy != FileSyncPolicy.MISSING else ["one", "two"])
-        assert not any((local / name).exists() for name in ("empty", "absent", "directory"))
+    if mutate:
+        with pytest.raises(OSError):
+            file_session_module.collect_files(target, files, phase="input", sync=False)
+        if mutate == "late-destination":
+            assert (remote / "two").read_text() == "another producer"
         return
-    if late_destination:
-        assert list(remote.iterdir()) == [remote / "one"]
-        assert (remote / "one").read_text() == "another producer"
-        return
-    assert len(observed) == len(set(observed))
-    assert set(observed) == sources | set(entries)
-    assert len(reads) <= len(sources)
-    assert all(Path(path).read_text() == "same" for path in entries)
-    if retained:
-        monkeypatch.setattr(versions, "observe_file_contents", contents)
-        assert not uploads
-        assert all(entry.version == FileVersion.capture(entry.remote_path) for entry in captured.inputs)
-    elif request_digests:
-        assert not uploads
-    else:
-        assert all(identity.fingerprint is not None and identity.digest is None for _, _, identity in uploads)
+    captured = file_session_module.collect_files(target, files, phase="input", sync=False)
+    expected = {"one", "two", "three"} if policy == FileSyncPolicy.ALWAYS else (
+        {"two", "three"} if policy == FileSyncPolicy.CHANGED else {"three"} if policy == FileSyncPolicy.MISSING else set())
+    assert {Path(path).name for _, path, _ in copied} == expected
+    assert len(remote_queries) == 1
+    assert {Path(entry.remote_path).name for entry in captured.inputs} == expected | {"one", "two"}
+    assert all(entry.version == FileVersion.capture(entry.remote_path) for entry in captured.inputs)
 
 
 @pytest.mark.parametrize("case", [
@@ -245,7 +180,7 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
         return version
 
     monkeypatch.setattr(FileVersion, "capture", capture_once)
-    monkeypatch.setattr(versions, "observe_file_contents", compare)
+    monkeypatch.setattr(queries, "observe_file_contents", compare)
     monkeypatch.setattr(queries, "file_observation", observe)
     monkeypatch.setattr(transport, "query_target_files", lambda *a, **k: pytest.fail("No separate result query"))
     monkeypatch.setattr(transport, "get_files", download)
@@ -293,7 +228,7 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
         collected, error = file_session_module.collect_results(target, collected, sync=True)
         assert collected.outputs.settled and collected.outputs.captured_at == captured_at
     monkeypatch.setattr(FileVersion, "capture", capture)
-    monkeypatch.setattr(versions, "observe_file_contents", original_hash)
+    monkeypatch.setattr(queries, "observe_file_contents", original_hash)
     if disappears:
         assert error is None and collected.outputs.captured_at is not None
         failed, delivered = collected.outputs.caches if cache_only else collected.outputs.entries
@@ -316,6 +251,12 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
         assert first.read_text() == ("another producer" if late else "unrelated local contents")
         assert all((entry.version is not None) == late and entry.availability_state == ("failed" if late else "skipped")
                    for entry in collected.outputs.entries)
+        return
+    if case == "rewrite-missing":
+        assert error is None and not downloads
+        assert all(Path(path).is_relative_to(remote) for path in compared)
+        assert first.read_text() == "result"
+        assert all(entry.version is None and entry.availability_state == "skipped" for entry in collected.outputs.entries)
         return
     if rewrite or case == "published-changed":
         assert error is None and collected.outputs.captured_at is not None
@@ -342,7 +283,8 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
     if case in ("retained", "published"):
         assert not downloads
         assert first.stat().st_ino == inode
-        assert compared == ([str(first)] if case == "retained" else [])
+        assert [path for path in compared if Path(path).is_relative_to(local)] == (
+            [str(first)] if case == "retained" else [])
     else:
         assert downloads == ([str(first), str(second)] if case in ("separate", "shared-source") else [str(first)])
     if case == "shared-source":

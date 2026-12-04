@@ -6,7 +6,8 @@ from pathlib import Path
 
 
 from kkrunner.files.fingerprints import stat_identity
-from kkrunner.files.paths import open_regular_file, quote_pattern_root
+from kkrunner.files.paths import (_split_glob_prefix, directory_entry_path, local_path_identities, open_regular_file,
+                                  path_matches, quote_pattern_root)
 from kkrunner.support.decorators import depends_on, portable
 
 
@@ -79,39 +80,6 @@ def _file_kind(mode):
 
 
 @portable
-@depends_on(quote_pattern_root)
-def expand_file_patterns(sources, *, boundary=None):
-    """Expand glob syntax against an optional prepared lexical root."""
-    import glob
-    import os
-    from pathlib import Path
-
-    expanded = {}
-    groups = {}
-    for source in sources:
-        given = Path(os.fspath(source)).expanduser() if boundary is not None else Path(source)
-        path = given if boundary is None or given.is_absolute() else boundary / given
-        pattern = os.path.abspath(path)
-        if boundary is None:
-            relative = pattern
-            rooted_pattern = pattern
-        else:
-            try:
-                relative = os.path.relpath(pattern, boundary)
-            except ValueError as exc:
-                raise ValueError(f"File pattern {source!r} is outside source root {boundary}") from exc
-            if relative == os.pardir or relative.startswith(os.pardir + os.sep):
-                raise ValueError(f"File pattern {source!r} is outside source root {boundary}")
-            rooted_pattern = quote_pattern_root(pattern, boundary)
-        if pattern not in expanded:
-            expanded[pattern] = (tuple(dict.fromkeys(os.path.abspath(match) for match in
-                                                    sorted(glob.glob(rooted_pattern, recursive=True))))
-                                 if glob.has_magic(relative) else (pattern,))
-        groups[os.fsdecode(source)] = expanded[pattern]
-    return groups
-
-
-@portable
 @depends_on(file_digest)
 def file_observation(path, fingerprint, *, digest=False):
     """Represent one filesystem observation using its existing stat evidence."""
@@ -163,7 +131,7 @@ def query_files(sources, *, digest=False, fingerprints=None):
 
 @portable
 @depends_on(_file_kind)
-def directory_entries(root, *, metadata=True):
+def directory_entries(root):
     """Yield stable-order members or (path, None, error) for failed observations."""
     import os
 
@@ -181,11 +149,8 @@ def directory_entries(root, *, metadata=True):
         dirs = []
         for entry in entries:
             try:
-                info = os.lstat(entry.path) if metadata else None
-                kind = (_file_kind(info.st_mode) if metadata else
-                        "directory" if entry.is_dir(follow_symlinks=False) else
-                        "file" if entry.is_file(follow_symlinks=False) else
-                        "symlink" if entry.is_symlink() else "other")
+                info = entry.stat(follow_symlinks=False)
+                kind = _file_kind(info.st_mode)
             except OSError as exc:
                 yield entry.path, None, exc
                 continue
@@ -196,200 +161,580 @@ def directory_entries(root, *, metadata=True):
 
 
 @portable
-@depends_on(directory_entries, _file_kind, observation_error)
-def _directory_members(paths, *, boundary, real_root, observed, metadata):
-    """Discover prepared trees once, preserving requested membership."""
+@depends_on(_file_kind, file_observation, observe_file_contents, stat_identity,
+            directory_entry_path, local_path_identities, path_matches, quote_pattern_root, _split_glob_prefix)
+def discover_manifest(declarations, *, remote=False, upload=False, roots=None, separate=False, source=None,
+                      policy="always", retain=False, protected=(), cache_protection=(), uncertain=(),
+                      digest_regular=True, primary=None, strict=False, require_inputs=False,
+                      membership_only=False, versions=None, excluded=(), sync=False, directory=None):
+    """Build the manifest on this filesystem, synchronizing in place if source is supplied.
+
+    Declarations and results contain ordinary FileEntry fields in wire form.
+    Source entries are immutable. Each visited pathname is decided here, not
+    returned for further discovery or synchronization by the caller.
+    """
     import errno
     import os
-    from itertools import chain
+    import stat
     from pathlib import Path
+    from functools import cache
 
-    trees = {Path(value): ([], None) for value in paths}
-    if boundary is not None:
-        for path in trees:
-            if ".." in path.relative_to(boundary).parts:
-                raise ValueError(f"Directory outside source root: {path}")
+    destination = source is not None
+    mirror = destination and policy in ("always", "changed")
+    clear = mirror and not separate
+    root, other_root = (roots[::-1] if remote else roots) if roots else (None, None)
+    boundary = Path(root).resolve() if root else None
+    here, there = ("remote_path", "local_path") if remote else ("local_path", "remote_path")
+    result, diagnostics, transfers = {}, [], {}
+    remaining, seen, matched = {}, set(), set()
+    published = {}
+    versions = versions or {}
+    excluded = set(excluded)
+    tree_roots = {Path(entry[here]) for _, entry, _ in declarations
+                  if entry[here] is not None and entry["kind"] in ("tree", "directory")}
 
-    def fail(path, error):
-        # A failed traversal invalidates both containing and unreachable trees.
-        error = observation_error(error)
-        for owner, (members, previous) in trees.items():
-            if previous is None and (owner.is_relative_to(path) or path.is_relative_to(owner)):
-                trees[owner] = members, error
+    @cache
+    def key(path):
+        if not destination or remote or not separate:
+            return path
+        member = Path(path)
+        # A tree owns its lexical namespace. An existing symlink to be
+        # replaced must not redirect planned transfers of its descendants.
+        result = path if member in tree_roots or not tree_roots.isdisjoint(member.parents) else directory_entry_path(path)
+        if root and not Path(result).is_relative_to(root):
+            raise ValueError(f"Destination {result} is outside mapped root {root}")
+        return result
 
-    ordered = sorted(trees)
-    for index, path in enumerate(ordered):
-        if ".." not in path.parts and any(p in trees for p in path.parents):
-            continue
-        name = os.fspath(path)
-        try:
-            if real_root is not None:
-                path.resolve().relative_to(real_root)
-            info = path.lstat()
-        except FileNotFoundError:
-            continue
-        except OSError as exc:
-            observed[name, False] = None, exc
-            fail(path, exc)
-            continue
-        kind = _file_kind(info.st_mode)
-        observed[name, False] = kind, info
-        if kind != "directory":
-            continue
-        nested = index + 1 < len(ordered) and ordered[index + 1].is_relative_to(path) and ".." not in path.parts
-        for name, kind, info in chain(((name, kind, info),), directory_entries(path, metadata=metadata)):
-            observed.setdefault((name, False), (kind, info))
-            if kind not in ("file", "directory"):
-                fail(Path(name), info if kind is None else ValueError(f"Invalid directory member: {name}"))
-                continue
-            for owner in ((member := Path(name)), *member.parents) if nested else (path,):
-                if owner in trees:
-                    trees[owner][0].append((name, kind))
-                if owner == path:
-                    break
-    for path, (members, error) in trees.items():
-        if members and members[0][1] == "directory":
-            continue
-        if error is None:
-            for parent in (path, *path.parents):
-                kind, _ = observed.get((os.fspath(parent), False), (None, None))
-                if kind is not None and kind != "directory":
-                    error = observation_error(ValueError(f"Declared directory is not a directory: {path}") if parent == path
-                                              else NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), os.fspath(path)))
-                    break
+    def checked(path, *, follow=True):
+        if not os.path.isabs(path) or os.path.normpath(path) != path:
+            raise ValueError(f"Noncanonical discovery path: {path}")
+        if root and (not Path(path).is_relative_to(root) or not (Path(path).resolve() if follow else Path(directory_entry_path(path))).is_relative_to(boundary)):
+            raise ValueError(f"Expanded file {path} is outside source root {root}")
+        return path
+
+    def member_key(entry):
+        return entry["remote_path"] if upload and roots else entry["local_path"] or entry["remote_path"]
+
+    def publish(role, entry):
+        if role == "cache" and entry["local_path"] is not None and not entry["cache_only"]:
+            entry = dict(entry, cache_only=True)
+        role = "input" if upload else role
+        index = (role == "input", member_key(entry))
+        previous = result.get(index)
+        if previous is not None:
+            previous_role, old = previous
+            if previous_role != role:
+                raise ValueError(f"Conflicting result roles: {index[1]}")
+            if (old["local_path"], old["remote_path"], old["kind"]) != (
+                    entry["local_path"], entry["remote_path"], entry["kind"]):
+                raise ValueError(f"Conflicting concrete member identity: {index[1]}")
+            merged = entry if entry["availability_state"] == "failed" or old["availability_state"] != "failed" else old
+            entry = dict(merged, optional=old["optional"] and entry["optional"],
+                         write=old["write"] or entry["write"], cache_only=old["cache_only"] and entry["cache_only"])
+        result[index] = (role, entry)
+
+    def concrete(role, declaration, name, kind, required):
+        if declaration["kind"] in ("pattern", "tree"):
+            if declaration[there] is None:
+                other = None
+            elif declaration["kind"] == "tree":
+                other = str(Path(declaration[there]) / Path(name).relative_to(declaration[here]))
             else:
-                observed.setdefault((os.fspath(path), False), (None, None))
-        trees[path] = [], error
-    return {os.fspath(path): result for path, result in trees.items()}
+                other = str(Path(other_root) / Path(name).relative_to(root))
+            fields = {here: name, there: other}
+        else:
+            fields = {}
+        other = fields.get(there, declaration[there])
+        if root and other is not None and (not Path(other).is_relative_to(other_root)
+                                            or kind == "file" and other == other_root):
+            raise ValueError(f"Mapped member outside destination root: {other}")
+        return dict(declaration, **fields, kind=kind, optional=not required,
+                    cache_only=role == "cache" or declaration["cache_only"],
+                    write=declaration["write"] if role == "input" or declaration["kind"] == kind else False)
+
+    def changed(entry, state, version=None, message=None):
+        return dict(entry, availability_state=state, availability_message=message, version=version)
+
+    def wants_digest(entry):
+        return not entry["cache_only"] and (digest_regular or entry["local_path"] == primary)
+
+    def version_at(path, info, digest, *, durable=False):
+        fingerprint = stat_identity(info)
+        if not durable:
+            return file_observation(path, fingerprint, digest=digest)
+        after, hashed = observe_file_contents(path, fingerprint, digest=digest, sync=True)
+        if after != fingerprint or digest and hashed is None:
+            raise OSError(errno.EAGAIN, "File changed during synchronization", path)
+        version = {"fingerprint": list(after)}
+        if digest:
+            version["digest"] = hashed
+        return version
+
+    def retained(entry, version):
+        if version and not wants_digest(entry):
+            version = {"fingerprint": version["fingerprint"]}
+        return changed(entry, "available", version)
+
+    @cache
+    def pattern(path):
+        return quote_pattern_root(path, root or directory)
+
+    def deletion_parent(path):
+        parent = Path(path).parent
+        anchor = Path(root) if root else Path(os.path.commonpath((str(parent), directory or str(parent))))
+        if parent.resolve() != (boundary if root else anchor.resolve()) / parent.relative_to(anchor):
+            raise ValueError(f"Directory output crosses a symbolic link: {path}")
+
+    def pattern_entries(expression, onerror, *, deleting=False):
+        """Enumerate with the existing matcher; propagate directory read errors."""
+        prefix, suffix = _split_glob_prefix(expression, complete_components=True)
+        if not suffix:
+            yield prefix, None
+            return
+        base = prefix.rstrip(os.sep) or os.sep
+        depth = len(Path(expression).parts)
+        recursive = "**" in Path(expression).parts
+
+        def walk(path, ancestors):
+            try:
+                info = os.stat(path)
+            except (FileNotFoundError, NotADirectoryError):
+                return
+            except OSError as exc:
+                onerror(path, exc)
+                return
+            try:
+                identity = info.st_dev, info.st_ino
+                if identity in ancestors:
+                    raise OSError(errno.ELOOP, "Symbolic-link cycle in wildcard", path)
+                if deleting:
+                    deletion_parent(os.path.join(path, ".member"))
+                with os.scandir(path) as scan:
+                    for child in scan:
+                        name = child.path
+                        if path_matches(name, expression):
+                            yield name, child
+                        if ((recursive or len(Path(name).parts) < depth)
+                                and path_matches(name, expression, prefix=True)
+                                and child.is_dir(follow_symlinks=not deleting)):
+                            checked(name)
+                            yield from walk(name, ancestors | {identity})
+            except OSError as exc:
+                onerror(path, exc)
+
+        yield from walk(base, set())
+
+    def raise_error(path, exc):
+        raise exc
+
+    @cache
+    def protection(entries):
+        exact, trees, inodes = set(), set(), set()
+        for path, kind in entries:
+            if path is None:
+                continue
+            names = (name for name, _ in pattern_entries(pattern(path), raise_error)) if kind == "pattern" else (path,)
+            for name in names:
+                identities = local_path_identities(name)
+                (trees if kind in ("tree", "directory") else exact).update(identities)
+                if clear:
+                    try:
+                        info = os.stat(name)
+                    except (FileNotFoundError, NotADirectoryError):
+                        continue
+                    inodes.add((info.st_dev, info.st_ino))
+                    if stat.S_ISDIR(info.st_mode):
+                        trees.update(identities)
+        return exact, trees, inodes
+
+    protected_exact, protected_trees, protected_inodes = protection(tuple(tuple(x) for x in protected)) if mirror or not destination and not upload else (set(), set(), set())
+    cache_exact, cache_trees, _ = protection(tuple(tuple(x) for x in cache_protection)) if not upload and (not destination or mirror) else (set(), set(), set())
+    uncertain_exact, uncertain_trees, _ = protection(tuple(tuple(x) for x in uncertain)) if mirror else (set(), set(), set())
+    keep_parents = {str(parent) for name in protected_exact | protected_trees | uncertain_exact | uncertain_trees | excluded
+                    for parent in Path(name).parents}
+
+    def is_protected(path, *, output=False, unlink=False, prune=False):
+        if not (protected_exact or protected_trees or output and (cache_exact or cache_trees)
+                or protected_inodes or prune and (uncertain_exact or uncertain_trees)):
+            return False
+        # Unlinking a symlink affects its directory entry, not its referent.
+        names = (path, directory_entry_path(path)) if unlink else local_path_identities(path)
+        for name in names:
+            if name in protected_exact or output and name in cache_exact or prune and name in uncertain_exact:
+                return True
+            if prune and any(Path(name).is_relative_to(tree) for tree in uncertain_trees):
+                return True
+            if any(Path(name).is_relative_to(tree) for tree in protected_trees):
+                return True
+            if unlink and any(Path(protected_name).is_relative_to(name) for protected_name in protected_exact | protected_trees):
+                return True
+            if output and any(Path(name).is_relative_to(tree) for tree in cache_trees):
+                return True
+        if protected_inodes and not unlink:
+            try:
+                info = os.stat(path)
+            except (FileNotFoundError, NotADirectoryError):
+                return False
+            return (info.st_dev, info.st_ino) in protected_inodes
+        return False
+
+    # Identical declarations combine their requiredness before visiting their member.
+    unique = {}
+    for role, entry, required in declarations:
+        identity = (role, entry["local_path"], entry["remote_path"], entry["kind"])
+        if identity in unique:
+            _, old, previous_required = unique[identity]
+            required |= previous_required
+            current = entry if old["availability_state"] == "skipped" or entry["availability_state"] == "failed" else old
+            entry = dict(current, write=entry["write"] or old["write"])
+        unique[identity] = role, entry, required
+    active = []
+    for role, entry, required in unique.values():
+        entry = dict(entry, optional=not required) if entry["local_path"] is not None else entry
+        path, kind, state = entry[here], entry["kind"], entry["availability_state"]
+        recorded = (separate and not upload and state == "available"
+                    and (entry["version"] is not None or entry["cache_only"]))
+        if recorded and destination and path is not None:
+            name = key(path)
+            if name in published and published[name] != entry["version"]:
+                raise ValueError(f"Conflicting recorded identities at {path}")
+            published[name] = entry["version"]
+        if state in ("failed", "skipped") or recorded or path is None or entry["local_path"] is None or destination and separate and entry[there] is None:
+            if not destination:
+                if kind in ("file", "directory"):
+                    publish(role, changed(entry, "skipped") if path is None and entry["local_path"] is not None and not recorded else entry)
+                elif state == "failed":
+                    diagnostics.append((role, entry))
+            continue
+        if not os.path.isabs(path) or os.path.normpath(path) != path or root and not Path(path).is_relative_to(root):
+            raise ValueError(f"Discovery path {path} is outside source root {root}")
+        if destination and kind == "file":
+            path = key(path)
+        active.append((path, role, entry, required))
+
+    if clear:
+        # Validate explicit declarations before the first deletion. No traversal here.
+        for path in excluded:
+            if is_protected(path):
+                raise ValueError(f"Output stream conflicts with input/cache: {path}")
+        for path, _, entry, _ in active:
+            kind = entry["kind"]
+            if kind == "pattern":
+                continue
+            try:
+                mode = os.lstat(path).st_mode
+            except (FileNotFoundError, NotADirectoryError):
+                mode = 0
+            link = stat.S_ISLNK(mode)
+            if is_protected(path, unlink=link) or link and path in keep_parents:
+                raise ValueError(f"Explicit output conflicts with input/cache: {path}")
+            if kind in ("directory", "tree") and not link:
+                physical = Path(path).resolve()
+                if physical == Path("/") or Path(directory).resolve().is_relative_to(physical):
+                    raise ValueError(f"Refusing to clear a root or working directory: {path}")
+                if mode and not stat.S_ISDIR(mode):
+                    raise ValueError(f"Declared directory output is not a directory: {path}")
+                if any(Path(name).is_relative_to(physical) for name in protected_exact | protected_trees):
+                    raise ValueError(f"Directory output contains input/cache: {path}")
+            elif kind == "file" and mode and not (link or stat.S_ISREG(mode)):
+                raise IsADirectoryError(path)
+            deletion_parent(path)
+
+    if destination:
+        for role, entry in source:
+            path = entry[here]
+            if path is None or entry["local_path"] is None or entry["remote_path"] is None:
+                publish(role, entry)
+                continue
+            if root and not Path(path).is_relative_to(root):
+                raise ValueError(f"Destination {path} is outside mapped root {root}")
+            path = key(path)
+            if entry["availability_state"] != "available":
+                if entry["availability_state"] == "failed":
+                    protected_exact.add(path)
+                    keep_parents.update(map(str, Path(path).parents))
+                if not retain or mirror or entry["availability_state"] == "failed":
+                    publish(role, entry)
+                continue
+            aliases = remaining.setdefault(path, [])
+            if aliases:
+                first_role, first = aliases[0]
+                if first_role != role or first["cache_only"] != entry["cache_only"]:
+                    raise ValueError(f"Conflicting result roles: {path}")
+                if (first[there], first["kind"]) != (entry[there], entry["kind"]):
+                    raise ValueError(f"Different result sources map to {path}")
+            aliases.append((role, entry))
+            keep_parents.update(map(str, Path(path).parents))
+        # Already captured output identities are authoritative, including aliases.
+        for path, version in published.items():
+            for role, entry in remaining.pop(path, ()):
+                publish(role, changed(entry, "available", version))
+            seen.add(path)
+
+    def failed(index, message):
+        _, role, declaration, required = active[index]
+        matched.add(index)
+        if strict and (upload or role == "input"):
+            if "has wrong type" in message:
+                raise ValueError(message)
+            raise OSError(message)
+        if declaration["kind"] in ("tree", "pattern"):
+            value = (role, changed(declaration, "failed", message=message))
+            if value not in diagnostics:
+                diagnostics.append(value)
+        else:
+            publish(role, changed(declaration, "failed", message=message))
+
+    def remove(path, info):
+        # Deletion is executed here, before visiting another member.
+        deletion_parent(path)
+        if path == root or is_protected(path, unlink=stat.S_ISLNK(info.st_mode)):
+            raise ValueError(f"Unsafe synchronization destination: {path}")
+        (os.rmdir if stat.S_ISDIR(info.st_mode) else os.unlink)(path)
+
+    def synchronize(path, kind, info, aliases):
+        entry = aliases[0][1]
+        directory = entry["kind"] == "directory"
+        version, state = entry["version"], "skipped"
+        try:
+            if info is not None and kind != entry["kind"]:
+                if mirror:
+                    remove(path, info)
+                    info = None
+                elif policy != "never":
+                    raise OSError(f"Conflicting destination type: {path}")
+                else:
+                    info = None
+            actual = None
+            if info is not None and not directory and policy == "changed":
+                fingerprint = version["fingerprint"]
+                if version.get("digest") is not None and info.st_size == fingerprint[3]:
+                    actual = version_at(path, info, True, durable=sync and not entry["cache_only"])
+            same = info is not None and (directory or actual is not None and actual.get("digest") == version.get("digest"))
+            if policy != "never" and (policy == "always" or info is None or policy == "changed" and not same):
+                if is_protected(path):
+                    raise ValueError(f"Transfer destination conflicts with input/cache: {path}")
+                state = "pending"
+                transfers[path] = tuple(member_key(member) for _, member in aliases)
+            elif info is not None and (retain or directory or policy == "changed" and same):
+                if not directory:
+                    if actual is None:
+                        actual = version_at(path, info, wants_digest(entry), durable=sync and not entry["cache_only"])
+                version, state = actual, "available"
+            else:
+                version = None
+            for role, member in aliases:
+                identity = {"fingerprint": version["fingerprint"]} if upload and version and not wants_digest(member) else version
+                publish(role, changed(member, state, identity))
+        except OSError as exc:
+            if strict:
+                raise
+            for role, member in aliases:
+                publish(role, changed(member, "failed", member["version"], str(exc)))
+
+    def visit(path, info, kind, owners):
+        """One filesystem member: decide, remove or publish before continuing."""
+        name = key(path) if destination else path
+        if name in seen:
+            return
+        seen.add(name)
+        selected = []
+        for index in owners:
+            declared, role, declaration, required = active[index]
+            expected = declaration["kind"]
+            if expected == "pattern" and kind != "file" and not (mirror and kind == "symlink"):
+                continue
+            matched.add(index)
+            if role == "output" and (expected == "pattern" or expected == "tree" and path != declared) and is_protected(path, output=True, unlink=mirror and kind == "symlink"):
+                continue
+            if not destination and (expected == "tree" and path == declared and kind != "directory"
+                    or expected in ("file", "directory") and kind != expected):
+                if len(owners) > 1:
+                    raise ValueError(f"Conflicting concrete member identity: {path}")
+                failed(index, f"Declared {expected} has wrong type: {path}")
+                continue
+            selected.append(index)
+        if destination:
+            aliases = remaining.pop(name, ())
+            if aliases:
+                synchronize(name, kind, info, aliases)
+                return
+            if mirror:
+                if selected and name not in keep_parents and path not in excluded and not is_protected(path, unlink=kind == "symlink", prune=True):
+                    remove(name, info)
+                return
+            if not retain:
+                return
+            selected = [i for i in selected if active[i][2]["kind"] in (kind, "tree", "pattern")]
+        if not selected:
+            return
+        entries = []
+        for i in selected:
+            _, role, declaration, required = active[i]
+            entry = concrete(role, declaration, path, kind, required)
+            if entry["local_path"] in excluded:
+                publish(role, changed(entry, "skipped"))
+            else:
+                entries.append((role, entry))
+        if not entries:
+            return
+        try:
+            version = None
+            if kind == "file" and not membership_only:
+                expected = versions.get(path) or next((entry["version"] for _, entry in entries if entry["version"] is not None), None)
+                digest = ((not separate or destination or policy != "never") and any(wants_digest(entry) for _, entry in entries)
+                          or not destination and separate and policy == "changed")
+                if expected and expected.get("digest") is not None:
+                    digest = True
+                version = version_at(path, info, digest, durable=sync and any(not e["cache_only"] for _, e in entries))
+                if expected and (expected["digest"] != version.get("digest") if expected.get("digest") is not None
+                                 else tuple(expected["fingerprint"]) != tuple(version["fingerprint"])):
+                    raise OSError(f"File identity changed before capture: {path}")
+            for role, entry in entries:
+                if destination or not separate:
+                    publish(role, retained(entry, version))
+                else:
+                    publish(role, changed(entry, "available", version))
+        except OSError as exc:
+            if strict:
+                raise
+            for role, entry in entries:
+                publish(role, changed(entry, "failed", message=str(exc)))
+
+    def owners(path, kind):
+        return [i for i, (name, _, entry, _) in enumerate(active) if (
+            entry["kind"] == "tree" and Path(path).is_relative_to(name)
+            or entry["kind"] == "pattern" and kind == "file" and path_matches(path, pattern(name))
+            or entry["kind"] in ("file", "directory") and path == name)]
+
+    def inspect(path, *, tree=False, pattern_member=False, entry=None):
+        name = key(path) if destination else path
+        if name in seen:
+            return
+        try:
+            info = os.lstat(path) if entry is None else entry.stat(follow_symlinks=False)
+        except (FileNotFoundError, NotADirectoryError) as exc:
+            if entry is not None or tree and not destination and isinstance(exc, NotADirectoryError):
+                inspect_failed(path, exc)
+            return
+        except OSError as exc:
+            inspect_failed(path, exc)
+            return
+        try:
+            kind = _file_kind(info.st_mode)
+            if mirror and kind == "symlink":
+                checked(path, follow=False)
+                visit(path, info, kind, owners(path, "file"))
+                return
+            if kind == "symlink" and not tree:
+                try:
+                    info = os.stat(path)
+                except FileNotFoundError:
+                    if pattern_member:
+                        return
+                    raise
+                kind = _file_kind(info.st_mode)
+                if kind != "file" and not pattern_member:
+                    raise OSError(errno.EINVAL, "Invalid file object", path)
+            checked(path)
+            if pattern_member and kind != "file":
+                return
+            if kind not in ("file", "directory"):
+                raise OSError(errno.EINVAL, "Invalid directory member", path)
+            selected = owners(path, kind)
+            if strict and not destination and root and any(active[i][2]["kind"] == "pattern" for i in selected) and os.path.realpath(path) != path:
+                raise ValueError(f"Wildcard input contains a symbolic-link alias: {path}")
+            if tree and kind == "directory":
+                if mirror:
+                    if path != root:
+                        deletion_parent(path)
+                    if os.path.islink(path) and path != root:
+                        raise OSError(errno.EAGAIN, "Directory changed during traversal", path)
+                with os.scandir(path) as scan:
+                    for child in scan:
+                        inspect(child.path, tree=True, entry=child)
+            visit(path, info, kind, selected)
+        except OSError as exc:
+            inspect_failed(path, exc)
+
+    def inspect_failed(path, exc):
+        if strict:
+            raise exc
+        affected = set(owners(path, "file")) | set(owners(path, "directory"))
+        affected.update(i for i, (name, _, entry, _) in enumerate(active)
+                        if entry["kind"] == "pattern" and path_matches(path, pattern(name), prefix=True))
+        for index in affected:
+            failed(index, str(exc))
+        if destination:
+            name = key(path)
+            for candidate in tuple(remaining):
+                if Path(candidate).is_relative_to(name):
+                    for role, entry in remaining.pop(candidate):
+                        publish(role, changed(entry, "failed", entry["version"], str(exc)))
+
+    if not destination or mirror or retain:
+        # Traverse outer declared trees once. Directories are handled on exit.
+        trees = sorted({path for path, _, entry, _ in active if entry["kind"] == "tree"}, key=lambda p: len(Path(p).parts))
+        walked = set()
+        for path in trees:
+            if not any(str(parent) in walked for parent in Path(path).parents):
+                inspect(path, tree=True)
+                walked.add(path)
+        for path, _, entry, _ in active:
+            if entry["kind"] == "pattern":
+                for name, entry in pattern_entries(pattern(path), inspect_failed, deleting=mirror):
+                    inspect(name, pattern_member=True, entry=entry)
+            elif entry["kind"] != "tree":
+                inspect(path)
+    else:
+        walked = set()
+    if destination:
+        if policy != "never" or retain:
+            # Literal counterparts not covered by a traversed tree, including
+            # wrong-type objects not selected by a wildcard.
+            for path in tuple(remaining):
+                if path not in seen and not any(str(parent) in walked for parent in (Path(path), *Path(path).parents)):
+                    inspect(path)
+        for path, aliases in remaining.items():
+            synchronize(path, None, None, aliases)
+    else:
+        for index, (path, role, entry, required) in enumerate(active):
+            if index in matched:
+                continue
+            kind = entry["kind"]
+            if required and (role != "input" or require_inputs):
+                message = (f"Local input {kind} did not match any files: {path}" if kind in ("tree", "pattern") and role == "input"
+                           else f"Declared {role} {kind} did not match any files: {path}" if kind in ("tree", "pattern")
+                           else f"{'Local' if separate else 'Shared'} input {kind} does not exist: {path}" if role == "input"
+                           else f"Declared remote output {kind} was not created or disappeared: {path}" if remote
+                           else f"Required output {kind} is missing: {path}")
+                if strict and (upload or role == "input"):
+                    raise FileNotFoundError(message)
+                failed(index, message)
+            elif not upload and role != "input" and (kind in ("file", "directory") or kind == "tree" and role == "output"):
+                publish(role, changed(concrete(role, entry, path, "directory" if kind == "tree" else kind, required), "skipped"))
+    return list(result.values()), diagnostics, transfers
 
 
 @portable
-@depends_on(_directory_members, expand_file_patterns, _file_kind, file_observation, observation_error, stat_identity)
-def discover_members(declarations, *, root=None, reject_file_aliases=False, digest=None, compare_sizes=None):
-    """Resolve each declaration to (ordered concrete members, error or None).
+@depends_on(discover_manifest, quote_pattern_root)
+def clear_target_outputs(request):
+    """Prepare an empty output namespace through ordinary destination discovery."""
+    streams = {path for path in (request.get("output_file"), request.get("error_file")) if path}
+    def name(path, kind):
+        return quote_pattern_root(path, request.get("pattern_root")) if kind == "pattern" else path
 
-    The response is aligned with the request, including repeated declarations.
-    A tree declaration includes its root and empty subdirectories.
-    A directory checks only that literal directory, without walking it.
-    Patterns select regular files; exact files are never interpreted as globs.
-    With a digest policy, each concrete member is (path, kind, observation).
-    Overlapping declarations reuse the same observation, including its digest.
-    Comparison sizes request a digest only when the observed size matches.
-    """
-    import os
-    from functools import cache
-    from pathlib import Path
-
-    declarations = [(os.fsdecode(path), kind) for path, kind in declarations]
-    if any(kind not in ("file", "pattern", "tree", "directory") for _, kind in declarations):
-        raise ValueError("Invalid discovery declaration kind")
-    if reject_file_aliases and root is None:
-        raise ValueError("Rejecting file aliases requires a source root")
-
-    boundary = None if root is None else Path(os.path.abspath(os.path.expanduser(os.fspath(root))))
-    real_root = None if boundary is None else boundary.resolve()
-
-    def literal(source):
-        path = Path(source)
-        if boundary is not None:
-            path = path.expanduser()
-            if not path.is_absolute():
-                path = boundary / path
-        return os.fspath(path.absolute())
-
-    observed = {}
-
-    trees = _directory_members(
-        (literal(path) for path, kind in declarations if kind == "tree"),
-        boundary=boundary, real_root=real_root, observed=observed, metadata=digest is not None,
-    )
-    expanded = expand_file_patterns(
-        (path for path, kind in declarations if kind == "pattern"), boundary=boundary,
-    )
-    def observe(path, *, follow=False):
-        if follow:
-            item = observe(path)
-            if item[0] != "symlink":
-                return item
-        key = path, follow
-        if key not in observed:
-            try:
-                info = (os.stat if follow else os.lstat)(path)
-                observed[key] = _file_kind(info.st_mode), info
-            except (FileNotFoundError, NotADirectoryError):
-                observed[key] = None, None
-            except OSError as exc:
-                observed[key] = None, exc
-        item = observed[key]
-        if isinstance(item[1], Exception):
-            raise item[1]
-        return item
-
-    @cache
-    def resolve(path):
-        actual = Path(path).resolve()
-        try:
-            actual.relative_to(real_root)
-        except ValueError as exc:
-            raise ValueError(f"Expanded file {actual} is outside source root {root}") from exc
-        return actual
-
-    def regular(path, *, pattern):
-        kind, _ = observe(path, follow=True)
-        if real_root is not None and kind is not None:
-            actual = resolve(path)
-            if pattern and reject_file_aliases and kind == "file" and os.fspath(actual) != path:
-                raise ValueError(f"Wildcard input contains a symbolic-link alias: {path}")
-        return kind == "file"
-
-    groups = {}
-    for path, kind in dict.fromkeys(declarations):
-        if kind == "tree":
-            groups[path, kind] = trees[literal(path)]
-            continue
-        error = None
-        try:
-            if kind == "pattern":
-                members = []
-                for member in expanded[path]:
-                    try:
-                        if regular(member, pattern=True):
-                            members.append((member, "file"))
-                    except OSError as exc:
-                        error = error or observation_error(exc)
-            else:
-                member = literal(path)
-                if boundary is not None:
-                    relative = Path(member).relative_to(boundary)
-                    if ".." in relative.parts:
-                        raise ValueError(f"File outside source root: {member}")
-                if kind == "directory":
-                    actual, _ = observe(member)
-                    if actual == "directory" and real_root is not None:
-                        resolve(member)
-                    members = [(member, "directory")] if actual == "directory" else []
-                else:
-                    members = [(member, "file")] if regular(member, pattern=False) else []
-        except OSError as exc:
-            members, error = [], observation_error(exc)
-        groups[path, kind] = members, error
-    results = [groups[key] for key in declarations]
-    if digest is None:
-        return results
-    if not isinstance(digest, bool):
-        digest = (compare_sizes or {}) | dict.fromkeys(
-            path for request in digest for path, _ in groups[tuple(request)][0])
-    elif not digest and compare_sizes:
-        digest = compare_sizes
-    @cache
-    def member_observation(path, kind):
-        try:
-            return file_observation(path, stat_identity(observe(path, follow=kind == "file")[1]), digest=digest)
-        except OSError as exc:
-            return observation_error(exc)
-
-    return [([(path, kind, member_observation(path, kind)) for path, kind in members], error)
-            for members, error in results]
+    declarations = [("output", {"local_path": name(path, kind), "remote_path": None, "kind": "tree" if kind == "directory" else kind,
+                                 "availability_state": "pending", "availability_message": None,
+                                 "optional": True, "cache_only": False, "version": None, "write": False}, False)
+                    for path, kind in request.get("output_declarations", ())]
+    if not declarations and not streams:
+        return
+    protected = [(name(path, kind), kind) for path, kind in request.get("protected_declarations", ())]
+    if request.get("stdin"):
+        protected.append((request["stdin"], "file"))
+    discover_manifest(declarations, source=[], policy="always", protected=protected,
+                      directory=request["directory"], excluded=streams, strict=True)
 
 
 @portable

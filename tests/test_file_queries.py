@@ -20,12 +20,97 @@ from kkrunner.targets import LocalTarget
 from .transfer_helpers import LoopbackSshTransport as _LoopbackSshTransport
 
 
-def _matching_paths(target, sources, root):
+def _discover(target, requests, root, *, strict=False, digest=True):
+    from dataclasses import asdict
+    from kkrunner.files.manifest import FileEntry
 
+    root = str(root)
+    declarations = [("input", asdict(FileEntry(local_path=os.path.abspath(os.path.join(root, path)),
+                    kind=kind, optional=True)), False) for path, kind in requests]
+    manifest, failures, transfers = target.call(Operation.standalone(queries.discover_manifest),
+        declarations, roots=(root, root), strict=strict, digest_regular=digest)
+    assert not transfers
+    return {entry["local_path"]: entry for _, entry in manifest}, failures
+
+
+def _matching_paths(target, sources, root):
     sources = (sources,) if isinstance(sources, str) else sources
-    groups = target.call(Operation.standalone(queries.discover_members),
-                         [(source, "pattern") for source in sources], root=str(root))
-    return tuple(sorted({path for group, error in groups for path, _ in group if error is None}))
+    manifest, failures = _discover(target, [(source, "pattern") for source in sources], root)
+    assert not failures
+    return tuple(sorted(path for path, entry in manifest.items() if entry["availability_state"] == "available"))
+
+
+
+def test_discovery_decides_before_visiting_the_next_file(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from dataclasses import asdict
+    from kkrunner.files.manifest import FileEntry
+
+    local, remote = tmp_path / "source", tmp_path / "destination"
+    local.mkdir()
+    remote.mkdir()
+    (local / "a").write_text("new")
+    (local / "z").write_text("same")
+    (remote / "extra").write_text("obsolete")
+    (remote / "z").write_text("same")
+    declarations = [("input", asdict(FileEntry(local, remote, kind="tree")), True)]
+    roots = (str(local), str(remote))
+    observe = queries.file_observation
+    observed = []
+
+    def observation(path, fingerprint, **kwargs):
+        observed.append(path)
+        return observe(path, fingerprint, **kwargs)
+
+    scan = os.scandir
+
+    @contextmanager
+    def scandir(path):
+        with scan(path) as entries:
+            def members():
+                for index, entry in enumerate(sorted(entries, key=lambda e: e.name)):
+                    if index == 1 and Path(path) == local:
+                        assert observed == [str(local / "a")]
+                    if index == 1 and Path(path) == remote:
+                        assert not (remote / "extra").exists()
+                    yield entry
+            yield members()
+
+    monkeypatch.setattr(queries, "file_observation", observation)
+    monkeypatch.setattr(os, "scandir", scandir)
+    source, failures, transfers = queries.discover_manifest(
+        declarations, roots=roots, separate=True, upload=True, strict=True)
+    assert not failures and not transfers
+    assert all(entry["availability_state"] == "available" for _, entry in source)
+    destination, failures, transfers = queries.discover_manifest(
+        declarations, roots=roots, separate=True, remote=True, upload=True, source=source,
+        policy="always", retain=True, strict=True)
+    assert not failures and not (remote / "extra").exists()
+    assert set(transfers) == {str(remote / name) for name in ("", "a", "z")}
+    assert all(entry["availability_state"] == "pending" for _, entry in destination)
+    assert observed == [str(local / "a"), str(local / "z")]
+    assert all(entry["availability_state"] == "available" for _, entry in source)
+
+
+def test_discovery_cannot_transfer_over_protected_alias(tmp_path):
+    from dataclasses import asdict
+    from kkrunner.files.manifest import FileEntry
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    (local / "input").mkdir(parents=True)
+    (remote / "alias").mkdir(parents=True)
+    protected = local / "input" / "data"
+    protected.write_text("input")
+    (local / "alias").symlink_to(local / "input", target_is_directory=True)
+    (remote / "alias" / "data").write_text("result")
+    declarations = [("output", asdict(FileEntry(local / "alias" / "data", remote / "alias" / "data")), True)]
+    roots = (str(local), str(remote))
+    source, failures, _ = queries.discover_manifest(declarations, roots=roots, separate=True, remote=True)
+    assert not failures
+    with pytest.raises(ValueError, match="Transfer destination conflicts"):
+        queries.discover_manifest(declarations, roots=roots, separate=True, source=source,
+                                  protected=[(str(protected), "file")])
+    assert protected.read_text() == "input"
 
 
 @pytest.mark.parametrize("operation", ["resize", "replace", "disappear", "redirect", "fifo"])
@@ -129,74 +214,44 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory, m
     (tree / "a.dat").write_text("data")
     (root / "literal[1].dat").write_text("literal")
     (root / "literal1.dat").write_text("other")
+    target = factory()
     requests = [
         ("literal[1].dat", "file"), ("literal[1].dat", "pattern"),
         ("TAU[1]", "tree"), ("TAU*/**/*.dat", "pattern"),
         ("TAU[1]/empty", "tree"), ("absent", "tree"),
         ("TAU[1]", "tree"), ("TAU[1]/a.dat", "file"), ("TAU[1]/empty", "directory"),
-        ("TAU[1]/a.dat", "directory"), ("./TAU*/**/*.dat", "pattern"),
-        (str(root / "*.dat"), "pattern"), (str(root / glob.escape("literal[1].dat")), "pattern"),
+        ("./TAU*/**/*.dat", "pattern"), (str(root / "*.dat"), "pattern"),
+        (str(root / glob.escape("literal[1].dat")), "pattern"),
         ("**/.*.dat", "pattern"), ("**/.hidden/*.dat", "pattern"),
     ]
-    target = factory()
-    operation = Operation.standalone(queries.discover_members)
-    reply = target.call(operation, requests, root=str(root), digest=[("TAU[1]/a.dat", "file")], compare_sizes={str(tree / ".hidden.dat"): 4})
-    assert all(error is None for _, error in reply)
-    groups = [[(path, kind) for path, kind, _ in members] for members, _ in reply]
-    evidence = {path: item for members, _ in reply for path, _, item in members}
-    member, empty = [(str(tree / "a.dat"), "file")], [(str(tree / "empty"), "directory")]
-    whole_tree = [(str(tree), "directory"), (str(tree / ".hidden.dat"), "file"), *member, *empty]
-    assert groups == [
-        [(str(root / "literal[1].dat"), "file")], [(str(root / "literal1.dat"), "file")],
-        whole_tree, member, empty, [], whole_tree, member, empty, [], member,
-        [(str(root / name), "file") for name in ("literal1.dat", "literal[1].dat")],
-        [(str(root / "literal[1].dat"), "file")],
-        [(str(tree / ".hidden.dat"), "file")], [(str(root / ".hidden/other.dat"), "file")],
-    ]
-    assert set(evidence) == {path for group in groups for path, _ in group}
-    assert tuple(evidence[str(tree / "a.dat")]["fingerprint"]) == queries.stat_identity((tree / "a.dat").stat())
-    assert evidence[str(tree / "a.dat")]["digest"] == hashlib.sha256(b"data").hexdigest()
-    assert all("digest" not in item for path, item in evidence.items() if path != str(tree / "a.dat"))
+    manifest, failures = _discover(target, requests, root)
+    assert not failures
+    assert set(manifest) == {str(root / name) for name in (
+        "literal[1].dat", "literal1.dat", "TAU[1]", "TAU[1]/empty",
+        "TAU[1]/a.dat", "TAU[1]/.hidden.dat", ".hidden/other.dat")}
+    assert all(entry["availability_state"] == "available" for entry in manifest.values())
+    version = manifest[str(tree / "a.dat")]["version"]
+    assert tuple(version["fingerprint"]) == queries.stat_identity((tree / "a.dat").stat())
+    assert version["digest"] == hashlib.sha256(b"data").hexdigest()
     if factory is LocalTarget:
-        from unittest.mock import call, patch
-
+        from unittest.mock import patch
         independent = tmp_path / "independent"
         independent.mkdir()
-        for owner, method, failed_path in ((Path, "lstat", root), (os, "scandir", tree)):
+        for owner, method, failed_path in ((os, "lstat", root), (os, "scandir", tree)):
             original = getattr(owner, method)
-            for error_number in (errno.EACCES, errno.EIO):
-                def fail(path, *args, **kwargs):
-                    if Path(path) == failed_path:
-                        raise OSError(error_number, "cannot inspect directory", str(failed_path))
-                    return original(path, *args, **kwargs)
-
-                good = independent if owner is Path else root / ".hidden"
-                with patch.object(owner, method, fail):
-                    failed, child, retained, literal = queries.discover_members(
-                        [(str(path), "tree") for path in (root, tree / "empty", good)]
-                        + [(str(tree), "directory")])
-                assert failed[1]["errno"] == child[1]["errno"] == error_number
-                assert child[0] == []
-                assert (str(good), "directory") in retained[0] and retained[1] is None
-                if owner is os:
-                    assert (str(good), "directory") in failed[0]
-                assert literal == ([(str(tree), "directory")], None)
-
-        empty, missing = tree / "empty", tree / "missing"
-        for paths in ((root, tree, empty, missing, tree), (tree, root, empty, missing, tree)):
-            with (patch.object(queries, "directory_entries", wraps=queries.directory_entries) as walk,
-                  patch("os.lstat", wraps=os.lstat) as stat_calls):
-                observed = queries.discover_members([(str(path), "tree") for path in paths], root=root)
-            assert walk.call_args_list == [call(root, metadata=False)]
-            assert not {os.fspath(c.args[0]) for c in stat_calls.call_args_list} & {
-                str(tree / ".hidden.dat"), str(tree / "a.dat")}
-            assert len(paths) == len(observed)
-            assert all(error is None for _, error in observed)
-            selected = dict(zip(paths, (members for members, _ in observed)))
-            assert selected[tree] == groups[2] and selected[empty] == groups[4] and not selected[missing]
-            assert set(selected[root]) == set(groups[2]) | {
-                (str(root), "directory"), (str(root / ".hidden"), "directory"),
-                (str(root / ".hidden/other.dat"), "file"), *groups[0], *groups[1]}
+            def fail(path, *args, **kwargs):
+                if Path(path) == failed_path:
+                    raise OSError(errno.EACCES, "cannot inspect directory", str(failed_path))
+                return original(path, *args, **kwargs)
+            with patch.object(owner, method, fail):
+                manifest, failures = _discover(target, [(str(root), "tree"), (str(independent), "tree")], tmp_path)
+            assert failures and "cannot inspect directory" in failures[0][1]["availability_message"]
+            assert manifest[str(independent)]["availability_state"] == "available"
+        with patch("os.scandir", wraps=os.scandir) as scans:
+            manifest, failures = _discover(target, [(str(path), "tree") for path in (root, tree, tree / "empty", root)], root)
+        assert not failures
+        assert sum(os.fspath(call.args[0]) == str(tree) for call in scans.call_args_list) == 1
+        assert manifest[str(tree / "a.dat")]["availability_state"] == "available"
     other = tmp_path / "work1"
     other.mkdir()
     outside = other / "outside.dat"
@@ -229,19 +284,12 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory, m
     (root / "file-link").symlink_to(tree / "a.dat")
     (root / "dir-link").symlink_to(tree, target_is_directory=True)
     (root / "missing-link").symlink_to(root / "absent")
-    for kinds in (("directory", "file"), ("file", "directory")):
-        typed = [(str(root / name), kind) for kind in kinds
-                 for name in ("literal[1].dat", "TAU[1]", "file-link", "dir-link", "missing-link")]
-        observed = target.call(operation, typed, digest=False)
-        metadata = {path: item for members, _ in observed for path, _, item in members}
-        assert len(typed) == len(observed)
-        for (path, kind), (members, error) in zip(typed, observed):
-            assert error is None
-            name = os.path.basename(path)
-            present = (kind == "file" and name in ("literal[1].dat", "file-link")
-                       or kind == "directory" and name == "TAU[1]")
-            assert [(name, concrete) for name, concrete, _ in members] == ([(path, kind)] if present else [])
-        assert tuple(metadata[str(root / "file-link")]["fingerprint"]) == queries.stat_identity((tree / "a.dat").stat())
+    for name, kind in (("literal[1].dat", "directory"), ("TAU[1]", "file")):
+        manifest, failures = _discover(target, [(name, kind)], root)
+        assert not failures and manifest[str(root / name)]["availability_state"] == "failed"
+    manifest, failures = _discover(target, [("file-link", "file")], root)
+    assert not failures
+    assert tuple(manifest[str(root / "file-link")]["version"]["fingerprint"]) == queries.stat_identity((tree / "a.dat").stat())
     linked, directory, dangling = query_target_files(
         target, [root / "file-link", tree, root / "missing-link"], digest=True).values()
     assert dangling == selected[absent]
@@ -267,26 +315,23 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory, m
             assert results[denied]["errno"] == error_number
             error = queries.decode_files(results)[denied]
             assert isinstance(error, OSError) and error.errno == error_number
-            assert results[str(paths[-1])].digest == selected[a].digest
+            assert results[str(paths[-1])]["digest"] == selected[a].digest
         from kkrunner.files.manifest import FileEntry
         from kkrunner.files.paths import discovered_paths
 
         for pattern, member in (("file-*", root / "file-link"), ("dir-*/a.dat", root / "dir-link/a.dat")):
-            assert queries.discover_members([(pattern, "pattern")], root=root) == [([(str(member), "file")], None)]
+            manifest, failures = _discover(target, [(pattern, "pattern")], root)
+            assert not failures and set(manifest) == {str(member)}
             with pytest.raises(ValueError, match="symbolic-link alias"):
-                queries.discover_members([(pattern, "pattern")], root=root, reject_file_aliases=True)
-        assert queries.discover_members([("TAU*/a.dat", "pattern")], root=root,
-            reject_file_aliases=True) == [([(str(tree / "a.dat"), "file")], None)]
+                _discover(target, [(pattern, "pattern")], root, strict=True)
+        assert _matching_paths(target, ["TAU*/a.dat"], root) == (str(tree / "a.dat"),)
         declaration = FileEntry(local_path=str(root / "*.dat"), remote_path="/remote/*.dat", kind="pattern")
         assert discovered_paths(declaration, str(root / "literal[1].dat"),
             map_other=FileMapping(root, "/remote").map_local) == (str(root / "literal[1].dat"), "/remote/literal[1].dat")
 
-        for invalid in (root / "dir-link", tree / "a.dat", root / "missing-link", tree / "a.dat/child"):
-            failed, good, literal = queries.discover_members([
-                (str(invalid), "tree"), (str(tree), "tree"), (str(invalid), "file")])
-            assert failed[1]["errno"] == (errno.ENOTDIR if invalid.name == "child" else None)
-            assert good == (groups[2], None)
-            assert literal == ([(str(invalid), "file")] if invalid == tree / "a.dat" else [], None)
+        for invalid in (root / "dir-link", tree / "a.dat", root / "missing-link"):
+            manifest, failures = _discover(target, [(str(invalid), "tree")], root)
+            assert failures and not manifest
         selected, retained = root / "selected", root / "retained"
         invalid = tree / "a.dat"
         with pytest.raises(ValueError, match="not a directory"):
@@ -301,26 +346,46 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory, m
         selected.rmdir()
         retained.rmdir()
 
+        original_scan = os.scandir
+        def fail_scan(path):
+            if os.fspath(path) == str(tree):
+                raise PermissionError(errno.EACCES, "cannot enumerate directory", path)
+            return original_scan(path)
+        with patch("os.scandir", side_effect=fail_scan):
+            _, failures = _discover(target, [(str(tree), "tree")], root)
+        assert failures and "cannot enumerate" in failures[0][1]["availability_message"]
         blocked = tree / "blocked.dat"
         blocked.touch()
-        original_lstat = os.lstat
-        def fail_member(path, *args, **kwargs):
-            if os.fspath(path) == str(blocked):
-                raise PermissionError(errno.EACCES, "cannot inspect member", path)
-            return original_lstat(path, *args, **kwargs)
-        with patch("os.lstat", side_effect=fail_member):
-            (members, error), = queries.discover_members([(str(tree / "*.dat"), "pattern")])
-        assert members == [(str(tree / "a.dat"), "file")] and error["errno"] == errno.EACCES
+        from contextlib import contextmanager
+        from unittest.mock import Mock
+
+        @contextmanager
+        def fail_member(path):
+            with original_scan(path) as scan:
+                def entries():
+                    for entry in scan:
+                        if entry.path == str(blocked):
+                            proxy = Mock(wraps=entry)
+                            proxy.path = entry.path
+                            proxy.stat.side_effect = PermissionError(errno.EACCES, "cannot inspect member", entry.path)
+                            yield proxy
+                        else:
+                            yield entry
+                yield entries()
+
+        with patch("os.scandir", side_effect=fail_member):
+            manifest, failures = _discover(target, [(str(tree / "*.dat"), "pattern")], root)
+        assert str(tree / "a.dat") in manifest and failures and "cannot inspect member" in failures[0][1]["availability_message"]
         blocked.unlink()
         alias = tree / "alias"
         for create in (lambda: alias.symlink_to(tree / "a.dat"),
                        *((lambda: os.mkfifo(alias),) if hasattr(os, "mkfifo") else ())):
             create()
-            failed, = queries.discover_members([(str(tree), "tree")])
-            assert "Invalid directory member" in failed[1]["message"]
-            assert failed[0] == groups[2]
+            manifest, failures = _discover(target, [(str(tree), "tree")], root)
+            assert failures and "Invalid directory member" in failures[0][1]["availability_message"]
+            assert str(tree / "a.dat") in manifest
             alias.unlink()
-        walk = queries.directory_entries(tree, metadata=False)
+        walk = queries.directory_entries(tree)
         assert any(path == str(tree / "empty") and kind == "directory" for path, kind, _ in walk)
         moved = (tree / "empty").rename(tmp_path / "moved-empty")
         (tree / "empty").symlink_to(moved, target_is_directory=True)
@@ -329,11 +394,15 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory, m
         (tree / "empty").unlink()
         moved.rename(tree / "empty")
 
-        original = os.lstat
-        def redirect(path, *args, **kwargs):
-            info = original(path, *args, **kwargs)
-            if os.fspath(path) == str(tree / "a.dat") and not tree.is_symlink():
-                tree.symlink_to(tree.rename(root / "moved"), target_is_directory=True)
-            return info
-        with patch("os.lstat", side_effect=redirect), pytest.raises(ValueError, match="symbolic-link alias"):
-            queries.discover_members([("TAU*/a.dat", "pattern")], root=root, reject_file_aliases=True)
+        @contextmanager
+        def redirect(path):
+            with original_scan(path) as scan:
+                def entries():
+                    for entry in scan:
+                        if entry.path == str(tree / "a.dat") and not tree.is_symlink():
+                            tree.symlink_to(tree.rename(root / "moved"), target_is_directory=True)
+                        yield entry
+                yield entries()
+
+        with patch("os.scandir", side_effect=redirect), pytest.raises(ValueError, match="symbolic-link alias"):
+            _discover(target, [("TAU*/a.dat", "pattern")], root, strict=True)
