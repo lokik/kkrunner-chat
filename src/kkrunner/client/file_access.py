@@ -1,46 +1,15 @@
 """Backend-independent snapshots, retrieval and cleanup on a filesystem target."""
 
 import os
-import posixpath
 from pathlib import Path
 from subprocess import SubprocessError
 
-from kkrunner.files.paths import directory_entry_path, discovered_paths, relative_local_path
+from kkrunner.files.paths import discovered_paths, relative_local_path
 from kkrunner.targets.contracts import Operation
 from kkrunner.files.versions import FileVersion
 from kkrunner.files.queries import remote_file_cleanup, ensure_directories
 from kkrunner.files.snapshots import snapshot_request
 from kkrunner.files import transport
-
-
-def mapped_local_destination(mapping, path, kind):
-    """Use the physical parent of a file, without following its final entry."""
-    destination = directory_entry_path(path) if kind == "file" else path
-    if not Path(destination).is_relative_to(mapping.local_root):
-        raise ValueError(f"Local path {destination} is outside mapped root {mapping.local_root}")
-    return destination
-
-
-def validate_remote_member(mapping, entry):
-    path = entry.remote_path
-    if path is not None and (entry.kind == "file" and path == mapping.remote_root
-                             or posixpath.commonpath((mapping.remote_root, path)) != mapping.remote_root):
-        raise ValueError(f"File {path} is outside source root {mapping.remote_root}")
-
-
-def group_destination(groups, members, key, destination, *, upload=False):
-    """Group one concrete member with aliases of the same physical destination."""
-    entry = members[key]
-    aliases = groups.setdefault(destination, [])
-    if aliases:
-        first = members[aliases[0]]
-        if first.cache_only != entry.cache_only:
-            raise ValueError(f"Conflicting result roles: {destination}")
-        if (first.kind != entry.kind or first.remote_path != entry.remote_path
-                or upload and first.local_path != entry.local_path):
-            raise ValueError(f"Different result sources map to {destination}")
-    aliases.append(key)
-    return aliases
 
 
 def transfer_selected_files(target, mapping, transfers, members, *, overwrite, mark,
@@ -81,7 +50,10 @@ def transfer_selected_files(target, mapping, transfers, members, *, overwrite, m
             result = received.get(destination, batch_error or "File transfer returned no receipt")
             version = result if isinstance(result, FileVersion) else None
             state, message = ("available", None) if version is not None else ("failed", result)
-            mark(transfers[destination], state, message, version=version)
+            if version is None:
+                mark(transfers[destination], state, message)
+            else:
+                mark(transfers[destination], state, message, version=version)
 
 
 def snapshot_file(run, file, *, destination=None):

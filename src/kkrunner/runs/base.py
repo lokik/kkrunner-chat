@@ -132,23 +132,17 @@ class ExecutionSpec:
         The selection is the staging map keyed by concrete target pathname.
         Live client resources and original local declarations never cross it.
         """
-        from kkrunner.files.paths import quote_pattern_root
-
         execution, files = record.execution, record.files
         directory = execution.directory
         remote = directory.remote is not None
-        root = None if files.mapping is None else files.mapping.remote_root if remote else files.mapping.local_root
 
         def path(entry):
             name = entry.remote_path if remote else entry.local_path
             if name is None:
                 raise ValueError("Target file paths must be nonempty strings")
-            return quote_pattern_root(name, root) if entry.is_pattern() else name
+            return name
 
         mapped = {entry.local_path: target for target, entry in selected.items()} if remote else {}
-        protected = {(target, False): entry.kind for target, entry in selected.items()}
-        for entry in (*(entry for entry in files.inputs if not entry.is_pattern()), *files.outputs.caches):
-            protected[path(entry), entry.is_pattern()] = entry.kind
 
         def arguments(argv):
             return [mapped.get(file_path(arg, directory.local), arg) for arg in argv] if mapped else list(argv)
@@ -167,8 +161,4 @@ class ExecutionSpec:
             "stdin": None if stdin is None else path(stdin),
             "output_file": None if stdout is None else path(stdout),
             "error_file": None if stderr is None else path(stderr),
-            "protected_declarations": [[name, kind] for (name, _), kind in protected.items()],
-            "output_declarations": [[path(entry), entry.kind]
-                                    for entry in (*files.outputs.entries, *files.outputs.uncollected)
-                                    if entry is not stdout and entry is not stderr],
         }

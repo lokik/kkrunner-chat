@@ -173,7 +173,7 @@ def local_execution_request(spec):
     directory = WorkingDirectory(spec.directory)
     files = spec.files
     spec.require_named_files()
-    captured, _ = collect_files(LocalTarget(), files, phase="input", sync=False, membership_only=True)
+    captured = collect_files(LocalTarget(), files, phase="input", sync=False, membership_only=True)
     return project_request(spec, directory, files, selected={entry.local_path: entry for entry in captured.input_members})
 
 
@@ -204,7 +204,7 @@ def discover_fixture(fixture, status):
     from kkrunner.client.file_session import collect_files
     from kkrunner.execution import RunState
 
-    fixture.files, _ = collect_files(fixture.target, fixture.files, sync=False,
+    fixture.files = collect_files(fixture.target, fixture.files, sync=False,
         require_outputs=status.state == RunState.FINISHED and status.return_code == 0)
     if failure := fixture.files.outputs.first_failed_file:
         raise FileNotFoundError(failure.availability_message or "File discovery failed")

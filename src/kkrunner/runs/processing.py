@@ -149,7 +149,7 @@ def finish_files(record, *, commit=None, close_error=None, collect=True, retriev
         files, error = collect_results(
             target, files, require_outputs=record.state == RunState.FINISHED and record.return_code == 0,
             local_stream_decision=stream_decision, sync=record.durable,
-            digest_regular_files=record.requires_file_digests, checkpoint=checkpoint,
+            digest_regular_files=record.requires_file_digests, checkpoint=checkpoint, directory=record.execution.directory.local,
         )
         _, skip = record.collection_preflight(error)
         if error is not None and not isinstance(error, Exception):

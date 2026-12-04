@@ -36,8 +36,6 @@ class ExecutionRequest(_CommandRequest, total=False):
     stdin: Optional[str]
     output_file: Optional[str]
     error_file: Optional[str]
-    protected_declarations: List[List[str]]
-    output_declarations: List[List[str]]
 
 
 class _StatusFacts(TypedDict):
@@ -100,15 +98,6 @@ def validate_request(request):
         value = request.get(name)
         if value is not None:
             path(value)
-    for name in ("protected_declarations", "output_declarations"):
-        declarations = request.get(name, ())
-        if not isinstance(declarations, (list, tuple)):
-            raise TypeError(f"{name} must be a list of path/kind pairs")
-        for item in declarations:
-            if (not isinstance(item, (list, tuple)) or len(item) != 2
-                    or item[1] not in ("file", "directory", "pattern", "tree")):
-                raise ValueError(f"Invalid {name} kind or pair")
-            path(item[0])
 
 @portable
 def status_reply(

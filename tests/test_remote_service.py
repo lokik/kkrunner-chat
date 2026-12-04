@@ -299,7 +299,6 @@ def test_remote_submission_failure_does_not_leave_a_worker_or_receipt(tmp_path, 
     request = {
         "argv": (sys.executable, "-c", "from pathlib import Path; Path('must-not-run').touch()"),
         "directory": str(tmp_path), "detached": failure_point != "attached", "submission_key": key,
-        "output_declarations": [[str(output), "file"]],
     }
     if executable_failure:
         if os.name != "posix":

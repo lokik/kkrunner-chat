@@ -7,14 +7,14 @@ caller's file ownership.
 from __future__ import annotations
 
 import os
+import posixpath
 from dataclasses import replace
 from pathlib import Path
 import stat
 from subprocess import SubprocessError
 
 from kkrunner.client import backend_execution
-from kkrunner.client.file_access import (group_destination, mapped_local_destination,
-                                         transfer_selected_files, validate_remote_member)
+from kkrunner.client.file_access import transfer_selected_files
 from kkrunner.files.transport import requires_file_transfer
 from kkrunner.files.fingerprints import FileFingerprint
 from kkrunner.files.paths import directory_entry_path, relative_local_path
@@ -124,26 +124,37 @@ def retrieve_result_files(record, *, reserve):
     pending = dict(record.files.outputs.pending_downloads)
     for path, entry in requests.items():
         try:
-            destination = mapped_local_destination(mapping, path, entry.kind)
+            destination = directory_entry_path(path) if entry.kind == "file" else path
+            if not Path(destination).is_relative_to(mapping.local_root):
+                raise ValueError(f"Local path {destination} is outside mapped root {mapping.local_root}")
             if destination in pending:
                 continue  # An alias cannot bypass ownership of an unfinished delivery.
-            if entry.kind == "directory":
-                group_destination(transfers, requests, path, destination)
-                continue
-            remote = None if path in verify else entry.remote_path
-            if path not in verify:
-                if remote is None:
-                    remote = os.fspath(mapping.map_local(destination, resolve=Path(destination).is_symlink()))
-                elif Path(destination).is_symlink():
-                    relative_local_path(destination, mapping.local_root)
-            entry = replace(entry, remote_path=remote)
-            validate_remote_member(mapping, entry)
+            if entry.kind == "file":
+                remote = None if path in verify else entry.remote_path
+                if path not in verify:
+                    if remote is None:
+                        remote = os.fspath(mapping.map_local(destination, resolve=Path(destination).is_symlink()))
+                    elif Path(destination).is_symlink():
+                        relative_local_path(destination, mapping.local_root)
+                if remote is not None and (remote == mapping.remote_root or
+                                           posixpath.commonpath((mapping.remote_root, remote)) != mapping.remote_root):
+                    raise ValueError(f"File {remote} is outside source root {mapping.remote_root}")
+                entry = replace(entry, remote_path=remote, version=None)
         except (OSError, SubprocessError) as exc:
             if path in result_paths:
                 updates[path] = ("failed", str(exc))
             continue
-        requests[path] = replace(entry, version=None)
-        aliases = group_destination(transfers, requests, path, destination)
+        requests[path] = entry
+        aliases = transfers.setdefault(destination, [])
+        if aliases:
+            first = requests[aliases[0]]
+            if first.cache_only != entry.cache_only:
+                raise ValueError(f"Conflicting result roles: {destination}")
+            if (first.kind, first.remote_path) != (entry.kind, entry.remote_path):
+                raise ValueError(f"Different result sources map to {destination}")
+        aliases.append(path)
+        if entry.kind == "directory":
+            continue
         first = aliases[0]
         identities = [version for version in (requests[first].version, versions.get(path), versions.get(destination))
                       if version is not None and version.digest is not None]

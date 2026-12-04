@@ -33,7 +33,6 @@ from kkrunner.backends.support.messages import (
     status_reply,
 )
 from kkrunner.execution import FailurePhase, MpiNotFoundWarning, RunState
-from kkrunner.files.availability import prepare_target_outputs
 from kkrunner.files.streams import select_stream_paths, validate_offsets
 from kkrunner.remote.handles import decode_handle
 from kkrunner.remote.stream import FrameDecoder, MAX_CHUNK, message_writer
@@ -213,8 +212,7 @@ def _launch(request: ExecutionRequest, *, observe=True, output=True):
         channels = select_stream_paths(
             {"out": output_path, "err": error_path}, include_unnamed=True,
         )
-        prepare_target_outputs(request)
-        # Clearing a declared directory output may also remove stream parents.
+        # Output directories may need to be created after staging.
         for parent in dict.fromkeys(Path(path).parent for path in channels.values() if path is not None):
             parent.mkdir(parents=True, exist_ok=True)
     except Exception as exc:

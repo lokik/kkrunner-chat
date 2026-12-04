@@ -74,7 +74,6 @@ def test_shared_filesystem_staging_and_finalization(tmp_path, monkeypatch, polic
     request, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
     session = attached_file_fixture(session.target, staged_files)
     assert request["directory"] == str(remote)
-    assert [str(remote / "in"), "file"] in request["protected_declarations"]
     assert request["output_file"] == str(remote / "stdout")
     assert request["argv"][-1] == str(remote / "in")
     assert input_version(session.files, local / "in").is_current(local / "in")
@@ -86,9 +85,6 @@ def test_shared_filesystem_staging_and_finalization(tmp_path, monkeypatch, polic
     assert all(version.digest is None and version.fingerprint == file_fingerprint(path)
                for path, version in caches.items())
 
-    from kkrunner.files.availability import prepare_target_outputs
-
-    prepare_target_outputs(request)
     assert not (remote / "old.dat").exists()
     assert (remote / "cache-one.dat").read_text() == "cache"
     assert (decoy / "old.dat").read_text() == "old"
