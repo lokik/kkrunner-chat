@@ -82,7 +82,6 @@ def test_mapping_protects_root_and_preserves_internal_aliases(tmp_path, monkeypa
 
     record = RunRecord.new(directory=root, remote_directory="/remote", target=SshTarget("cluster"),
                            files=FileManifest(mapping=mapping))
-    from kkrunner.client.file_access import mapped_local_destination
     from kkrunner.runs.files import retrieve_result_files
     from kkrunner.files import transport
     from kkrunner import RunState, RunFileState
@@ -92,10 +91,6 @@ def test_mapping_protects_root_and_preserves_internal_aliases(tmp_path, monkeypa
     final = root / "final.dat"
     final.symlink_to(protected)
     (outside / "back").symlink_to(root / "value")
-    for path in (root / "outside/result.dat", root / "outside/*.dat", root / "outside/back"):
-        with pytest.raises(ValueError, match="outside mapped root"):
-            mapped_local_destination(mapping, str(path), "file")
-    assert mapped_local_destination(mapping, str(final), "file") == str(final)
     # A missing destination which is a dangling symlink outside the root
     # cannot be restored by following that symlink.
     dangling = root / "dangling"

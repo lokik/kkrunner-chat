@@ -388,10 +388,16 @@ def discover_manifest(declarations, *, remote=False, upload=False, roots=None, s
             current = entry if old["availability_state"] == "skipped" or entry["availability_state"] == "failed" else old
             entry = dict(current, write=entry["write"] or old["write"])
         unique[identity] = role, entry, required
-    active = []
+    active, failed_directories = [], {}
     for role, entry, required in unique.values():
         entry = dict(entry, optional=not required) if entry["local_path"] is not None else entry
         path, kind, state = entry[here], entry["kind"], entry["availability_state"]
+        if destination and separate and not remote and kind == "pattern" and entry[there] is not None:
+            # The authoritative source fixes the destination wildcard namespace.
+            # The originally declared local alias may have changed since submission.
+            path = str(Path(root) / Path(entry[there]).relative_to(other_root))
+        if not destination and state == "failed" and kind == "directory" and path is not None:
+            failed_directories[Path(path)] = entry["availability_message"] or "Directory unavailable"
         recorded = (separate and not upload and state == "available"
                     and (entry["version"] is not None or entry["cache_only"]))
         if recorded and destination and path is not None:
@@ -483,7 +489,7 @@ def discover_manifest(declarations, *, remote=False, upload=False, roots=None, s
             if value not in diagnostics:
                 diagnostics.append(value)
         else:
-            publish(role, changed(declaration, "failed", message=message))
+            publish(role, changed(declaration, "failed", declaration["version"], message))
 
     def remove(path, info):
         # Deletion is executed here, before visiting another member.
@@ -551,7 +557,7 @@ def discover_manifest(declarations, *, remote=False, upload=False, roots=None, s
                     or expected in ("file", "directory") and kind != expected):
                 if len(owners) > 1:
                     raise ValueError(f"Conflicting concrete member identity: {path}")
-                failed(index, f"Declared {expected} has wrong type: {path}")
+                failed(index, f"Declared {expected} has wrong type (expected {'directory' if expected == 'tree' else expected}): {path}")
                 continue
             selected.append(index)
         if destination:
@@ -586,7 +592,15 @@ def discover_manifest(declarations, *, remote=False, upload=False, roots=None, s
                           or not destination and separate and policy == "changed")
                 if expected and expected.get("digest") is not None:
                     digest = True
-                version = version_at(path, info, digest, durable=sync and any(not e["cache_only"] for _, e in entries))
+                durable = sync and any(not e["cache_only"] for _, e in entries)
+                if (expected and expected.get("digest") is not None
+                        and expected.get("fingerprint") is not None
+                        and tuple(expected["fingerprint"]) == stat_identity(info)):
+                    if durable:
+                        version_at(path, info, False, durable=True)
+                    version = expected
+                else:
+                    version = version_at(path, info, digest, durable=durable)
                 if expected and (expected["digest"] != version.get("digest") if expected.get("digest") is not None
                                  else tuple(expected["fingerprint"]) != tuple(version["fingerprint"])):
                     raise OSError(f"File identity changed before capture: {path}")
@@ -599,7 +613,7 @@ def discover_manifest(declarations, *, remote=False, upload=False, roots=None, s
             if strict:
                 raise
             for role, entry in entries:
-                publish(role, changed(entry, "failed", message=str(exc)))
+                publish(role, changed(entry, "failed", entry["version"], str(exc)))
 
     def owners(path, kind):
         return [i for i, (name, _, entry, _) in enumerate(active) if (
@@ -611,6 +625,11 @@ def discover_manifest(declarations, *, remote=False, upload=False, roots=None, s
         name = key(path) if destination else path
         if name in seen:
             return
+        if failed_directories:
+            for parent in Path(path).parents:
+                if parent in failed_directories:
+                    inspect_failed(path, OSError(failed_directories[parent]))
+                    return
         try:
             info = os.lstat(path) if entry is None else entry.stat(follow_symlinks=False)
         except (FileNotFoundError, NotADirectoryError) as exc:

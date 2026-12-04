@@ -289,7 +289,12 @@ def test_submit_preserves_native_identity_and_initial_status(monkeypatch, tmp_pa
         return PSIJ, executor
 
     monkeypatch.setattr(operations, "_create_executor", create)
-    request = local_execution_request(spec)
+    from kkrunner.client.file_session import prepare_submission
+    from kkrunner.runs.records import RunRecord
+
+    record = RunRecord.new(directory=tmp_path, files=spec.files)
+    request, _ = prepare_submission(record, spec=spec, sync=False)
+    assert stale.read_bytes() == b"stale"
     request["backend_options"] = {"executor_name": "pbs", "url": "remote"}
     if initial in ("prepare_error", "submit_error"):
         if initial == "prepare_error":
@@ -300,6 +305,7 @@ def test_submit_preserves_native_identity_and_initial_status(monkeypatch, tmp_pa
             PsijBackend.submit(request)
         assert isinstance(caught.value, SubmissionNotStarted) is (initial == "prepare_error")
         assert len(executor.submitted) == int(initial == "submit_error")
+        assert stale.exists() is (initial == "prepare_error")
         return
     identity, status = confirm_submission(PsijBackend.submit(request))
     native, = executor.submitted

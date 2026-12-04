@@ -188,6 +188,7 @@ def _launch(request: ExecutionRequest, *, observe=True, output=True):
     if os.name != "posix":
         raise SubmissionNotStarted("Managed local execution requires POSIX process groups and Unix sockets")
     from kkrunner.backends.support.process import prepare_mpi
+    from kkrunner.files.queries import clear_target_outputs
 
     # Everything here happens before launching a supervisor. A failed local
     # filesystem setup proves that submission never started, unlike a lost
@@ -212,6 +213,8 @@ def _launch(request: ExecutionRequest, *, observe=True, output=True):
         channels = select_stream_paths(
             {"out": output_path, "err": error_path}, include_unnamed=True,
         )
+        if cleanup := request.get("output_cleanup"):
+            clear_target_outputs(cleanup)
         # Output directories may need to be created after staging.
         for parent in dict.fromkeys(Path(path).parent for path in channels.values() if path is not None):
             parent.mkdir(parents=True, exist_ok=True)

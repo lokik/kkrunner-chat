@@ -258,7 +258,7 @@ def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_p
             with pytest.raises(SubmissionNotStarted, match=message):
                 getattr(run, operation)()
             assert run.backend_id is None and not (tmp_path / "launched").exists()
-            assert not stale.exists()
+            assert stale.read_text() == "previous result"
 
 
 @pytest.mark.parametrize("mode", ["overlap", "reverse", "named", "missing_named", "missing_optional"])

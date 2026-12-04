@@ -8,6 +8,7 @@ from kkrunner.backends.contracts import Backend
 from kkrunner.backends.support.messages import collect_statuses, process_exit_reply, status_reply, validate_request
 from kkrunner.backends.support.process import collect_piped_process, finish_owned_task, prepare_mpi, start_piped_process, stop_process_group
 from kkrunner.files.streams import deliver_output, open_new_output
+from kkrunner.files.queries import clear_target_outputs
 from kkrunner.support.decorators import depends_on, portable
 from kkrunner.support.growing_file_tail import controlled_named_files
 from kkrunner.support.procfs import read_boot_id
@@ -80,7 +81,7 @@ class DirectBackend(Backend):
 
     @staticmethod
     @portable
-    @depends_on(controlled_named_files, open_new_output, wait_detached_process, validate_request, prepare_mpi, direct_identity, status_reply, start_piped_process, stop_process_group, deliver_output, process_exit_reply, collect_piped_process, finish_owned_task)
+    @depends_on(controlled_named_files, open_new_output, wait_detached_process, validate_request, prepare_mpi, clear_target_outputs, direct_identity, status_reply, start_piped_process, stop_process_group, deliver_output, process_exit_reply, collect_piped_process, finish_owned_task)
     async def stream(
         request: ExecutionRequest, *,
         emit: Callable[..., Awaitable[None]],
@@ -148,6 +149,8 @@ class DirectBackend(Backend):
                         input_stream.fileno()
                     except (AttributeError, OSError, ValueError):
                         forwarded_input, input_stream = input_stream, asyncio.subprocess.PIPE
+                if cleanup := request.get("output_cleanup"):
+                    clear_target_outputs(cleanup)
                 # An explicit borrowed handle already materializes its named
                 # path. Reuse it for the other role rather than replacing its inode.
                 opened = {path: outputs[kind] for kind, path in paths.items()
