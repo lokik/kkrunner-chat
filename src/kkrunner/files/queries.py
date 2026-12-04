@@ -623,10 +623,11 @@ def discover_manifest(declarations, *, remote=False, upload=False, roots=None, s
         name = key(path) if destination else path
         if name in seen:
             return
-        for parent in Path(path).parents:
-            if parent in failed_directories:
-                inspect_failed(path, OSError(failed_directories[parent]))
-                return
+        if failed_directories:
+            for parent in Path(path).parents:
+                if parent in failed_directories:
+                    inspect_failed(path, OSError(failed_directories[parent]))
+                    return
         try:
             info = os.lstat(path) if entry is None else entry.stat(follow_symlinks=False)
         except (FileNotFoundError, NotADirectoryError) as exc:
