@@ -290,11 +290,11 @@ def collect_files(target, files, *, phase="output", require_outputs=True, local_
             entry for entry in members.values() if entry.availability_state != "skipped"))
     if external:
         files = replace(files, input_declarations=None, input_members=tuple(groups["input"].values()))
+    existing_keys = (entry.local_path if entry.local_path is not None else (None, entry.remote_path)
+                     for entry in outputs.entries)
+    output_keys = dict.fromkeys(key for key in existing_keys if key in groups["output"])
     return files.with_outputs(replace(outputs, declarations=None,
-        members=tuple(members[key] for key in dict.fromkeys(
-            [key for entry in outputs.entries
-             if (key := entry.local_path if entry.local_path is not None else (None, entry.remote_path)) in groups["output"]]
-            + list(groups["output"]))),
+        members=tuple(members[key] for key in (output_keys | groups["output"])),
         caches=tuple(members[key] for key in groups["cache"]),
         failed_declarations=tuple(dict.fromkeys((*outputs.failed_declarations, *diagnostics))),
         captured_at=None if membership_only else datetime.now(timezone.utc).isoformat(),
