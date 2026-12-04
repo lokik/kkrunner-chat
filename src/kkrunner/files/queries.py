@@ -586,7 +586,13 @@ def discover_manifest(declarations, *, remote=False, upload=False, roots=None, s
                           or not destination and separate and policy == "changed")
                 if expected and expected.get("digest") is not None:
                     digest = True
-                version = version_at(path, info, digest, durable=sync and any(not e["cache_only"] for _, e in entries))
+                durable = sync and any(not e["cache_only"] for _, e in entries)
+                if (not durable and expected and expected.get("digest") is not None
+                        and expected.get("fingerprint") is not None
+                        and tuple(expected["fingerprint"]) == stat_identity(info)):
+                    version = expected
+                else:
+                    version = version_at(path, info, digest, durable=durable)
                 if expected and (expected["digest"] != version.get("digest") if expected.get("digest") is not None
                                  else tuple(expected["fingerprint"]) != tuple(version["fingerprint"])):
                     raise OSError(f"File identity changed before capture: {path}")
@@ -599,7 +605,7 @@ def discover_manifest(declarations, *, remote=False, upload=False, roots=None, s
             if strict:
                 raise
             for role, entry in entries:
-                publish(role, changed(entry, "failed", message=str(exc)))
+                publish(role, changed(entry, "failed", entry["version"], str(exc)))
 
     def owners(path, kind):
         return [i for i, (name, _, entry, _) in enumerate(active) if (
