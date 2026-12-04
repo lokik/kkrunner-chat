@@ -17,7 +17,7 @@ from kkrunner.files import transport as file_transport
 from kkrunner.files.availability import ancestor_error, member_directory_errors
 from kkrunner.files.manifest import FileEntry, FileSyncPolicy
 from kkrunner.files.paths import is_canonical_path, normalized_local_path, reference_projector
-from kkrunner.files.queries import discover_manifest, clear_target_outputs
+from kkrunner.files.queries import discover_manifest
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.targets.contracts import Operation
 
@@ -81,7 +81,7 @@ def prepare_submission(record, *, spec, sync=True, digest_inputs=True):
     selected = {entry.local_path if endpoint.is_local else entry.remote_path: entry
                 for entry in captured.input_members if entry.availability_state == "available"}
     request = spec.to_request(record, selected=selected)
-    local = endpoint.is_local or manifest.shared_filesystem
+    local = endpoint.is_local
     path = lambda entry: entry.local_path if local else entry.remote_path
     outputs = manifest.outputs
     declarations = [(path(entry), entry.kind) for entry in (*outputs.entries, *outputs.uncollected)
@@ -97,10 +97,7 @@ def prepare_submission(record, *, spec, sync=True, digest_inputs=True):
                    pattern_root=None if manifest.mapping is None else
                        manifest.mapping.local_root if local else manifest.mapping.remote_root)
     if declarations or cleanup["output_file"] or cleanup["error_file"]:
-        if local:
-            clear_target_outputs(cleanup)
-        else:
-            endpoint.call(Operation.standalone(clear_target_outputs), cleanup)
+        request["output_cleanup"] = cleanup
     return request, captured
 
 
