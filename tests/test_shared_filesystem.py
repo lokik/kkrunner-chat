@@ -85,6 +85,10 @@ def test_shared_filesystem_staging_and_finalization(tmp_path, monkeypatch, polic
     assert all(version.digest is None and version.fingerprint == file_fingerprint(path)
                for path, version in caches.items())
 
+    # Staging only prepares the cleanup request; native launch executes it.
+    assert (remote / "old.dat").read_text() == "old"
+    from kkrunner.files.queries import clear_target_outputs
+    clear_target_outputs(request["output_cleanup"])
     assert not (remote / "old.dat").exists()
     assert (remote / "cache-one.dat").read_text() == "cache"
     assert (decoy / "old.dat").read_text() == "old"
