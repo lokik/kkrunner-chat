@@ -388,10 +388,16 @@ def discover_manifest(declarations, *, remote=False, upload=False, roots=None, s
             current = entry if old["availability_state"] == "skipped" or entry["availability_state"] == "failed" else old
             entry = dict(current, write=entry["write"] or old["write"])
         unique[identity] = role, entry, required
-    active = []
+    active, failed_directories = [], {}
     for role, entry, required in unique.values():
         entry = dict(entry, optional=not required) if entry["local_path"] is not None else entry
         path, kind, state = entry[here], entry["kind"], entry["availability_state"]
+        if destination and separate and not remote and kind == "pattern" and entry[there] is not None:
+            # The authoritative source fixes the destination wildcard namespace.
+            # The originally declared local alias may have changed since submission.
+            path = str(Path(root) / Path(entry[there]).relative_to(other_root))
+        if not destination and state == "failed" and kind == "directory" and path is not None:
+            failed_directories[Path(path)] = entry["availability_message"] or "Directory unavailable"
         recorded = (separate and not upload and state == "available"
                     and (entry["version"] is not None or entry["cache_only"]))
         if recorded and destination and path is not None:
@@ -483,7 +489,7 @@ def discover_manifest(declarations, *, remote=False, upload=False, roots=None, s
             if value not in diagnostics:
                 diagnostics.append(value)
         else:
-            publish(role, changed(declaration, "failed", message=message))
+            publish(role, changed(declaration, "failed", declaration["version"], message))
 
     def remove(path, info):
         # Deletion is executed here, before visiting another member.
@@ -617,6 +623,10 @@ def discover_manifest(declarations, *, remote=False, upload=False, roots=None, s
         name = key(path) if destination else path
         if name in seen:
             return
+        for parent in Path(path).parents:
+            if parent in failed_directories:
+                inspect_failed(path, OSError(failed_directories[parent]))
+                return
         try:
             info = os.lstat(path) if entry is None else entry.stat(follow_symlinks=False)
         except (FileNotFoundError, NotADirectoryError) as exc:
