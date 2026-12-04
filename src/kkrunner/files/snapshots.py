@@ -6,7 +6,6 @@ from itertools import chain
 from pathlib import Path
 from kkrunner.support.decorators import depends_on, portable
 
-from kkrunner.files.availability import output_exclusion
 from kkrunner.files.manifest import FileEntry
 from kkrunner.files.paths import (
     FileReference, file_path, has_file_magic, local_path_identities,
@@ -31,7 +30,14 @@ def matching_file(manifest, path):
 
     # Exact entries win; explicit tree mapping precedes an inferred glob.
     output = expanded.get("output")
-    return output if output is not None and not output_exclusion(manifest, manifest.inputs)(path) else expanded.get("cache")
+    if output is not None:
+        protected = filter(None, map(project, chain(manifest.inputs, manifest.outputs.caches,
+                                                    manifest.outputs.uncollected)))
+        candidates = local_path_identities(path)
+        if not any(ref.matches(candidate) for ref in local_references(protected, local_path_identities)
+                   for candidate in candidates):
+            return output
+    return expanded.get("cache")
 
 
 def snapshot_request(manifest, directory, file, destination):
