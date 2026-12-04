@@ -557,7 +557,7 @@ def discover_manifest(declarations, *, remote=False, upload=False, roots=None, s
                     or expected in ("file", "directory") and kind != expected):
                 if len(owners) > 1:
                     raise ValueError(f"Conflicting concrete member identity: {path}")
-                failed(index, f"Declared {expected} has wrong type{ ' (expected directory)' if expected == 'tree' else ''}: {path}")
+                failed(index, f"Declared {expected} has wrong type (expected {'directory' if expected == 'tree' else expected}): {path}")
                 continue
             selected.append(index)
         if destination:
@@ -593,9 +593,11 @@ def discover_manifest(declarations, *, remote=False, upload=False, roots=None, s
                 if expected and expected.get("digest") is not None:
                     digest = True
                 durable = sync and any(not e["cache_only"] for _, e in entries)
-                if (not durable and expected and expected.get("digest") is not None
+                if (expected and expected.get("digest") is not None
                         and expected.get("fingerprint") is not None
                         and tuple(expected["fingerprint"]) == stat_identity(info)):
+                    if durable:
+                        version_at(path, info, False, durable=True)
                     version = expected
                 else:
                     version = version_at(path, info, digest, durable=durable)
