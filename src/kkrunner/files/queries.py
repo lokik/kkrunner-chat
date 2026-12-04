@@ -551,7 +551,7 @@ def discover_manifest(declarations, *, remote=False, upload=False, roots=None, s
                     or expected in ("file", "directory") and kind != expected):
                 if len(owners) > 1:
                     raise ValueError(f"Conflicting concrete member identity: {path}")
-                failed(index, f"Declared {expected} is not a {'directory' if expected == 'tree' else expected}: {path}")
+                failed(index, f"Declared {expected} has wrong type{ ' (expected directory)' if expected == 'tree' else ''}: {path}")
                 continue
             selected.append(index)
         if destination:
