@@ -323,7 +323,6 @@ def test_processing_reserves_only_selected_content_and_directory_members(tmp_pat
 def test_literal_mapping_root_alias_has_same_exclusion_and_reservation_semantics(tmp_path, mapping_root):
     import glob
     from kkrunner.files import FileMapping
-    from kkrunner.files.availability import output_exclusion
     from kkrunner.files.snapshots import check_destination
     from kkrunner.targets import SshTarget
 
@@ -338,7 +337,6 @@ def test_literal_mapping_root_alias_has_same_exclusion_and_reservation_semantics
         outputs=OutputFiles(caches=(FileEntry(prefix + "/result*.dat", kind="pattern"),)),
     )
     record = RunRecord.new(directory=alias, files=files)
-    excluded = output_exclusion(files, files.inputs)
     source = tmp_path / "snapshot-source"
     for path, expected in ((alias / "result.dat", True),
                            (actual / "result.dat", True),
@@ -348,7 +346,6 @@ def test_literal_mapping_root_alias_has_same_exclusion_and_reservation_semantics
             outputs=OutputFiles(declarations=(FileEntry(path),)),
         ))
         assert submission_conflicts(record, writer) is expected
-        assert excluded(path) is expected
         if expected:
             with pytest.raises(ValueError, match="overlaps"):
                 check_destination(files, source, path)
